@@ -132,9 +132,12 @@ export interface PebbleApi {
   clearThumbnailCache: (projectPath: string) => Promise<void>;
 
   // Export
-  exportToPDF: (pages: ExportPageData[], options: PDFExportOptions) => Promise<string>;
-  exportToJPEG: (pages: ExportPageData[], options: ImageExportOptions) => Promise<string[]>;
-  exportToPNG: (pages: ExportPageData[], options: ImageExportOptions) => Promise<string[]>;
+  // Pages are streamed one at a time (begin → addPage… → end) so the album is
+  // never held in memory as a whole. `exportEnd` returns the written file(s).
+  exportBegin: (format: 'pdf' | 'jpeg' | 'png', options: PDFExportOptions | ImageExportOptions) => Promise<string>;
+  exportAddPage: (sessionId: string, page: ExportPageData) => Promise<void>;
+  exportEnd: (sessionId: string) => Promise<string[]>;
+  exportAbort: (sessionId: string) => Promise<void>;
   onExportProgress: (callback: (progress: number, step: string) => void) => void;
 
   // App

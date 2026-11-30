@@ -104,7 +104,7 @@ Test layers:
 | EX-03 | range custom 3–10 | indices clamped to bounds, 1-based input |
 | EX-04 | print checklist low-res | flags images <150 effective DPI |
 | EX-05 | print checklist missing | flags images absent from registry |
-| EX-06 | runExport pdf | calls window.pebble.exportToPDF with correct opts |
+| EX-06 | runExport pdf | streams pages: exportBegin → exportAddPage per page → exportEnd, with correct opts |
 
 ## 8. Stores (U/C)
 

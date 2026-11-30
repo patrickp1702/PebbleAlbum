@@ -47,9 +47,10 @@ const api: PebbleApi = {
   clearThumbnailCache: (projectPath) => ipcRenderer.invoke('thumb:clear', projectPath),
 
   // Export
-  exportToPDF: (pages, options) => ipcRenderer.invoke('export:pdf', pages, options),
-  exportToJPEG: (pages, options) => ipcRenderer.invoke('export:jpeg', pages, options),
-  exportToPNG: (pages, options) => ipcRenderer.invoke('export:png', pages, options),
+  exportBegin: (format, options) => ipcRenderer.invoke('export:begin', format, options),
+  exportAddPage: (sessionId, page) => ipcRenderer.invoke('export:addPage', sessionId, page),
+  exportEnd: (sessionId) => ipcRenderer.invoke('export:end', sessionId),
+  exportAbort: (sessionId) => ipcRenderer.invoke('export:abort', sessionId),
   onExportProgress: (callback) => {
     ipcRenderer.removeAllListeners('export:progress');
     ipcRenderer.on('export:progress', (_e, pct: number, step: string) => callback(pct, step));

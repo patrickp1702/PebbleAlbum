@@ -35,7 +35,7 @@ const warnings = computed(() => {
 
 onMounted(async () => {
   const base = await window.pebble.getPebbleFolderPath();
-  req.outputDir = base.replace(/projects$/, `exports/${project.meta?.name ?? 'Album'}`);
+  req.outputDir = `${base.replace(/[\\/]projects$/, '')}/exports/${project.meta?.name ?? 'Album'}`;
   window.pebble.onExportProgress((pct, step) => { progress.pct = pct; progress.step = step; });
 });
 
@@ -50,9 +50,9 @@ async function doExport() {
   try {
     const result = await runExport(
       project.project, req, 0,
-      (page, dpi) => renderPageStatic(page, project.meta!, project.theme!,
+      (page, scale) => renderPageStatic(page, project.meta!, project.theme!,
         (f) => window.pebble.readImageBase64(`${project.meta!.sourceFolder}/${f}`),
-        dpi / 96),
+        scale),
       (pct, step) => { progress.pct = pct; progress.step = step; },
     );
     app.toast('Export complete.', 'success');

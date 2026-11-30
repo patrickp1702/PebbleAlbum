@@ -26,8 +26,8 @@ export interface ExportRequest {
   openAfter: boolean;
 }
 
-/** A function the canvas layer provides: render page index → full-DPI PNG. */
-export type PageRenderer = (page: AlbumPage, dpi: number) => Promise<string>;
+/** A function the canvas layer provides: render a page at `scale` × album px → PNG data URL. */
+export type PageRenderer = (page: AlbumPage, scale: number) => Promise<string>;
 
 /** Resolve which page indices to export based on the request. */
 export function resolveRange(req: ExportRequest, total: number, currentIndex: number): number[] {
@@ -88,36 +88,36 @@ export async function runExport(
   const dpi = req.dpiOverride ?? project.meta.dpi;
   const indices = resolveRange(req, project.pages.length, currentIndex);
 
-  const pageData: ExportPageData[] = [];
-  for (let i = 0; i < indices.length; i += 1) {
-    const page = project.pages[indices[i]];
-    onProgress?.(Math.round((i / indices.length) * 70), `Rendering page ${i + 1}/${indices.length}`);
-    // eslint-disable-next-line no-await-in-loop
-    const dataUrl = await renderPage(page, dpi);
-    pageData.push({ index: indices[i], dataUrl });
-  }
-
-  onProgress?.(80, 'Writing output');
+  // Album px are ALREADY at the album's DPI (3600×2400 @300 dpi = 12×8 in), so
+  // the render scale is 1 unless a different DPI is asked for.
+  const scale = dpi / (project.meta.dpi > 0 ? project.meta.dpi : dpi);
   const name = project.meta.name || 'PebbleAlbum';
-
-  if (req.format === 'pdf') {
-    const opts: PDFExportOptions = {
-      outputDir: req.outputDir, projectName: name, dpi,
+  const opts: PDFExportOptions | ImageExportOptions = req.format === 'pdf'
+    ? {
+      outputDir: req.outputDir, projectName: name, dpi: project.meta.dpi,
       includeBleedMarks: req.includeBleedMarks, includePageNumbers: req.includePageNumbers,
       widthPx: project.meta.albumWidth, heightPx: project.meta.albumHeight,
-    };
-    const path = await window.pebble.exportToPDF(pageData, opts);
-    onProgress?.(100, 'Done');
-    return path;
-  }
+    }
+    : { outputDir: req.outputDir, projectName: name, quality: req.quality, format: req.format };
 
-  const opts: ImageExportOptions = {
-    outputDir: req.outputDir, projectName: name,
-    quality: req.quality, format: req.format,
-  };
-  const paths = req.format === 'jpeg'
-    ? await window.pebble.exportToJPEG(pageData, opts)
-    : await window.pebble.exportToPNG(pageData, opts);
-  onProgress?.(100, 'Done');
-  return paths;
+  // ⚠ One page at a time: render → hand to the main process → drop. Collecting
+  // every page first held the whole album in memory and crashed the window.
+  const session = await window.pebble.exportBegin(req.format, opts);
+  try {
+    for (let i = 0; i < indices.length; i += 1) {
+      const page = project.pages[indices[i]];
+      onProgress?.(Math.round((i / indices.length) * 98), `Page ${i + 1} of ${indices.length}`);
+      // eslint-disable-next-line no-await-in-loop
+      const pageData: ExportPageData = { index: indices[i], dataUrl: await renderPage(page, scale) };
+      // eslint-disable-next-line no-await-in-loop
+      await window.pebble.exportAddPage(session, pageData);
+    }
+    onProgress?.(99, 'Finishing file');
+    const paths = await window.pebble.exportEnd(session);
+    onProgress?.(100, 'Done');
+    return req.format === 'pdf' ? paths[0] : paths;
+  } catch (e) {
+    await window.pebble.exportAbort(session).catch(() => { /* already closed */ });
+    throw e;
+  }
 }

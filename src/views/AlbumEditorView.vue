@@ -34,6 +34,8 @@ import AiConnectModal from '@/components/editor/AiConnectModal.vue';
 import PhotoSelectionView from '@/components/editor/PhotoSelectionView.vue';
 import CutoutEditor from '@/components/editor/CutoutEditor.vue';
 import { SlideshowPlaylist, recordSlideshow, cancelRecording, slideshowTotalSec, pageDuration, type RecordProgress, type SceneHandle } from '@/engine/slideshowMedia';
+import { renderPageStatic } from '@/engine/pageRenderer';
+import { runExport } from '@/engine/exportEngine';
 import type { MusicTrack } from '@shared/ipc.types';
 import { useAddPhoto } from '@/composables/useAddPhoto';
 import { MOD, isTextEntry, isRangeInput } from '@/composables/keyboard';
@@ -168,6 +170,40 @@ async function downloadVideo() {
   } finally {
     recording.value = null;
     void turnScene.value?.jumpTo(editor.activePageIndex);
+    if (wasAutoplay) autoplay.value = wasAutoplay;
+  }
+}
+
+// --- Download album as PDF (one click, from Preview) --------------------------
+// Same pipeline and defaults as the Export screen (all pages, album DPI); the
+// Export screen stays the place for ranges, bleed marks and image formats.
+const pdfExport = ref<null | { pct: number; step: string }>(null);
+async function downloadPdf() {
+  if (!project.project || !project.meta || !project.theme || pdfExport.value || recording.value) return;
+  const wasAutoplay = autoplay.value;
+  autoplay.value = false;
+  stopAutoplay();
+  pdfExport.value = { pct: 0, step: 'Preparing…' };
+  try {
+    const base = await window.pebble.getPebbleFolderPath();
+    const outputDir = `${base.replace(/[\\/]projects$/, '')}/exports/${project.meta.name ?? 'Album'}`;
+    const saved = await runExport(
+      project.project,
+      { format: 'pdf', quality: 95, includeBleedMarks: false, includePageNumbers: false,
+        range: 'all', rangeStart: 1, rangeEnd: project.pages.length, outputDir, openAfter: true },
+      editor.activePageIndex,
+      (page, scale) => renderPageStatic(page, project.meta!, project.theme!,
+        (f) => window.pebble.readImageBase64(`${project.meta!.sourceFolder}/${f}`),
+        scale),
+      (pct, step) => { pdfExport.value = { pct, step }; },
+    );
+    const path = Array.isArray(saved) ? saved[0] : saved;
+    app.toast(`Saved PDF: ${path}`, 'success', 6000);
+    await window.pebble.revealInExplorer(path);
+  } catch (e) {
+    app.toast(`PDF export failed: ${(e as Error).message || e}`, 'error', 6000);
+  } finally {
+    pdfExport.value = null;
     if (wasAutoplay) autoplay.value = wasAutoplay;
   }
 }
@@ -447,7 +483,9 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
         <label class="flex items-center gap-1.5 cursor-pointer" title="Slow zoom on each page"><input type="checkbox" v-model="kenBurns" /> Ken Burns</label>
         <div class="w-px h-5 bg-pebble-border" />
         <button type="button" class="pa-btn !h-7" title="Download the slideshow as a video with music"
-                :disabled="!!recording" @click="downloadVideo"><AppIcon name="download" :size="14" />Save video</button>
+                :disabled="!!recording || !!pdfExport" @click="downloadVideo"><AppIcon name="film" :size="14" />Save video</button>
+        <button type="button" class="pa-btn !h-7" title="Download the whole album as a multi-page PDF"
+                :disabled="!!recording || !!pdfExport" @click="downloadPdf"><AppIcon name="download" :size="14" />Save PDF</button>
       </div>
 
       <!-- Music picker -->
@@ -482,6 +520,17 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
           </div>
           <p class="pa-hint">The video records the show in real time — exactly what you see, with your music. Keep this window visible.</p>
           <AppButton size="md" variant="secondary" @click="cancelRecording()">Cancel</AppButton>
+        </div>
+      </div>
+
+      <!-- PDF export overlay: same card, driven by the export progress -->
+      <div v-if="pdfExport" class="absolute inset-0 z-[86] bg-black/75 flex items-center justify-center p-6">
+        <div class="w-full max-w-sm rounded-2xl bg-pebble-surface border border-pebble-border shadow-modal p-5 flex flex-col items-center gap-3 text-center" role="status">
+          <div class="flex items-center gap-2 text-base font-semibold"><AppIcon name="download" :size="18" class="text-pebble-accent-soft" />Saving album as PDF…</div>
+          <div class="text-sm text-pebble-text-dim tabular-nums">{{ pdfExport.step }}</div>
+          <div class="w-full h-1.5 rounded-full bg-pebble-pressed overflow-hidden">
+            <div class="h-full rounded-full bg-pebble-accent transition-all" :style="{ width: `${Math.min(100, pdfExport.pct)}%` }" />
+          </div>
         </div>
       </div>
     </div>
