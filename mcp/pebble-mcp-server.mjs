@@ -27,6 +27,8 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+// ⚠ render-fidelity.mjs sets FONTCONFIG_FILE as a side effect, so it MUST stay imported before `sharp`.
+import * as RF from './render-fidelity.mjs';
 import sharp from 'sharp';
 import { registerEnhanceTools } from './enhance/tools.mjs';
 
@@ -54,12 +56,15 @@ const THEMES = readJsonSync(path.join(CONFIG_DIR, 'themes.json'), []);
 const PATTERNS = (readJsonSync(path.join(CONFIG_DIR, 'patterns.json'), { patterns: [] }).patterns) || [];
 const FONTS = (readJsonSync(path.join(CONFIG_DIR, 'fonts.json'), { fonts: [] }).fonts) || [];
 const FILTERS = ['none', 'auto_enhance', 'bw', 'noir', 'silver', 'sepia', 'vivid', 'muted', 'warm', 'warm_skin', 'cool', 'faded', 'dramatic', 'portrait_glow', 'lomo', 'chrome', 'fade', 'matte_film', 'cinematic', 'kodachrome', 'technicolor', 'polaroid', 'vintage', 'brownie'];
-/** Shape masks a photo can be clipped to (mirrors src/engine/maskShapes.ts). */
-const MASK_IDS = ['circle', 'ellipse', 'squircle', 'heart', 'star', 'hexagon', 'diamond', 'arch', 'blob', 'scallop'];
+/** Shape masks a photo can be clipped to — parsed from src/engine/maskShapes.ts (fallback: the known ten). */
+const MASK_IDS = RF.loadMaskIds();
 /** Per-image adjust sliders (mirrors ImageEffects) with their valid ranges. */
 const ADJUST_KEYS = ['brightness', 'contrast', 'saturation', 'vignette', 'blur', 'exposure', 'temperature', 'tint', 'hue', 'highlights', 'shadows', 'noise', 'filterStrength'];
-// Keep in sync with src/engine/borderFrames.ts BORDER_FRAMES.
-const BORDER_FRAMES = ['scallop_fan', 'scallop', 'dots', 'dashes', 'zigzag', 'wave', 'greek_key', 'rope', 'beads', 'deco_lines', 'vine', 'hearts', 'triangles', 'washi_tape', 'film_strip', 'studs', 'pinstripe'];
+// Decorative border frames: derived at runtime from src/engine/borderFrames.ts (the app's own
+// generator is transpiled and used for previews when possible; else ids are parsed + a JS port is used).
+const FRAMES = await RF.loadBorderFrames();
+const BORDER_FRAMES = FRAMES.defs.map((d) => d.id);
+const FRAME_THICKNESS = new Map(FRAMES.defs.map((d) => [d.id, d.thicknessFactor ?? 1]));
 
 function listStickerIds() {
   try { return fss.readdirSync(path.join(ASSETS_DIR, 'sticker')).filter((f) => f.endsWith('.svg')).map((f) => f.replace(/\.svg$/, '')); } catch { return []; }
@@ -148,6 +153,7 @@ async function resolveProjectPath(project) {
 async function loadProject(project) {
   const filePath = await resolveProjectPath(project);
   const proj = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+  await primeOrientedDims(proj);
   return { filePath, proj };
 }
 
@@ -159,16 +165,43 @@ async function saveProject(filePath, proj) {
   }
   if (proj.meta) { proj.meta.updatedAt = new Date().toISOString(); proj.meta.pageCount = (proj.pages || []).length; }
   const json = JSON.stringify(proj, null, 2);
-  await fs.writeFile(full, json, 'utf-8');
-  await fs.writeFile(`${full}.bak`, json, 'utf-8');
+  // Atomic temp-file + rename: the app (or another reader) must never see a
+  // truncated, half-written project — that made "open album" fail mid-edit.
+  for (const target of [full, `${full}.bak`]) {
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    await fs.writeFile(tmp, json, 'utf-8');
+    await fs.rename(tmp, target);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Small geometry helpers (mirror the app's pageRenderer / collageComposer).
 // ---------------------------------------------------------------------------
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+/**
+ * Photo size AS DISPLAYED (after EXIF orientation 5–8). The registry is inconsistent — some albums store the
+ * raw sensor size, some the oriented one — so for photos flagged with a rotated EXIF orientation we read the
+ * file header once (cached) and trust that. In-memory only: the project file is never rewritten with it.
+ */
+const ORIENTED_DIMS = new Map();
+async function primeOrientedDims(proj) {
+  const base = proj?.meta?.sourceFolder; if (!base) return;
+  for (const r of (proj.imageRegistry || [])) {
+    if (!(Number(r.exif?.orientation) >= 5)) continue;
+    const key = `${base}|${r.relativePath}`;
+    if (ORIENTED_DIMS.has(key)) continue;
+    try {
+      const m = await sharp(safeImagePath(proj, r.relativePath)).metadata();
+      const swap = (m.orientation || 1) >= 5;
+      ORIENTED_DIMS.set(key, { width: (swap ? m.height : m.width) || r.width, height: (swap ? m.width : m.height) || r.height });
+    } catch { ORIENTED_DIMS.set(key, null); }
+  }
+}
+/** Registry record for a photo (width/height as displayed — see primeOrientedDims). Treat as read-only. */
 function imgRecord(proj, filename) {
-  return (proj.imageRegistry || []).find((r) => r.relativePath === filename || r.filename === filename);
+  const r = (proj.imageRegistry || []).find((x) => x.relativePath === filename || x.filename === filename);
+  const d = r && ORIENTED_DIMS.get(`${proj.meta?.sourceFolder}|${r.relativePath}`);
+  return d ? { ...r, width: d.width, height: d.height } : r;
 }
 function slotRectFromSlot(slot, meta) {
   return { x: slot.x * meta.albumWidth, y: slot.y * meta.albumHeight, width: slot.w * meta.albumWidth, height: slot.h * meta.albumHeight };
@@ -339,42 +372,134 @@ function parkSkipped(proj) {
 // ---------------------------------------------------------------------------
 // Vision: render a page or image to a small JPEG (base64) using sharp.
 // ---------------------------------------------------------------------------
-function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+const esc = RF.esc;
+const fontCategory = (family) => FONTS.find((x) => x.family === family)?.category;
+const fileB64Cache = new Map();
+/** Base64 of an asset file (cached); null when missing. */
+function assetB64(file) {
+  if (fileB64Cache.has(file)) return fileB64Cache.get(file);
+  let v = null; try { v = fss.readFileSync(file).toString('base64'); } catch { /* missing */ }
+  fileB64Cache.set(file, v); return v;
+}
+const imageEl = (b64, mime, x, y, w, h, par, extra = '') => `<image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="${par}" ${extra} xlink:href="data:${mime};base64,${b64}"/>`;
 
+/** FRONT layer: stickers (emoji / SVG / custom PNG) then text, as the app stacks them. */
 function buildOverlaySvg(proj, page, scale, W, H) {
   const parts = [];
+  for (const d of (page.decorations || [])) {
+    if (d.type !== 'sticker' || d.visible === false) continue;
+    const x = d.position.x * scale; const y = d.position.y * scale;
+    const sw = (d.position.width || 80) * scale; const sh = (d.position.height || d.position.width || 80) * scale;
+    const rot = d.position.rotation ? ` transform="rotate(${d.position.rotation} ${x} ${y})"` : '';
+    const op = d.opacity ?? 1;
+    let el = '';
+    try {
+      if (d.params && typeof d.params.file === 'string') {
+        const full = path.resolve(d.params.file);
+        const lib = path.resolve(customStickersDir());
+        const b64 = full.startsWith(lib + path.sep) ? assetB64(full) : null; // custom stickers only from the library
+        if (b64) el = imageEl(b64, 'image/png', x, y, sw, sh, 'xMinYMin meet');
+      } else if (d.params && d.params.svg) {
+        const sid = safeAssetId(d.params.svg);
+        const b64 = sid ? assetB64(path.join(ASSETS_DIR, 'sticker', `${sid}.svg`)) : null;
+        if (b64) el = imageEl(b64, 'image/svg+xml', x, y, sw, sh, 'xMinYMin meet');
+      } else if (d.params && (d.params.emoji || d.params.glyph)) {
+        el = `<text x="${x}" y="${y + sw * 0.9}" font-size="${sw}" fill="#000">${esc(d.params.emoji || d.params.glyph)}</text>`;
+      }
+    } catch { /* missing sticker */ }
+    if (el) parts.push(`<g opacity="${op}"${rot}>${el}</g>`);
+  }
   const texts = (page.textBlocks || []).filter((t) => t.visible !== false).slice();
   if (page.proverb && !texts.some((t) => t.type === 'proverb')) {
-    texts.push({ content: page.proverb, type: 'proverb', position: { x: proj.meta.albumWidth * 0.1, y: proj.meta.albumHeight * 0.86, width: proj.meta.albumWidth * 0.8, rotation: 0 }, style: { fontFamily: 'serif', fontSize: Math.round(proj.meta.albumHeight * 0.03), fontStyle: 'italic', fontWeight: 'normal', color: themeById(proj.meta.theme)?.colors?.text || '#333', align: 'center', opacity: 0.95 } });
+    texts.push({ content: page.proverb, type: 'proverb', position: { x: proj.meta.albumWidth * 0.1, y: proj.meta.albumHeight * 0.86, width: proj.meta.albumWidth * 0.8, rotation: 0 }, style: { fontFamily: themeById(proj.meta.theme)?.fonts?.display || 'serif', fontSize: Math.round(proj.meta.albumHeight * 0.03), fontStyle: 'italic', fontWeight: 'normal', color: themeById(proj.meta.theme)?.colors?.text || '#333', align: 'center', opacity: 0.9, lineHeight: 1.3 } });
   }
-  for (const tb of texts) {
-    const x = tb.position.x * scale; const y = tb.position.y * scale; const w = (tb.position.width || 200) * scale;
-    const fs = Math.max(6, (tb.style.fontSize || 24) * scale);
-    const anchor = tb.style.align === 'center' ? 'middle' : tb.style.align === 'right' ? 'end' : 'start';
-    const ax = tb.style.align === 'center' ? x + w / 2 : tb.style.align === 'right' ? x + w : x;
-    const style = `font-family:${esc(tb.style.fontFamily || 'serif')};font-size:${fs}px;font-style:${tb.style.fontStyle || 'normal'};font-weight:${tb.style.fontWeight || 'normal'};fill:${tb.style.color || '#000'};opacity:${tb.style.opacity ?? 1}`;
-    const rot = tb.position.rotation ? ` transform="rotate(${tb.position.rotation} ${ax} ${y})"` : '';
-    const lines = String(tb.content || '').split(/\n/);
-    let t = `<text x="${ax}" y="${y + fs}" text-anchor="${anchor}" style="${style}"${rot}>`;
-    lines.forEach((ln, i) => { t += `<tspan x="${ax}" dy="${i === 0 ? 0 : fs * 1.3}">${esc(ln)}</tspan>`; });
-    parts.push(`${t}</text>`);
-  }
-  for (const d of (page.decorations || [])) {
-    if (d.type !== 'sticker') continue;
-    const x = d.position.x * scale; const y = d.position.y * scale;
-    const sw = (d.position.width || 80) * scale; const sh = (d.position.height || sw) * scale / (scale || 1);
-    if (d.params && d.params.emoji) parts.push(`<text x="${x}" y="${y + sw}" style="font-size:${sw}px">${esc(d.params.emoji)}</text>`);
-    else if (d.params && d.params.svg) {
-      try {
-        const sid = safeAssetId(d.params.svg); if (!sid) continue;
-        const raw = fss.readFileSync(path.join(ASSETS_DIR, 'sticker', `${sid}.svg`), 'utf-8');
-        const b64 = Buffer.from(raw).toString('base64');
-        parts.push(`<image x="${x}" y="${y}" width="${sw}" height="${(d.position.height || 80) * scale}" xlink:href="data:image/svg+xml;base64,${b64}"/>`);
-      } catch { /* missing sticker */ }
-    }
-  }
+  for (const tb of texts) { try { parts.push(RF.textBlockSvg(tb, scale, fontCategory(tb.style?.fontFamily))); } catch (e) { log('text skipped:', e.message); } }
   if (!parts.length) return null;
   return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${parts.join('')}</svg>`;
+}
+
+// ---- background layers: page/theme bg, procedural patterns, SVG overlays ----------
+const overlayCache = new Map();
+function overlaySource(def) {
+  const id = safeAssetId(path.basename(String(def.asset || def.id), '.svg'));
+  if (!overlayCache.has(id)) { let v = null; try { v = fss.readFileSync(path.join(ASSETS_DIR, 'overlays', `${id}.svg`), 'utf-8'); } catch { /* missing */ } overlayCache.set(id, v); }
+  return overlayCache.get(id);
+}
+/** Deterministic film-grain layer at preview resolution (same density/alpha law as the app). */
+async function grainLayer(W, H, intensity, seed) {
+  const rng = RF.mulberry32(seed); const buf = Buffer.alloc(W * H * 4);
+  const n = Math.floor(W * H * 0.05);
+  for (let i = 0; i < n; i += 1) {
+    const a = rng() * intensity; const white = rng() > 0.5; const px = Math.floor(rng() * W); const py = Math.floor(rng() * H);
+    const o = (py * W + px) * 4; const v = white ? 255 : 0; buf[o] = v; buf[o + 1] = v; buf[o + 2] = v; buf[o + 3] = Math.round(a * 255);
+  }
+  return { input: await sharp(buf, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer(), left: 0, top: 0 };
+}
+/**
+ * Page background art below the photos, in the app's order: the page's gradient /
+ * backgroundPattern (or the theme's gradient / pattern when the page has no solid
+ * colour), the canvas_draw pattern decorations, then SVG overlays (washes, corners,
+ * frames, bands) tinted with the theme accent (or the decoration's params.color).
+ */
+async function backgroundArtLayers(proj, page, theme, W, H) {
+  const meta = proj.meta; const layers = [];
+  const cs = RF.patternCanvasSize(meta);
+  const baseColor = page.backgroundColor || theme?.colors?.background || '#ffffff';
+  let doc = [];
+  const flush = async () => { if (doc.length) { layers.push({ input: await sharp(Buffer.from(RF.patternDocument(doc, cs.w, cs.h, W, H))).png().toBuffer(), left: 0, top: 0 }); doc = []; } };
+  const patternBody = (id, over, seed) => {
+    const def = PATTERNS.find((x) => x.id === id);
+    if (!def || def.type !== 'canvas_draw' || !def.renderer) return null;
+    return RF.canvasPatternBody(def.renderer, RF.mergePatternParams(def.params, over), { w: cs.w, h: cs.h, theme, seed });
+  };
+  const pushBody = async (body, seed) => {
+    if (body === null || body === '') return;
+    if (typeof body === 'object') { await flush(); layers.push(await grainLayer(W, H, body.grain, seed)); } else doc.push(body);
+  };
+  const gradRect = (g, bg) => {
+    const a = ((g.angle ?? 135) * Math.PI) / 180;
+    return `<defs><linearGradient id="pgr" x1="${50 - Math.cos(a) * 50}%" y1="${50 - Math.sin(a) * 50}%" x2="${50 + Math.cos(a) * 50}%" y2="${50 + Math.sin(a) * 50}%"><stop offset="0" stop-color="${esc(g.from ?? bg)}"/><stop offset="1" stop-color="${esc(g.to ?? bg)}"/></linearGradient></defs><rect width="${cs.w}" height="${cs.h}" fill="url(#pgr)"/>`;
+  };
+  // Backgrounds (gradient angle: 0 = left→right, 90 = top→bottom, 135 = top-left→bottom-right — as in the app).
+  if (page.backgroundGradient || page.backgroundPattern) {
+    if (page.backgroundGradient) doc.push(gradRect(page.backgroundGradient, baseColor));
+    if (page.backgroundPattern) await pushBody(patternBody(page.backgroundPattern, null, 2), 2);
+  } else if (!page.backgroundColor && theme?.background && theme.background.type !== 'solid') {
+    const bg = theme.background; const base = bg.base ?? theme.colors.background;
+    if (bg.type === 'gradient') doc.push(gradRect({ angle: bg.angle, from: bg.from ?? base, to: bg.to ?? theme.colors.surface }, base));
+    else { doc.push(`<rect width="${cs.w}" height="${cs.h}" fill="${esc(base)}"/>`); if (bg.pattern) await pushBody(patternBody(bg.pattern, null, 1), 1); }
+  }
+  // canvas_draw decorations (one shared seed per page, like the app).
+  const seed = RF.hashId(String(page.id || ''));
+  const decos = (page.decorations || []).filter((d) => d.visible !== false && d.renderer);
+  for (const d of decos) {
+    const def = PATTERNS.find((x) => x.id === d.renderer);
+    if (def?.type === 'canvas_draw') await pushBody(patternBody(d.renderer, d.params, seed), seed);
+  }
+  await flush();
+  // SVG overlays: washes first, then edge/frame art (all BEHIND the photos).
+  const accent = theme?.colors?.accent || '#888888';
+  const els = { wash: [], edge: [] };
+  for (const d of decos) {
+    const def = PATTERNS.find((x) => x.id === d.renderer);
+    if (def?.type !== 'svg_overlay') continue;
+    const raw = overlaySource(def); if (!raw) continue;
+    // Colour: decoration override (hex / theme.*) > catalog colour > theme accent; tint:false keeps the art's own colours.
+    let oc = typeof d.params?.color === 'string' ? d.params.color.trim() : '';
+    if (oc.startsWith('theme.')) oc = RF.resolveColor(oc, theme);
+    const color = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(oc) ? oc : (def.color || accent);
+    const pl = RF.overlayPlacements(def, d.params, meta.albumWidth, meta.albumHeight);
+    for (const it of pl.items) {
+      const b64 = Buffer.from(RF.overlaySvg(raw, color, { raw: def.tint === false, box: def.fit ? { w: it.w, h: it.h } : undefined })).toString('base64');
+      const x = it.left * (W / meta.albumWidth); const y = it.top * (H / meta.albumHeight);
+      const w = it.w * (W / meta.albumWidth); const h = it.h * (H / meta.albumHeight);
+      const g = `<g opacity="${it.opacity}" transform="translate(${x} ${y}) rotate(${it.angle})">${imageEl(b64, 'image/svg+xml', -it.ox * (W / meta.albumWidth), -it.oy * (H / meta.albumHeight), w, h, 'none')}</g>`;
+      (pl.wash ? els.wash : els.edge).push(g);
+    }
+  }
+  const ov = [...els.wash, ...els.edge];
+  if (ov.length) layers.push({ input: await sharp(Buffer.from(`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${ov.join('')}</svg>`)).png().toBuffer(), left: 0, top: 0 });
+  return layers;
 }
 
 /**
@@ -660,6 +785,98 @@ async function renderImageCell(proj, pi, fw, fh, bg) {
   return finish(sharp(input).rotate().resize(dispW, dispH).extract({ left: offX, top: offY, width: fw, height: fh }));
 }
 
+/**
+ * The photo's VISIBLE bounds in album px — port of the app's displayRectOf /
+ * computeImagePlacement: the true display box intersected with the slot frame.
+ * Borders, frames, masks and the vignette all hug THIS rect.
+ */
+function displayRectFor(proj, pi) {
+  const rec = imgRecord(proj, pi.filename); const pos = pi.position;
+  const iw = rec?.width || pos.width || 1; const ih = rec?.height || pos.height || 1;
+  let disp;
+  if (pi.slotRect && !pi.manual) {
+    const f = pi.slotRect;
+    const fCover = Math.max(f.width / iw, f.height / ih); const fContain = Math.min(f.width / iw, f.height / ih);
+    const baseFit = pi.fit === 'cover' ? fCover : pi.fit === 'contain' ? fContain : (fCover / fContain > 1.7 ? fContain : fCover);
+    const sc = baseFit * (pi.coverZoom > 0 ? pi.coverZoom : 1); const dw = iw * sc; const dh = ih * sc;
+    const fx = pi.focus ? clamp(pi.focus.x, 0, 1) : 0.5; const fy = pi.focus ? clamp(pi.focus.y, 0, 1) : 0.5;
+    let left = f.x + f.width / 2 - fx * dw; let top = f.y + f.height / 2 - fy * dh;
+    left = dw >= f.width ? Math.min(f.x, Math.max(f.x + f.width - dw, left)) : f.x + (f.width - dw) / 2;
+    top = dh >= f.height ? Math.min(f.y, Math.max(f.y + f.height - dh, top)) : f.y + (f.height - dh) / 2;
+    disp = { x: left, y: top, width: dw, height: dh };
+  } else {
+    const rw = pos.width / iw; const rh = pos.height / ih; const sc = pi.fit === 'contain' ? Math.min(rw, rh) : Math.max(rw, rh);
+    disp = { x: pos.x, y: pos.y, width: iw * sc, height: ih * sc };
+  }
+  const f = pi.slotRect; if (!f) return disp;
+  const x1 = Math.max(f.x, disp.x); const y1 = Math.max(f.y, disp.y); const x2 = Math.min(f.x + f.width, disp.x + disp.width); const y2 = Math.min(f.y + f.height, disp.y + disp.height);
+  if (x2 <= x1 || y2 <= y1) return { x: f.x, y: f.y, width: f.width, height: f.height };
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+}
+/** Clip path for a photo in PREVIEW px: polygon slot cut, shape mask, or rounded corners (null = none). */
+function clipSpecFor(pi, rect, scale) {
+  if (Array.isArray(pi.clipPolygon) && pi.clipPolygon.length >= 3) {
+    return { d: `M${pi.clipPolygon.map((q) => `${q.x * scale},${q.y * scale}`).join('L')}Z`, tx: 0, ty: 0 };
+  }
+  if (pi.maskId && MASK_IDS.includes(pi.maskId)) return { d: RF.maskPathData(pi.maskId, rect.width * scale, rect.height * scale), tx: rect.x * scale, ty: rect.y * scale };
+  const r = Number(pi.border?.radius) || 0;
+  if (r > 0) return { d: RF.roundRectPath(rect.width * scale, rect.height * scale, r * scale), tx: rect.x * scale, ty: rect.y * scale };
+  return null;
+}
+/** Clip an RGBA layer (bw×bh, whose top-left sits at page px offX,offY) to a clip spec. */
+async function applyClip(buf, bw, bh, spec, offX, offY) {
+  const svg = `<svg width="${bw}" height="${bh}" xmlns="http://www.w3.org/2000/svg"><path d="${spec.d}" transform="translate(${spec.tx - offX} ${spec.ty - offY})" fill="#fff"/></svg>`;
+  const m = await sharp(Buffer.from(svg)).png().toBuffer();
+  return sharp(buf).ensureAlpha().composite([{ input: m, blend: 'dest-in' }]).png().toBuffer();
+}
+/** Drop shadow following the layer's alpha silhouette (Fabric: blur px → σ = blur/2). */
+async function shadowLayerFor(layer, sh, scale, W, H) {
+  const { data, info } = await sharp(layer.input).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const rgb = cssRgb(sh.color) || [0, 0, 0]; const op = clamp(sh.opacity ?? 1, 0, 1);
+  const out = Buffer.alloc(data.length);
+  for (let i = 0; i < data.length; i += 4) { out[i] = rgb[0]; out[i + 1] = rgb[1]; out[i + 2] = rgb[2]; out[i + 3] = Math.round(data[i + 3] * op); }
+  const sigma = Math.max(0.3, (Number(sh.blur) || 0) * scale / 2); const pad = Math.ceil(sigma * 3);
+  const png = await sharp(out, { raw: { width: info.width, height: info.height, channels: 4 } })
+    .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: rgb[0], g: rgb[1], b: rgb[2], alpha: 0 } }).blur(sigma).png().toBuffer();
+  const lay = { input: png, left: Math.round(layer.left + (Number(sh.offsetX) || 0) * scale - pad), top: Math.round(layer.top + (Number(sh.offsetY) || 0) * scale - pad), w: info.width + pad * 2, h: info.height + pad * 2 };
+  return cropLayer(lay, W, H);
+}
+/** Line border / vignette / decorative frame drawn over a photo, as one page-size PNG layer (or null). */
+async function chromeLayerFor(proj, pi, rect, clip, scale, W, H) {
+  const b = pi.border && pi.border.style && pi.border.style !== 'none' ? pi.border : null;
+  const vignette = Number(pi.effects?.vignette) || 0;
+  if (!b && !vignette) return null;
+  const pr = { x: rect.x * scale, y: rect.y * scale, w: rect.width * scale, h: rect.height * scale };
+  const rotation = pi.slotRect ? 0 : (pi.position?.rotation || 0);
+  const maskClip = pi.maskId && MASK_IDS.includes(pi.maskId) ? clip : null;
+  let border = b; let frameImage = '';
+  if (b && b.style === 'pattern') {
+    border = null;
+    if (b.frameId && BORDER_FRAMES.includes(b.frameId)) {
+      const t = Math.max(8, (b.width || 18) * (FRAME_THICKNESS.get(b.frameId) ?? 1));
+      const maskId = pi.maskId && MASK_IDS.includes(pi.maskId) ? pi.maskId : null;
+      // The app's own frame art: outset/offset frames, mask-tracing frames (hairline, foil, pearl…).
+      const art = FRAMES.art(b.frameId, rect.width, rect.height, b.color || '#ffffff', t, {
+        gap: (b.padding ?? 0) > 0 ? b.padding : (b.width || 18),
+        maskPath: maskId ? (w, h) => RF.maskPathData(maskId, w, h) : undefined,
+      });
+      if (art) {
+        const o = art.outset || 0;
+        const m = art.svg.match(/<svg[^>]*\swidth="([\d.]+)"[^>]*\sheight="([\d.]+)"/);
+        const aw = m ? Number(m[1]) : rect.width; const ah = m ? Number(m[2]) : rect.height;
+        frameImage = imageEl(Buffer.from(art.svg).toString('base64'), 'image/svg+xml', pr.x - o * scale, pr.y - o * scale, aw * scale, ah * scale, 'none');
+      } else if (maskClip) {
+        // No mask-tracing art: the app draws a dotted outline tracing the mask.
+        border = { style: 'dotted', width: Math.max(4, Math.round(t * 0.45)), color: b.color, radius: 0, gradient: null };
+      }
+    }
+  }
+  const inner = RF.photoChromeSvg({ border, rect: pr, rotation, scale, mask: maskClip, vignette, frameImage });
+  if (!inner) return null;
+  const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${inner}</svg>`;
+  return { input: await sharp(Buffer.from(svg)).png().toBuffer(), left: 0, top: 0 };
+}
+
 /** Does this photo need the flip / rotate / opacity compositor path? */
 function hasTransform(pi) {
   const pos = pi.position || {};
@@ -703,6 +920,8 @@ async function renderTransformedPhoto(proj, pi, scale) {
   let buf = await sharp(ms ? ms.input : src).rotate().resize(pw, ph, { fit: 'fill' }).ensureAlpha().png().toBuffer();
   if (pos.flipX) buf = await sharp(buf).flop().png().toBuffer();
   if (pos.flipY) buf = await sharp(buf).flip().png().toBuffer();
+  const clipSpec = clipSpecFor(pi, displayRectFor(proj, pi), scale);
+  if (clipSpec) buf = await applyClip(buf, pw, ph, clipSpec, dx * scale, dy * scale); // mask is in the photo's own space (rotates with it)
   let ox = 0; let oy = 0; let lw = pw; let lh = ph;
   const deg = (((Number(pos.rotation) || 0) % 360) + 360) % 360;
   if (deg !== 0) {
@@ -741,16 +960,8 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
   const H = Math.max(1, Math.round(meta.albumHeight * scale));
   const bg = page.backgroundColor || theme?.colors?.background || '#ffffff';
   const layers = [];
-  // Per-page gradient background (preview): paint it as the bottom layer.
-  if (page.backgroundGradient) {
-    try {
-      const a = ((page.backgroundGradient.angle ?? 135) * Math.PI) / 180;
-      const x1 = Math.round(50 - Math.cos(a) * 50); const y1 = Math.round(50 - Math.sin(a) * 50);
-      const x2 = Math.round(50 + Math.cos(a) * 50); const y2 = Math.round(50 + Math.sin(a) * 50);
-      const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="${x1}%" y1="${y1}%" x2="${x2}%" y2="${y2}%"><stop offset="0" stop-color="${page.backgroundGradient.from}"/><stop offset="1" stop-color="${page.backgroundGradient.to}"/></linearGradient></defs><rect width="${W}" height="${H}" fill="url(#g)"/></svg>`;
-      layers.push({ input: await sharp(Buffer.from(svg)).png().toBuffer(), left: 0, top: 0 });
-    } catch (e) { log('page gradient skipped:', e.message); }
-  }
+  // Page / theme background, procedural patterns and SVG overlays — all BEHIND the photos.
+  try { layers.push(...await backgroundArtLayers(proj, page, theme, W, H)); } catch (e) { log('background art skipped:', e.message); }
   const imgs = (page.images || []).filter((i) => i.visible !== false).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   for (const pi of imgs) {
     const fr = pi.slotRect || pi.position;
@@ -759,16 +970,31 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
     const fw = Math.max(1, Math.min(Math.round(fr.width * scale), 8192)); const fh = Math.max(1, Math.min(Math.round(fr.height * scale), 8192));
     try {
       let layer;
+      const rect = displayRectFor(proj, pi);
+      const clip = clipSpecFor(pi, rect, scale);
       // eslint-disable-next-line no-await-in-loop
-      if (hasTransform(pi)) layer = await renderTransformedPhoto(proj, pi, scale);
-      // eslint-disable-next-line no-await-in-loop
-      else layer = { input: await renderImageCell(proj, pi, fw, fh, bg), left, top, w: fw, h: fh };
+      // Free / manual photos are drawn at their true display box (uniform scale, may overflow the stored box like the app); only auto slot photos use the focus/zoom cell crop.
+      if (hasTransform(pi) || !(pi.slotRect && !pi.manual)) layer = await renderTransformedPhoto(proj, pi, scale);
+      else {
+        // eslint-disable-next-line no-await-in-loop
+        layer = { input: await renderImageCell(proj, pi, fw, fh, bg), left, top, w: fw, h: fh };
+        // eslint-disable-next-line no-await-in-loop
+        if (clip) layer.input = await applyClip(layer.input, fw, fh, clip, left, top);
+      }
       const op = pi.opacity === undefined || pi.opacity === null ? 1 : clamp(Number(pi.opacity), 0, 1);
       // eslint-disable-next-line no-await-in-loop
       if (op < 1) layer.input = await applyOpacity(layer.input, op);
       // eslint-disable-next-line no-await-in-loop
       const cropped = await cropLayer(layer, W, H);
-      if (cropped) layers.push(cropped);
+      if (cropped) {
+        if (pi.shadow) {
+          // eslint-disable-next-line no-await-in-loop
+          try { const sl = await shadowLayerFor(cropped, pi.shadow, scale, W, H); if (sl) layers.push(sl); } catch (e) { log('shadow skipped:', e.message); }
+        }
+        layers.push(cropped);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      try { const ch = await chromeLayerFor(proj, pi, rect, clip, scale, W, H); if (ch) layers.push(ch); } catch (e) { log('border skipped:', e.message); }
     } catch {
       const gl = clamp(left, 0, W - 1); const gt = clamp(top, 0, H - 1);
       // eslint-disable-next-line no-await-in-loop
@@ -814,7 +1040,7 @@ function pageSummary(p, i) {
 // TOOLS
 // ---------------------------------------------------------------------------
 const S = {
-  str: { type: 'string' }, num: { type: 'number' }, int: { type: 'integer' }, bool: { type: 'boolean' },
+  str: { type: 'string' }, num: { type: 'number' }, int: { type: 'integer' }, integer: { type: 'integer' }, bool: { type: 'boolean' },
 };
 function schema(props, required = []) { return { type: 'object', properties: props, required, additionalProperties: false }; }
 const projProp = { project: { type: 'string', description: 'Project name (meta.name) or absolute .pebble path.' } };
@@ -887,7 +1113,7 @@ tool('list_images', 'List the album\'s source photos: filename, pixel size, aspe
     const { proj } = await loadProject(project);
     const used = new Set();
     for (const p of (proj.pages || [])) for (const im of (p.images || [])) if (im.visible !== false) used.add(im.filename);
-    let recs = (proj.imageRegistry || []).map((r) => ({ filename: r.relativePath, width: r.width, height: r.height, aspect: r.width && r.height ? +(r.width / r.height).toFixed(2) : null, labels: r.parsedLabels || {}, used: used.has(r.relativePath) }));
+    let recs = (proj.imageRegistry || []).map((r0) => { const r = imgRecord(proj, r0.relativePath) || r0; return ({ filename: r.relativePath, width: r.width, height: r.height, aspect: r.width && r.height ? +(r.width / r.height).toFixed(2) : null, labels: r.parsedLabels || {}, used: used.has(r.relativePath) }); });
     if (unusedOnly) recs = recs.filter((r) => !r.used);
     return [txt({ count: recs.length, images: recs })];
   });
@@ -994,7 +1220,7 @@ tool('list_catalog', 'List valid ids for a catalog. kind: layouts | themes | pat
   });
 
 // ---- Vision -------------------------------------------------------------
-tool('render_page', 'Render a page to a small JPEG so you can SEE it (low resolution to keep token cost down). Use after edits to verify the result. maxWidth defaults to 640; lower it (e.g. 420) for cheaper checks.',
+tool('render_page', 'Render a page to a small JPEG so you can SEE it (low resolution to keep token cost down). Mirrors the app: page background colour/gradient/pattern, theme background, pattern + SVG-overlay decorations (tinted, per-decoration params), photos with crop/focus/filters/erase/Filter brush, shape masks, line borders (solid/dashed/dotted/double/gradient/radius), decorative frames, drop shadows, vignette, stickers, and text (font, weight, italic, letterSpacing, lineHeight, align, rotation, opacity, plate, outline, shadow, curve; real fonts when bundled — fonts are approximated otherwise). Use after edits to verify the result. maxWidth defaults to 640; lower it (e.g. 420) for cheaper checks.',
   schema({ ...projProp, ...pageProp, maxWidth: { ...S.integer, description: 'Max width px (240–1100, default 640).' }, quality: { ...S.integer, description: 'JPEG quality 30–85, default 62.' } }, ['project', 'page']),
   async ({ project, page, maxWidth, quality }) => {
     const { proj } = await loadProject(project);
@@ -1162,7 +1388,7 @@ tool('fill_page', 'Compose a whole page in ONE call: set its layout and place a 
     const layout = layoutById(p.layoutId); if (!layout) throw new Error(`Page layout "${p.layoutId}" is unknown.`);
     // Park all current images so we fill cleanly (no leftovers / duplicates).
     (p.images || []).forEach((im) => { im.visible = false; im.slotId = 'unplaced'; im.slotRect = undefined; im.clipPolygon = undefined; im.free = false; });
-    const used = new Set(); const revived = new Set(); let placed = 0;
+    const used = new Set(); const revived = new Set(); let placed = 0; const created = [];
     for (const ph of (photos || [])) {
       if (!ph || !ph.filename) continue;
       if (!imgRecord(proj, ph.filename)) throw new Error(`"${ph.filename}" is not in this album's images.`);
@@ -1176,29 +1402,35 @@ tool('fill_page', 'Compose a whole page in ONE call: set its layout and place a 
       im.fit = ph.fit || 'auto';
       if (ph.focusX !== undefined || ph.focusY !== undefined) im.focus = { x: clamp(ph.focusX ?? 0.5, 0, 1), y: clamp(ph.focusY ?? 0.5, 0, 1) };
       if (ph.zoom !== undefined) im.coverZoom = Math.max(0.1, ph.zoom);
-      placed += 1;
+      placed += 1; created.push({ slotId: slot.id, filename: ph.filename, imageId: im.id });
     }
     if (stylePreset) {
       const pr = expandPreset(stylePreset, proj.meta); if (!pr) throw new Error(`Unknown preset "${stylePreset}".`);
       for (const im of (p.images || []).filter((i) => i.visible !== false)) { im.border = pr.border ? normalizeBorder(pr.border) : null; im.shadow = pr.shadow ? normalizeShadow(pr.shadow) : null; }
     }
-    return [txt(`Filled page ${proj.pages.indexOf(p)} (${p.layoutId}): placed ${placed} photo(s)${stylePreset ? ` + preset ${stylePreset}` : ''}.`)];
+    return [txt(`Filled page ${proj.pages.indexOf(p)} (${p.layoutId}): placed ${placed} photo(s)${stylePreset ? ` + preset ${stylePreset}` : ''}.\nimages (slot order): ${JSON.stringify(created)}`)];
   }));
 
-tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call. `items`: [{ imageId, focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, x?,y?,width?,height?, visible?, caption?, mask?, and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint/hue/vignette/noise/blur/sharpness) }].',
+tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call — style a whole custom page in one go. `items`: [{ imageId, detach? (free the photo from its slot so x/y/width/height/rotation apply, like update_image detach), focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?, visible?, caption?, mask? (shape id or null), border? (object or null, as set_image_border), shadow? (object or null, as set_image_shadow), and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint/hue/vignette/noise/blur/sharpness) }].',
   schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object' } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
     const p = getPage(proj, page); let n = 0;
     for (const it of (items || [])) {
       if (!it || !it.imageId) continue;
       const im = (p.images || []).find((i) => i.id === it.imageId); if (!im) continue;
+      if (it.detach) { im.free = true; im.slotId = 'free'; im.slotRect = undefined; im.clipPolygon = undefined; im.manual = true; }
       const pos = im.position;
       if (it.x !== undefined) { pos.x = it.x; im.manual = true; }
       if (it.y !== undefined) { pos.y = it.y; im.manual = true; }
       if (it.width !== undefined) { pos.width = it.width; im.manual = true; }
       if (it.height !== undefined) { pos.height = it.height; im.manual = true; }
       if (it.rotation !== undefined) pos.rotation = it.rotation;
+      if (it.flipX !== undefined) pos.flipX = !!it.flipX;
+      if (it.flipY !== undefined) pos.flipY = !!it.flipY;
+      if (it.zIndex !== undefined) im.zIndex = it.zIndex;
       if (it.opacity !== undefined) im.opacity = clamp(it.opacity, 0, 1);
+      if (it.border !== undefined) { const b = asConfigOrNull(it.border, 'border'); im.border = b === null ? null : normalizeBorder(b); }
+      if (it.shadow !== undefined) { const sh = asConfigOrNull(it.shadow, 'shadow'); im.shadow = sh === null ? null : normalizeShadow(sh); }
       if (it.visible !== undefined) im.visible = !!it.visible;
       if (it.fit !== undefined) { im.fit = it.fit; im.manual = false; }
       if (it.focusX !== undefined || it.focusY !== undefined) { im.focus = { x: clamp(it.focusX ?? im.focus?.x ?? 0.5, 0, 1), y: clamp(it.focusY ?? im.focus?.y ?? 0.5, 0, 1) }; im.manual = false; }
@@ -1207,6 +1439,7 @@ tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE c
       if (it.mask !== undefined) {
         if (it.mask === null || it.mask === 'none' || it.mask === '') delete im.maskId;
         else if (MASK_IDS.includes(it.mask)) im.maskId = it.mask;
+        else throw new Error(`Unknown mask "${it.mask}". Valid: ${MASK_IDS.join(', ')}.`);
       }
       im.effects = im.effects || defaultEffects();
       for (const k of ['filter', 'sharpness', ...ADJUST_KEYS]) if (it[k] !== undefined) im.effects[k] = it[k];
@@ -1215,8 +1448,8 @@ tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE c
     return [txt(`Updated ${n} image(s) on page ${proj.pages.indexOf(p)}.`)];
   }));
 
-tool('update_page', 'Update page properties. Set backgroundColor (hex), a backgroundGradient {from,to,angle} (or null to clear), a backgroundPattern (pattern id, or null), type, locked, notes, durationSec (how long this page stays on screen in the slideshow/video; null → album default). If layoutId is given, the page\'s photos are re-slotted into that layout (cover-fit, no stretch).',
-  schema({ ...projProp, ...pageProp, backgroundColor: S.str, backgroundGradient: { type: ['object', 'null'] }, backgroundPattern: { type: ['string', 'null'] }, layoutId: S.str, type: S.str, locked: S.bool, notes: S.str, durationSec: { type: ['number', 'null'], description: 'Slideshow seconds for THIS page (1–60), or null for the album default.' } }, ['project', 'page']),
+tool('update_page', 'Update page properties. Set backgroundColor (hex), a backgroundGradient {from,to,angle} (or null to clear; ANGLE CONVENTION, same in the app and render_page: 0 = left→right, 90 = top→bottom, 180 = right→left, 270 = bottom→top, default 135 = top-left→bottom-right; `from` is at the start of that direction), a backgroundPattern (pattern id, or null), type, locked, notes, durationSec (how long this page stays on screen in the slideshow/video; null → album default). If layoutId is given, the page\'s photos are re-slotted into that layout (cover-fit, no stretch).',
+  schema({ ...projProp, ...pageProp, backgroundColor: S.str, backgroundGradient: { type: ['object', 'null'], description: '{from, to, angle}. angle degrees: 0 = left→right, 90 = top→bottom (default 135 = top-left→bottom-right). null clears.' }, backgroundPattern: { type: ['string', 'null'] }, layoutId: S.str, type: S.str, locked: S.bool, notes: S.str, durationSec: { type: ['number', 'null'], description: 'Slideshow seconds for THIS page (1–60), or null for the album default.' } }, ['project', 'page']),
   async ({ project, page, backgroundColor, backgroundGradient, backgroundPattern, layoutId, type, locked, notes, durationSec }) => edit(project, (proj) => {
     const p = getPage(proj, page);
     if (durationSec !== undefined) p.durationSec = durationSec === null ? undefined : clamp(durationSec, 1, 60);
@@ -1255,27 +1488,44 @@ tool('update_page', 'Update page properties. Set backgroundColor (hex), a backgr
   }));
 
 // ---- Images -------------------------------------------------------------
-tool('place_image', 'Place a source photo onto a page. If slotId is given the photo fills that layout slot (cover-fit, never stretched); otherwise it auto-fills the next empty slot, or is placed free-floating if the layout is full. If a PARKED (not-placed) copy of the same photo already exists on the page it is reused instead of creating a duplicate. Pass free:true for the app\'s "Add photo" overlay: the photo is ALWAYS added as a new free-floating object (even when the layout has empty slots), on top of every other photo, with no shadow — optionally at x,y (album px, top-left), width (album px; height follows the photo\'s true aspect ratio) and rotation (degrees). Erase parts of an overlay with erase_image_region.',
-  schema({ ...projProp, ...pageProp, filename: S.str, slotId: S.str, free: { ...S.bool, description: 'Add as a free-floating overlay on top (the "Add photo" feature).' }, x: { ...S.num, description: 'free only: left edge, album px' }, y: { ...S.num, description: 'free only: top edge, album px' }, width: { ...S.num, description: 'free only: width in album px (height follows the photo aspect)' }, rotation: { ...S.num, description: 'free only: rotation in degrees' } }, ['project', 'page', 'filename']),
-  async ({ project, page, filename, slotId, free, x, y, width, rotation }) => edit(project, (proj) => {
+/** Create a free-floating overlay photo on a page (the app's "Add photo"). Returns the new PageImage. */
+function addFreeImage(proj, p, a) {
+  if (!imgRecord(proj, a.filename)) throw new Error(`"${a.filename}" is not in this album's images. Use list_images.`);
+  const fresh = newPageImage(proj, a.filename, null, proj.meta);
+  const rec = imgRecord(proj, a.filename);
+  const ar = rec?.width && rec?.height ? rec.width / rec.height : fresh.position.width / fresh.position.height;
+  const w = a.width !== undefined && Number(a.width) > 0 ? Number(a.width) : fresh.position.width;
+  const h = w / ar;
+  const pos = fresh.position;
+  pos.width = w; pos.height = h;
+  pos.x = a.x !== undefined ? Number(a.x) : proj.meta.albumWidth / 2 - w / 2;
+  pos.y = a.y !== undefined ? Number(a.y) : proj.meta.albumHeight / 2 - h / 2;
+  if (a.rotation !== undefined) pos.rotation = Number(a.rotation) || 0;
+  fresh.manual = true; fresh.shadow = null;
+  if (a.mask !== undefined && a.mask !== null && a.mask !== 'none' && a.mask !== '') {
+    if (!MASK_IDS.includes(a.mask)) throw new Error(`Unknown mask "${a.mask}". Valid: ${MASK_IDS.join(', ')}.`);
+    fresh.maskId = a.mask;
+  }
+  if (a.border !== undefined) { const b = asConfigOrNull(a.border, 'border'); fresh.border = b === null ? null : normalizeBorder(b); }
+  if (a.shadow !== undefined) { const sh = asConfigOrNull(a.shadow, 'shadow'); fresh.shadow = sh === null ? null : normalizeShadow(sh); }
+  if (a.filter !== undefined) fresh.effects.filter = a.filter;
+  if (a.opacity !== undefined) fresh.opacity = clamp(a.opacity, 0, 1);
+  fresh.zIndex = Math.max(0, ...(p.images || []).map((i) => i.zIndex || 0)) + 1;
+  p.images = p.images || [];
+  p.images.push(fresh);
+  return fresh;
+}
+const FREE_ITEM_PROPS = { mask: { type: ['string', 'null'], description: `Shape mask: ${MASK_IDS.join(' | ')}` }, border: { type: ['object', 'null'], description: 'Border config (as set_image_border) or null.' }, shadow: { type: ['object', 'null'], description: 'Shadow config (as set_image_shadow) or null.' }, filter: S.str };
+
+tool('place_image', 'Place a source photo onto a page. If slotId is given the photo fills that layout slot (cover-fit, never stretched); otherwise it auto-fills the next empty slot, or is placed free-floating if the layout is full. If a PARKED (not-placed) copy of the same photo already exists on the page it is reused instead of creating a duplicate. Pass free:true for the app\'s "Add photo" overlay: the photo is ALWAYS added as a new free-floating object (even when the layout has empty slots), on top of every other photo, with no shadow — optionally at x,y (album px, top-left), width (album px; height follows the photo\'s true aspect ratio), rotation (degrees) and mask/border/shadow/filter (free only). Erase parts of an overlay with erase_image_region. For MANY free photos use place_images.',
+  schema({ ...projProp, ...pageProp, filename: S.str, slotId: S.str, free: { ...S.bool, description: 'Add as a free-floating overlay on top (the "Add photo" feature).' }, x: { ...S.num, description: 'free only: left edge, album px' }, y: { ...S.num, description: 'free only: top edge, album px' }, width: { ...S.num, description: 'free only: width in album px (height follows the photo aspect)' }, rotation: { ...S.num, description: 'free only: rotation in degrees' }, ...FREE_ITEM_PROPS }, ['project', 'page', 'filename']),
+  async ({ project, page, filename, slotId, free, x, y, width, rotation, mask, border, shadow, filter }) => edit(project, (proj) => {
     const p = getPage(proj, page);
     if (!imgRecord(proj, filename)) throw new Error(`"${filename}" is not in this album's images. Use list_images.`);
     if (free) {
-      const fresh = newPageImage(proj, filename, null, proj.meta);
-      const rec = imgRecord(proj, filename);
-      const ar = rec?.width && rec?.height ? rec.width / rec.height : fresh.position.width / fresh.position.height;
-      const w = width !== undefined && Number(width) > 0 ? Number(width) : fresh.position.width;
-      const h = w / ar;
+      const fresh = addFreeImage(proj, p, { filename, x, y, width, rotation, mask, border, shadow, filter });
       const pos = fresh.position;
-      pos.width = w; pos.height = h;
-      pos.x = x !== undefined ? Number(x) : proj.meta.albumWidth / 2 - w / 2;
-      pos.y = y !== undefined ? Number(y) : proj.meta.albumHeight / 2 - h / 2;
-      if (rotation !== undefined) pos.rotation = Number(rotation) || 0;
-      fresh.manual = true; fresh.shadow = null;
-      fresh.zIndex = Math.max(0, ...(p.images || []).map((i) => i.zIndex || 0)) + 1;
-      p.images = p.images || [];
-      p.images.push(fresh);
-      return [txt(`Added ${filename} as a free overlay on page ${proj.pages.indexOf(p)} (image id ${fresh.id}, ${Math.round(w)}×${Math.round(h)} px at ${Math.round(pos.x)},${Math.round(pos.y)}, zIndex ${fresh.zIndex}). Use update_image to move/resize/rotate it and erase_image_region to erase parts of it.`)];
+      return [txt(`Added ${filename} as a free overlay on page ${proj.pages.indexOf(p)} (image id ${fresh.id}, ${Math.round(pos.width)}×${Math.round(pos.height)} px at ${Math.round(pos.x)},${Math.round(pos.y)}, zIndex ${fresh.zIndex}). Use update_image to move/resize/rotate it and erase_image_region to erase parts of it.`)];
     }
     const layout = layoutById(p.layoutId);
     let slot = null;
@@ -1283,7 +1533,7 @@ tool('place_image', 'Place a source photo onto a page. If slotId is given the ph
     else if (layout) { const usedSlots = new Set((p.images || []).filter((im) => im.visible !== false).map((im) => im.slotId)); slot = layout.slots.find((s) => !usedSlots.has(s.id)); }
     const fresh = newPageImage(proj, filename, slot, proj.meta);
     // Reuse a parked (hidden) copy of the same filename → no duplicate.
-    const parked = (p.images || []).find((x) => x.filename === filename && x.visible === false);
+    const parked = (p.images || []).find((x2) => x2.filename === filename && x2.visible === false);
     if (parked) {
       Object.assign(parked, { slotId: fresh.slotId, slotRect: fresh.slotRect, clipPolygon: undefined, free: fresh.free, fit: fresh.fit, manual: false, position: fresh.position, visible: true });
       return [txt(`Re-placed parked ${filename} on page ${proj.pages.indexOf(p)}${slot ? ` in slot ${slot.id}` : ' (free)'} (image id ${parked.id}).`)];
@@ -1291,6 +1541,18 @@ tool('place_image', 'Place a source photo onto a page. If slotId is given the ph
     fresh.zIndex = (p.images || []).length + 1;
     p.images.push(fresh);
     return [txt(`Placed ${filename} on page ${proj.pages.indexOf(p)}${slot ? ` in slot ${slot.id}` : ' (free)'} (image id ${fresh.id}).`)];
+  }));
+
+tool('place_images', 'BATCH free placement: add MANY free-floating overlay photos to a page in ONE call (each exactly like place_image free:true — on top, no shadow unless given). `items`: [{ filename, x, y (album px, top-left), width (album px; height follows the photo aspect), rotation?, mask?, border?, shadow?, filter?, opacity? }]. Items are stacked in order (later = on top). Returns the created image ids in item order. Use with clear_page + a layout with no slots (or update_images detach) to build fully custom collages in 2-3 calls.',
+  schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object', properties: { filename: S.str, x: S.num, y: S.num, width: S.num, rotation: S.num, opacity: S.num, ...FREE_ITEM_PROPS }, required: ['filename'] } } }, ['project', 'page', 'items']),
+  async ({ project, page, items }) => edit(project, (proj) => {
+    const p = getPage(proj, page); const created = [];
+    for (const it of (items || [])) {
+      if (!it || !it.filename) continue;
+      const fresh = addFreeImage(proj, p, it);
+      created.push({ filename: it.filename, imageId: fresh.id });
+    }
+    return [txt(`Placed ${created.length} free photo(s) on page ${proj.pages.indexOf(p)}.\nimages (item order): ${JSON.stringify(created)}`)];
   }));
 
 tool('update_image', 'Update an image\'s geometry/effects. Any field is optional. FACE-SAFE CROP (preferred for slot photos): set focusX/focusY (0..1 of the photo — e.g. 0.5,0.33 to keep an upper face) and/or zoom (1=fill, >1 zooms in); these re-centre the cover-crop without distorting and keep auto-fit. Geometry (manual): x,y,width,height (album px), rotation(°), opacity(0–1), zIndex, visible, flipX, flipY, fit(cover|contain|auto|fill). Effects: filter (see catalog) + filterStrength(0..1), and the ADJUST sliders — exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint (−1..1), hue(−180..180°), vignette/noise=grain (0..1), blur(px 0-20), sharpen via sharpness (1=neutral..2). Also caption.',
@@ -1534,12 +1796,23 @@ tool('clear_image_filter_mask', 'Remove the Filter brush mask from a photo (sets
     return [txt(had ? `Cleared the filter brush on image ${imageId}; its filter applies everywhere again.` : `Image ${imageId} had no filter brush mask.`)];
   }));
 
-tool('remove_image', 'Remove an image from a page. A free image is deleted; a slotted image becomes "not placed" (stays available to re-place).',
-  schema({ ...projProp, ...pageProp, imageId: S.str }, ['project', 'page', 'imageId']),
-  async ({ project, page, imageId }) => edit(project, (proj) => {
+tool('remove_image', 'Remove an image from a page. A free image is deleted; a slotted image becomes "not placed" (parked, stays available to re-place) — unless hard:true, which DELETES it outright (slotted or parked too).',
+  schema({ ...projProp, ...pageProp, imageId: S.str, hard: { ...S.bool, description: 'Truly delete the image object even if slotted/parked (default: slotted → parked).' } }, ['project', 'page', 'imageId']),
+  async ({ project, page, imageId, hard }) => edit(project, (proj) => {
     const p = getPage(proj, page); const im = getImage(p, imageId);
-    if (im.free) p.images = p.images.filter((i) => i.id !== imageId); else im.visible = false;
-    return [txt(`Removed image ${imageId}.`)];
+    if (hard || im.free) { p.images = p.images.filter((i) => i.id !== imageId); return [txt(`Deleted image ${imageId}.`)]; }
+    im.visible = false;
+    return [txt(`Parked image ${imageId} (not placed). Pass hard:true to delete it.`)];
+  }));
+
+tool('clear_page', 'Reset a page\'s content in ONE call, keeping its id/type/layout. images (default true) TRULY DELETES every image object (visible, slotted and parked). Optionally also text:true (all text blocks + the page-level proverb) and decorations:true (stickers + patterns). Background colour/gradient/pattern-background are kept. Pass images:false to clear only text/decorations.',
+  schema({ ...projProp, ...pageProp, images: { ...S.bool, description: 'Delete all images (default true).' }, text: { ...S.bool, description: 'Also delete all text blocks and the page proverb (default false).' }, decorations: { ...S.bool, description: 'Also delete all stickers and patterns (default false).' } }, ['project', 'page']),
+  async ({ project, page, images, text, decorations }) => edit(project, (proj) => {
+    const p = getPage(proj, page); const out = [];
+    if (images !== false) { out.push(`${(p.images || []).length} image(s)`); p.images = []; }
+    if (text) { out.push(`${(p.textBlocks || []).length} text block(s)`); p.textBlocks = []; p.proverb = undefined; }
+    if (decorations) { out.push(`${(p.decorations || []).length} decoration(s)`); p.decorations = []; }
+    return [txt(`Cleared page ${proj.pages.indexOf(p)} (${p.layoutId}): removed ${out.join(', ') || 'nothing'}.`)];
   }));
 
 tool('swap_images', 'Swap the slot/positions of two images on a page (their frames trade places).',
@@ -1594,14 +1867,73 @@ tool('copy_image_style', 'Copy the visual style (border, shadow, effects/filter,
   }));
 
 // ---- Decorations / stickers --------------------------------------------
-tool('add_pattern', 'Add a decorative page pattern (drawn BEHIND the photos). patternId from list_catalog patterns (e.g. bokeh_circles, confetti, floral_corner, scallop_border, triangles_scatter).',
-  schema({ ...projProp, ...pageProp, patternId: S.str }, ['project', 'page', 'patternId']),
-  async ({ project, page, patternId }) => edit(project, (proj) => {
-    if (!PATTERNS.find((p) => p.id === patternId)) throw new Error(`Unknown patternId "${patternId}". See list_catalog patterns.`);
+/** Validate + merge pattern appearance overrides into a decoration's `params` (null clears a key). */
+function applyPatternParams(def, params, a) {
+  if (a.opacity !== undefined) { if (a.opacity === null) delete params.opacity; else params.opacity = clamp(Number(a.opacity), 0, 1); }
+  if (a.color !== undefined) {
+    if (a.color === null || a.color === '') delete params.color;
+    else { if (!RF_HEX.test(String(a.color))) throw new Error(`color must be a hex string like "#c9a227", got "${a.color}".`); params.color = String(a.color); }
+  }
+  if (a.scale !== undefined) { if (a.scale === null) delete params.scale; else { const k = Number(a.scale); if (!(k > 0)) throw new Error('scale must be a positive multiplier (1 = catalog size).'); params.scale = k; } }
+  if (a.positions !== undefined) {
+    if (a.positions === null || (Array.isArray(a.positions) && !a.positions.length)) delete params.positions;
+    else {
+      const allowed = def.positions || (def.id === 'scallop_border' ? ['top', 'bottom'] : null);
+      if (!Array.isArray(a.positions)) throw new Error('positions must be an array.');
+      if (!allowed) throw new Error(`Pattern "${def.id}" has no positions to choose.`);
+      const bad = a.positions.filter((x) => !allowed.includes(x));
+      if (bad.length) throw new Error(`Invalid positions ${bad.join(', ')} for "${def.id}". Valid: ${allowed.join(', ')}.`);
+      params.positions = a.positions.slice();
+    }
+  }
+  return params;
+}
+const RF_HEX = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const PATTERN_PARAM_PROPS = {
+  opacity: { type: ['number', 'null'], description: 'Pattern opacity override 0..1 (null clears → catalog default).' },
+  color: { type: ['string', 'null'], description: 'Tint colour override, hex like "#c9a227" (null clears → theme accent).' },
+  scale: { type: ['number', 'null'], description: 'Size multiplier on the catalog size/scaleFactor (1 = default, 1.5 = 50% bigger).' },
+  positions: { type: ['array', 'null'], items: S.str, description: 'Subset of the pattern\'s positions to draw, e.g. ["top-left","bottom-right"] (corner/band patterns).' },
+};
+tool('add_pattern', 'Add a decorative page pattern (drawn BEHIND the photos). patternId from list_catalog patterns (e.g. bokeh_circles, confetti, floral_corner, scallop_border, triangles_scatter, linen_texture). Optional appearance overrides stored in the decoration\'s `params`: opacity (0..1), color (hex), scale (multiplier), positions (subset array). Returns the decoration id. Adding a pattern that is already on the page updates its params instead of duplicating. Tune later with update_decoration.',
+  schema({ ...projProp, ...pageProp, patternId: S.str, ...PATTERN_PARAM_PROPS }, ['project', 'page', 'patternId']),
+  async ({ project, page, patternId, opacity, color, scale, positions }) => edit(project, (proj) => {
+    const def = PATTERNS.find((p) => p.id === patternId);
+    if (!def) throw new Error(`Unknown patternId "${patternId}". See list_catalog patterns.`);
     const p = getPage(proj, page);
-    if ((p.decorations || []).some((d) => d.renderer === patternId)) return [txt('Pattern already present.')];
-    p.decorations.push({ id: randomUUID(), type: 'pattern_tile', renderer: patternId, params: {}, position: { x: 0, y: 0, width: 1, height: 1, rotation: 0 }, opacity: 1, blendMode: 'normal', zIndex: -5, visible: true, locked: false });
-    return [txt(`Added pattern ${patternId}.`)];
+    const over = { opacity, color, scale, positions };
+    const existing = (p.decorations || []).find((d) => d.renderer === patternId);
+    if (existing) {
+      existing.params = applyPatternParams(def, existing.params || {}, over);
+      return [txt(`Pattern ${patternId} already on the page (decoration id ${existing.id}); params now ${JSON.stringify(existing.params)}.`)];
+    }
+    const params = applyPatternParams(def, {}, over);
+    const id = randomUUID();
+    p.decorations.push({ id, type: 'pattern_tile', renderer: patternId, params, position: { x: 0, y: 0, width: 1, height: 1, rotation: 0 }, opacity: 1, blendMode: 'normal', zIndex: -5, visible: true, locked: false });
+    return [txt(`Added pattern ${patternId} (decoration id ${id})${Object.keys(params).length ? ` params ${JSON.stringify(params)}` : ''}.`)];
+  }));
+
+tool('update_decoration', 'Update a sticker or pattern decoration by id (from get_page / add_sticker / add_pattern). Patterns: opacity (0..1), color (hex), scale (multiplier on catalog size), positions (subset) — stored in `params` (null clears an override); x,y,size,rotation do not apply to full-page patterns. Stickers: opacity, x, y (top-left, album px), size (height, album px; width follows aspect), scale (multiplies current size), rotation (degrees clockwise about the top-left).',
+  schema({ ...projProp, ...pageProp, decorationId: S.str, ...PATTERN_PARAM_PROPS, x: S.num, y: S.num, size: { ...S.num, description: 'sticker: new height in album px (width keeps its aspect)' }, rotation: S.num, visible: S.bool }, ['project', 'page', 'decorationId']),
+  async (a) => edit(a.project, (proj) => {
+    const p = getPage(proj, a.page); const d = (p.decorations || []).find((x) => x.id === a.decorationId);
+    if (!d) throw new Error(`Decoration "${a.decorationId}" not found.`);
+    if (a.visible !== undefined) d.visible = !!a.visible;
+    if (d.type === 'sticker') {
+      if (a.color !== undefined || a.positions !== undefined) throw new Error('color/positions apply to patterns, not stickers.');
+      const pos = d.position;
+      if (a.opacity !== undefined) d.opacity = clamp(Number(a.opacity ?? 1), 0, 1);
+      if (a.size !== undefined) { const k = Number(a.size) / (pos.height || 1); pos.width = Math.round(pos.width * k); pos.height = Math.round(Number(a.size)); }
+      if (a.scale !== undefined && a.scale !== null) { const k = Number(a.scale); if (!(k > 0)) throw new Error('scale must be positive.'); pos.width = Math.round(pos.width * k); pos.height = Math.round(pos.height * k); }
+      if (a.x !== undefined) pos.x = a.x;
+      if (a.y !== undefined) pos.y = a.y;
+      if (a.rotation !== undefined) pos.rotation = a.rotation;
+      return [txt(`Updated sticker ${a.decorationId}: ${Math.round(pos.width)}×${Math.round(pos.height)} at (${Math.round(pos.x)}, ${Math.round(pos.y)}), rotation ${pos.rotation}, opacity ${d.opacity}.`)];
+    }
+    const def = PATTERNS.find((x) => x.id === d.renderer);
+    if (!def) throw new Error(`Decoration "${a.decorationId}" is not a pattern or sticker.`);
+    d.params = applyPatternParams(def, d.params || {}, a);
+    return [txt(`Updated pattern ${d.renderer} (${a.decorationId}); params ${JSON.stringify(d.params)}.`)];
   }));
 
 /** The user's global custom-sticker (cutout) library: ~/PebbleAlbum/stickers. */
@@ -1635,8 +1967,9 @@ tool('add_sticker', 'Add a sticker (in FRONT of the photos). Provide svg (an SVG
       } else { w = size || Math.round(m.albumHeight * 0.12); h = w; }
       const px = x ?? (m.albumWidth / 2 - w / 2); const py = y ?? (m.albumHeight / 2 - h / 2);
       const params = custom ? { file: custom } : svg ? { svg } : { emoji };
-      p.decorations.push({ id: randomUUID(), type: 'sticker', params, position: { x: px, y: py, width: w, height: h, rotation: 0 }, opacity: 1, blendMode: 'normal', zIndex: 400, visible: true, locked: false });
-      return [txt(`Added ${custom ? `custom sticker ${path.basename(custom)}` : svg ? `sticker ${svg}` : `emoji ${emoji}`} at (${Math.round(px)}, ${Math.round(py)}).`)];
+      const id = randomUUID();
+      p.decorations.push({ id, type: 'sticker', params, position: { x: px, y: py, width: w, height: h, rotation: 0 }, opacity: 1, blendMode: 'normal', zIndex: 400, visible: true, locked: false });
+      return [txt(`Added ${custom ? `custom sticker ${path.basename(custom)}` : svg ? `sticker ${svg}` : `emoji ${emoji}`} at (${Math.round(px)}, ${Math.round(py)}), ${w}×${h} px (decoration id ${id}). Adjust with update_decoration.`)];
     });
   });
 
@@ -1706,6 +2039,22 @@ tool('remove_decoration', 'Remove a decoration or sticker by its id (from get_pa
   }));
 
 // ---- Text / proverbs ----------------------------------------------------
+/** fontWeight arg → the app's FontWeight string: "normal" | "bold" | "100".."900". */
+function normFontWeight(v) {
+  if (v === 'normal' || v === 'bold') return v;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 100 || n > 900) throw new Error(`fontWeight must be 100–900, "normal" or "bold" — got "${v}".`);
+  return String(clamp(Math.round(n / 100) * 100, 100, 900));
+}
+const TEXT_TRANSFORMS = ['none', 'uppercase', 'lowercase', 'capitalize'];
+function normTextTransform(v) {
+  if (!TEXT_TRANSFORMS.includes(v)) throw new Error(`textTransform must be one of ${TEXT_TRANSFORMS.join(' | ')}.`);
+  return v;
+}
+/** Recompute a block's box height from fontSize × (wrapped) lines × lineHeight. */
+function fitTextHeight(tb) {
+  tb.position.height = RF.textBoxHeight(tb.content, tb.style, tb.position.width, fontCategory(tb.style.fontFamily)).height;
+}
 function makeTextBlock(proj, a) {
   const m = proj.meta; const th = themeById(m.theme);
   const tb = {
@@ -1714,7 +2063,10 @@ function makeTextBlock(proj, a) {
     style: { fontFamily: a.fontFamily || th?.fonts?.display || 'Playfair Display', fontSize: a.fontSize || Math.round(m.albumHeight * 0.035), fontWeight: a.bold ? 'bold' : 'normal', fontStyle: a.italic ? 'italic' : 'normal', color: a.color || th?.colors?.text || '#222222', align: a.align || 'center', letterSpacing: a.letterSpacing ?? 0, lineHeight: a.lineHeight ?? 1.3, textTransform: 'none', opacity: 1 },
     zIndex: 300, visible: true, locked: false,
   };
+  if (a.fontWeight !== undefined) tb.style.fontWeight = normFontWeight(a.fontWeight);
+  if (a.textTransform !== undefined) tb.style.textTransform = normTextTransform(a.textTransform);
   applyTextLegibility(tb.style, a);
+  fitTextHeight(tb);
   return tb;
 }
 /** Apply the optional legibility kit (plate / outline / shadow) to a text style. */
@@ -1732,12 +2084,14 @@ function applyTextLegibility(style, a) {
   }
   if (a.shadow !== undefined) style.textShadow = a.shadow ? { offsetX: 0, offsetY: 2, blur: 6, spread: 0, color: '#000000', opacity: 0.6 } : undefined;
 }
-tool('add_text', 'Add a text block. type: custom|title|caption|date|proverb. Style with fontFamily (see catalog fonts), fontSize, color, align, italic, bold, letterSpacing, lineHeight, rotation, curve (curved/bent text: −100..100, + arcs up, − arcs down, ±100 ≈ full circle), position x,y,width (album px). Over a photo, set captionSafe:true for a guaranteed-readable look (white text + dark plate + outline + shadow) — or tune background (plate colour), strokeWidth+strokeColor (outline), shadow:true individually.',
-  schema({ ...projProp, ...pageProp, content: S.str, type: S.str, x: S.num, y: S.num, width: S.num, fontFamily: S.str, fontSize: S.num, color: S.str, align: S.str, italic: S.bool, bold: S.bool, letterSpacing: S.num, lineHeight: S.num, rotation: S.num, curve: { ...S.num, description: 'Curved text bend −100..100 (0 = straight)' }, captionSafe: S.bool, background: S.str, strokeWidth: S.num, strokeColor: S.str, shadow: S.bool }, ['project', 'page', 'content']),
+const TEXT_WEIGHT_PROP = { type: ['number', 'string'], description: 'Font weight 100–900, or "normal" / "bold".' };
+const TEXT_TRANSFORM_PROP = { type: 'string', enum: TEXT_TRANSFORMS, description: 'none | uppercase (| lowercase | capitalize)' };
+tool('add_text', 'Add a text block. type: custom|title|caption|date|proverb. Style with fontFamily (see catalog fonts), fontSize, color, align, italic, bold, fontWeight (100–900 or "normal"/"bold"; overrides bold), textTransform (none|uppercase|lowercase|capitalize — stored on the block; render_page applies it), letterSpacing (em/100 per unit: 10 ≈ 0.1em), lineHeight, rotation, curve (curved/bent text: −100..100, + arcs up, − arcs down, ±100 ≈ full circle), position x,y,width (album px); the block height is computed from fontSize × wrapped lines × lineHeight. Returns the new text id. Over a photo, set captionSafe:true for a guaranteed-readable look (white text + dark plate + outline + shadow) — or tune background (plate colour), strokeWidth+strokeColor (outline), shadow:true individually.',
+  schema({ ...projProp, ...pageProp, content: S.str, type: S.str, x: S.num, y: S.num, width: S.num, fontFamily: S.str, fontSize: S.num, color: S.str, align: S.str, italic: S.bool, bold: S.bool, letterSpacing: S.num, lineHeight: S.num, rotation: S.num, fontWeight: TEXT_WEIGHT_PROP, textTransform: TEXT_TRANSFORM_PROP, curve: { ...S.num, description: 'Curved text bend −100..100 (0 = straight)' }, captionSafe: S.bool, background: S.str, strokeWidth: S.num, strokeColor: S.str, shadow: S.bool }, ['project', 'page', 'content']),
   async (a) => edit(a.project, (proj) => {
     const p = getPage(proj, a.page); const tb = makeTextBlock(proj, a); p.textBlocks.push(tb);
     if (a.curve !== undefined) tb.style.curve = clamp(a.curve, -100, 100);
-    return [txt(`Added ${tb.type} text (id ${tb.id}).`)];
+    return [txt(`Added ${tb.type} text (id ${tb.id}), box ${Math.round(tb.position.width)}×${tb.position.height} px at (${Math.round(tb.position.x)}, ${Math.round(tb.position.y)}).`)];
   }));
 
 tool('add_proverb', 'Add a movable proverb text block to a page (a styled text block of type "proverb").',
@@ -1756,8 +2110,8 @@ tool('clear_proverb', 'Clear the page-level proverb field (does not touch prover
   schema({ ...projProp, ...pageProp }, ['project', 'page']),
   async ({ project, page }) => edit(project, (proj) => { getPage(proj, page).proverb = undefined; return [txt('Page proverb cleared.')]; }));
 
-tool('update_text', 'Update a text block by id. Any of: content, fontFamily, fontSize, color, align, italic, bold, letterSpacing, lineHeight, opacity(0–1), rotation, x, y, width, curve (curved/bent text −100..100, 0 = straight). Legibility: background (plate colour, "" to clear), strokeWidth+strokeColor (outline; width 0 clears), shadow(true/false).',
-  schema({ ...projProp, ...pageProp, textId: S.str, content: S.str, fontFamily: S.str, fontSize: S.num, color: S.str, align: S.str, italic: S.bool, bold: S.bool, letterSpacing: S.num, lineHeight: S.num, opacity: S.num, rotation: S.num, x: S.num, y: S.num, width: S.num, curve: { ...S.num, description: 'Curved text bend −100..100 (0 = straight)' }, captionSafe: S.bool, background: S.str, strokeWidth: S.num, strokeColor: S.str, shadow: S.bool }, ['project', 'page', 'textId']),
+tool('update_text', 'Update a text block by id. Any of: content, fontFamily, fontSize, color, align, italic, bold, fontWeight (100–900 | normal | bold), textTransform (none|uppercase|…), letterSpacing, lineHeight, opacity(0–1), rotation, x, y, width, curve (curved/bent text −100..100, 0 = straight). The box height is recomputed from fontSize × lines × lineHeight. Legibility: background (plate colour, "" to clear), strokeWidth+strokeColor (outline; width 0 clears), shadow(true/false).',
+  schema({ ...projProp, ...pageProp, textId: S.str, content: S.str, fontFamily: S.str, fontSize: S.num, color: S.str, align: S.str, italic: S.bool, bold: S.bool, letterSpacing: S.num, lineHeight: S.num, opacity: S.num, rotation: S.num, x: S.num, y: S.num, width: S.num, fontWeight: TEXT_WEIGHT_PROP, textTransform: TEXT_TRANSFORM_PROP, curve: { ...S.num, description: 'Curved text bend −100..100 (0 = straight)' }, captionSafe: S.bool, background: S.str, strokeWidth: S.num, strokeColor: S.str, shadow: S.bool }, ['project', 'page', 'textId']),
   async (a) => edit(a.project, (proj) => {
     const p = getPage(proj, a.page); const tb = (p.textBlocks || []).find((t) => t.id === a.textId);
     if (!tb) throw new Error(`Text "${a.textId}" not found.`);
@@ -1768,6 +2122,8 @@ tool('update_text', 'Update a text block by id. Any of: content, fontFamily, fon
     if (a.align !== undefined) tb.style.align = a.align;
     if (a.italic !== undefined) tb.style.fontStyle = a.italic ? 'italic' : 'normal';
     if (a.bold !== undefined) tb.style.fontWeight = a.bold ? 'bold' : 'normal';
+    if (a.fontWeight !== undefined) tb.style.fontWeight = normFontWeight(a.fontWeight);
+    if (a.textTransform !== undefined) tb.style.textTransform = normTextTransform(a.textTransform);
     if (a.letterSpacing !== undefined) tb.style.letterSpacing = a.letterSpacing;
     if (a.lineHeight !== undefined) tb.style.lineHeight = a.lineHeight;
     if (a.opacity !== undefined) tb.style.opacity = clamp(a.opacity, 0, 1);
@@ -1777,7 +2133,8 @@ tool('update_text', 'Update a text block by id. Any of: content, fontFamily, fon
     if (a.width !== undefined) tb.position.width = a.width;
     if (a.curve !== undefined) tb.style.curve = a.curve === 0 ? undefined : clamp(a.curve, -100, 100);
     applyTextLegibility(tb.style, a);
-    return [txt(`Updated text ${a.textId}.`)];
+    fitTextHeight(tb);
+    return [txt(`Updated text ${a.textId} (box ${Math.round(tb.position.width)}×${tb.position.height} px).`)];
   }));
 
 tool('remove_text', 'Remove a text block by id.', schema({ ...projProp, ...pageProp, textId: S.str }, ['project', 'page', 'textId']),

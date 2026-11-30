@@ -30,7 +30,7 @@ function arcAngle(curve: number): number {
 export function buildCurvedTextGroup(tb: TextBlock): Group {
   const s = tb.style;
   const chars = [...tb.content];
-  const font = `${s.fontStyle === 'italic' ? 'italic ' : ''}${s.fontWeight === 'bold' ? 'bold ' : ''}${s.fontSize}px ${s.fontFamily}`;
+  const font = `${s.fontStyle === 'italic' ? 'italic ' : ''}${s.fontWeight && s.fontWeight !== 'normal' ? `${s.fontWeight} ` : ''}${s.fontSize}px ${s.fontFamily}`;
   const spacing = s.letterSpacing || 0;
   const widths = chars.map((ch) => measure(font, ch) + spacing);
   const total = Math.max(1, widths.reduce((a, b) => a + b, 0));

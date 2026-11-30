@@ -61,7 +61,13 @@ accent. Rich, not noisy.
   focusX?, focusY?, zoom?}], stylePreset? }` — it sets the layout, places every
   photo (cover-fit), applies focal crops, and styles them. This replaces a
   layout-set + N×`place_image` + N×focus + style. Use it as your default builder.
-- Tweak many photos at once with `update_images { page, items:[{imageId, …}] }`.
+- `fill_page` returns the created image ids (slot order) — feed them straight into
+  `update_images { page, items:[{imageId, mask?, border?, shadow?, detach?, …}] }` to
+  restyle many photos at once; no `get_page` round-trip.
+- Custom (non-grid) page: `clear_page` → `place_images { items:[{filename,x,y,width,
+  rotation?,mask?,border?,shadow?}] }` → `add_text` / `add_pattern` / `add_sticker`.
+  `clear_page` also resets a page you are redoing (add `text:true`, `decorations:true`
+  to wipe those too).
 - Create several pages at once with `add_pages [{type, layoutId}]`; insert/reorder
   with `add_page { atIndex }` / `move_page { from, to }` (no need to rebuild the book).
 - Learn the photos in ONE call with `view_images` (grid of all sources) instead of
@@ -77,13 +83,17 @@ For each page:
    `matte_white`, `polaroid`, `scallop_frame`). Fine-tune with `update_image`.
    For a custom cover hero that needs free positioning, `update_image { detach:true,
    x, y, width, height }`.
-4. `add_pattern` for a tasteful background motif (behind photos).
+4. `add_pattern` for a tasteful background motif (behind photos); dial it in with
+   `opacity` / `color` / `scale` / `positions` (or `update_decoration` later).
 5. `add_sticker` sparingly for accents (SVG or emoji; corners read best).
 6. `add_proverb` / `add_text` for captions/quotes. **For text over a photo pass
    `captionSafe:true`** (white text + dark plate + outline + shadow = always
    readable). Place in clear areas, never over faces.
 
 ## 3b. Verify cheaply
+- Previews show masks, borders, frames, shadows, patterns, backgrounds and styled text
+  like the app (see `pebble-gotchas` → "What the preview approximates"), so judge
+  design details there — but fonts are only exact when the bundled fonts are installed.
 - `render_album` → eyeball the WHOLE book in one labelled grid. Fix the pages that
   look off, then `render_page` just those at `maxWidth` ~520. Re-check with a final
   `render_album`.

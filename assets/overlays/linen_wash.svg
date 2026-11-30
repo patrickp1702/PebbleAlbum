@@ -1,0 +1,17 @@
+<svg width="{{W}}" height="{{H}}" viewBox="0 0 {{W}} {{H}}" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<radialGradient id="v" cx="50%" cy="50%" r="72%"><stop offset="0.55" stop-color="#D8C6A6" stop-opacity="0"/><stop offset="1" stop-color="#C9B28C" stop-opacity="0.32"/></radialGradient>
+<radialGradient id="b" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#E8D9BD" stop-opacity="0.38"/><stop offset="1" stop-color="#E8D9BD" stop-opacity="0"/></radialGradient>
+<radialGradient id="b2" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#FFFDF7" stop-opacity="0.5"/><stop offset="1" stop-color="#FFFDF7" stop-opacity="0"/></radialGradient>
+<pattern id="w1" patternUnits="userSpaceOnUse" width="7" height="7"><path d="M0 1.5H7M0 5.2H7" stroke="#8C7856" stroke-width="0.7" opacity="0.07"/><path d="M2 0V7M5.6 0V7" stroke="#8C7856" stroke-width="0.6" opacity="0.05"/></pattern>
+<pattern id="w2" patternUnits="userSpaceOnUse" width="23" height="31"><path d="M0 9H23M0 22H23" stroke="#7A6748" stroke-width="1.1" opacity="0.06"/><path d="M14 0V31" stroke="#7A6748" stroke-width="1" opacity="0.05"/></pattern>
+</defs>
+<rect width="100%" height="100%" fill="#EFE5D3" opacity="0.3"/>
+<ellipse cx="22%" cy="28%" rx="34%" ry="30%" fill="url(#b)"/>
+<ellipse cx="76%" cy="70%" rx="38%" ry="34%" fill="url(#b)"/>
+<ellipse cx="62%" cy="24%" rx="30%" ry="22%" fill="url(#b2)"/>
+<ellipse cx="30%" cy="78%" rx="26%" ry="20%" fill="url(#b2)"/>
+<rect width="100%" height="100%" fill="url(#w1)"/>
+<rect width="100%" height="100%" fill="url(#w2)"/>
+<rect width="100%" height="100%" fill="url(#v)"/>
+</svg>

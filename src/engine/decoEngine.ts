@@ -22,6 +22,24 @@ interface PatternDef {
   mode?: string;
   opacity?: number;
   scaleFactor?: number;
+  /**
+   * svg_overlay colouring. Default (true/absent): `{{C}}` = decoration
+   * `params.color` ?? catalog `color` ?? theme accent. `false`: the art keeps its
+   * own colours (watercolour greenery, linen) and is never recoloured.
+   */
+  tint?: boolean;
+  /** Default tint colour for this overlay (e.g. gold foil) instead of the theme accent. */
+  color?: string;
+  /**
+   * The SVG is authored for its placement box (`{{W}}`/`{{H}}` tokens, short
+   * side = 1000 units) so it is drawn at the true aspect ratio, never stretched.
+   * Fit overlays use their catalog opacity verbatim (no legacy opacity caps).
+   */
+  fit?: boolean;
+  /** Height of `top` / `bottom` bands as a fraction of the page height (default 0.06). */
+  bandFactor?: number;
+  /** Rotate the `bottom` band 180° so the art mirrors the top band (grows up from the edge). */
+  flipBottom?: boolean;
 }
 
 export const PATTERNS = (patternsData as { patterns: PatternDef[] }).patterns;

@@ -1,0 +1,19 @@
+<svg width="360" height="460" viewBox="0 0 360 460" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="40" y1="0" x2="320" y2="460"><stop offset="0" stop-color="#8C6A32"/><stop offset="0.28" stop-color="#B8934F"/><stop offset="0.46" stop-color="#E8D39B"/><stop offset="0.6" stop-color="#C9A563"/><stop offset="0.82" stop-color="#9F7A3F"/><stop offset="1" stop-color="#B08D57"/></linearGradient>
+<radialGradient id="halo" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#F7E8BE" stop-opacity="0.55"/><stop offset="1" stop-color="#F7E8BE" stop-opacity="0"/></radialGradient></defs>
+<circle cx="180" cy="112" r="112" fill="url(#halo)"/>
+<g fill="none" stroke="url(#g)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M106.59 131.67L75.68 139.95M104.97 124.11L89.17 126.66M104.13 116.42L72.18 118.28M104.07 108.68L88.09 107.99M104.8 100.99L73.14 96.35M106.31 93.4L90.8 89.48M108.58 86.01L78.51 75.06M111.6 78.88L97.19 71.91M115.32 72.1L88.08 55.3M119.71 65.73L107.01 55.99M124.72 59.85L101.44 37.89M130.31 54.5L119.84 42.39M136.41 49.74L118.05 23.53M142.96 45.64L135.16 31.67M149.9 42.22L137.22 12.83M157.15 39.52L152.34 24.26M164.63 37.57L158.16 6.23M172.28 36.39L170.65 20.48M180 36L180 4M187.72 36.39L189.35 20.48M195.37 37.57L201.84 6.23M202.85 39.52L207.66 24.26M210.1 42.22L222.78 12.83M217.04 45.64L224.84 31.67M223.59 49.74L241.95 23.53M229.69 54.5L240.16 42.39M235.28 59.85L258.56 37.89M240.29 65.73L252.99 55.99M244.68 72.1L271.92 55.3M248.4 78.88L262.81 71.91M251.42 86.01L281.49 75.06M253.69 93.4L269.2 89.48M255.2 100.99L286.86 96.35M255.93 108.68L271.91 107.99M255.87 116.42L287.82 118.28M255.03 124.11L270.83 126.66M253.41 131.67L284.32 139.95" stroke-width="2.2"/>
+<circle cx="180" cy="112" r="62" fill="#FFFDF8" stroke-width="4.4"/>
+<circle cx="180" cy="112" r="53" stroke-width="1.6"/>
+<path d="M180 78V146M156 104H204" stroke-width="4"/>
+<path d="M88 212C90 272 128 306 180 308C232 306 270 272 272 212" fill="#FFFDF8" stroke-width="4.4"/>
+<ellipse cx="180" cy="212" rx="92" ry="12" fill="#FFFDF8" stroke-width="4.4"/>
+<path d="M98 246Q180 266 262 246" stroke-width="1.8"/>
+<path d="M112 270Q180 286 248 270" stroke-width="1.2" opacity="0.8"/>
+<path d="M170 308C171 318 172 324 172 332M190 308C189 318 188 324 188 332" stroke-width="4"/>
+<ellipse cx="180" cy="342" rx="21" ry="11" fill="#FFFDF8" stroke-width="4"/>
+<path d="M171 353C170 384 152 404 110 418Q180 434 250 418C208 404 190 384 189 353" fill="#FFFDF8" stroke-width="4.2"/>
+<ellipse cx="180" cy="420" rx="70" ry="10" fill="#FFFDF8" stroke-width="4"/>
+</g>
+</svg>

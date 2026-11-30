@@ -24,9 +24,21 @@ All tools take `project` (the project name or .pebble path). Page tools take
 ## Batch builders (fewest calls — use these)
 - `fill_page {project, page, layoutId?, photos:[{filename, slotId?, focusX?, focusY?,
   zoom?, fit?}], stylePreset?}` — set layout + place all photos + focal-crop + style
-  in ONE call.
-- `update_images {project, page, items:[{imageId, focusX?, focusY?, zoom?, fit?,
-  filter?, rotation?, opacity?, x?,y?,width?,height?, visible?, caption?}]}`.
+  in ONE call. **Returns the created image ids in slot order** (`[{slotId, filename,
+  imageId}]`) — no `get_page` needed afterwards.
+- `update_images {project, page, items:[{imageId, detach?, focusX?, focusY?, zoom?,
+  fit?, filter?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?,
+  visible?, caption?, mask?, border?, shadow?}]}` — `detach:true` frees the photo from
+  its slot (same as `update_image detach`); `mask` = shape id or null; `border` /
+  `shadow` = object or null. One call can fully style a custom page. Atomic: any bad
+  item (unknown mask, bad frameId) aborts the whole call.
+- `place_images {project, page, items:[{filename, x, y, width, rotation?, mask?,
+  border?, shadow?, filter?, opacity?}]}` — **batch free placement** (many "Add photo"
+  overlays in one call, stacked in order). Returns `[{filename, imageId}]`.
+- `clear_page {project, page, images?=true, text?=false, decorations?=false}` — wipe a
+  page's content but keep its id/type/layout. `images` are TRULY deleted (slotted +
+  parked); `text` also drops the page proverb; `decorations` = stickers + patterns.
+  Typical custom-page build: `clear_page` → `place_images` → `add_text`.
 - `add_pages {project, pages:[{type?, layoutId?}], atIndex?}`.
 
 ## Culling (remove duplicates / weak shots — do this FIRST)
@@ -50,13 +62,17 @@ All tools take `project` (the project name or .pebble path). Page tools take
 - `move_page {project, from, to}`
 - `update_page {project, page, backgroundColor?, backgroundGradient?{from,to,angle}?,
   backgroundPattern?, layoutId?, type?, locked?, notes?}` (layoutId re-slots photos;
-  gradient/pattern give the page a richer background).
+  gradient/pattern give the page a richer background). **Gradient angle** (degrees,
+  identical in the app and `render_page`): `0` = left→right, `90` = top→bottom,
+  `180` = right→left, `270` = bottom→top, default `135` = top-left→bottom-right;
+  `from` is the colour at the start of that direction.
 
 ## Images
-- `place_image {project, page, filename, slotId?, free?, x?, y?, width?, rotation?}` —
-  `free:true` = the app's **Add photo** overlay: a new free-floating photo on top of
-  everything (no shadow), even if slots are empty; `x,y,width` in album px, height
-  follows the photo's aspect.
+- `place_image {project, page, filename, slotId?, free?, x?, y?, width?, rotation?,
+  mask?, border?, shadow?, filter?}` — `free:true` = the app's **Add photo** overlay: a
+  new free-floating photo on top of everything (no shadow unless given), even if slots
+  are empty; `x,y,width` in album px, height follows the photo's aspect (as DISPLAYED —
+  EXIF-rotated photos use their portrait/landscape size). For many, use `place_images`.
 - `erase_image_region {project, page, imageId, x, y, width, height, mode?, shape?,
   opacity?, feather?}` — **non-destructive eraser** (one brush stroke). Box is 0..1
   fractions of the UN-FLIPPED SOURCE PHOTO (flipX/flipY and rotation are applied afterwards, so "left" always means the photo's own left); `mode` erase|restore, `shape` ellipse|rect,
@@ -76,9 +92,12 @@ All tools take `project` (the project name or .pebble path). Page tools take
 - `clear_image_filter_mask {project, page, imageId}` — filter everywhere again (file
   kept); also the fix for an unreadable filter mask.
 - `copy_image_style` copies effects/border/shadow/fit, never a photo's masks.
-- `render_page` shows flip, rotation (clockwise about the photo's top-left, like the
-  app), opacity, filters/adjustments (not the vignette), the Filter brush and erasing;
-  photos partly off the page are cropped.
+- `render_page` mirrors the app: flip, rotation (clockwise about the photo's top-left),
+  opacity, filters/adjustments, vignette, the Filter brush and erasing, **shape masks,
+  line borders (solid/dashed/dotted/double/gradient/radius), decorative pattern frames
+  and drop shadows**, page background (colour/gradient/pattern/theme), pattern +
+  SVG-overlay decorations, stickers and styled text; photos partly off the page are
+  cropped. See `pebble-gotchas` → "What the preview approximates".
 - `update_image {project, page, imageId, focusX?,focusY?,zoom?, x?,y?,width?,height?,
   rotation?,opacity?, zIndex?,visible?,flipX?,flipY?,fit?, filter?,filterStrength?,
   exposure?,brightness?,contrast?,highlights?,shadows?, saturation?,temperature?,
@@ -97,7 +116,9 @@ All tools take `project` (the project name or .pebble path). Page tools take
   duplicating (swaps if the slot is taken; revives a parked photo).
 - `copy_image_style {project, fromPage, fromImageId, toPage?, toImageIds?}` — copy
   border/shadow/filter/fit/focus to other photos for a consistent look.
-- `remove_image {project, page, imageId}` · `swap_images {…, imageIdA, imageIdB}`
+- `remove_image {project, page, imageId, hard?}` — free image: deleted; slotted image:
+  parked (not placed) unless `hard:true`, which deletes it outright (also deletes parked
+  ones). · `swap_images {…, imageIdA, imageIdB}`
 - `remove_background {project, filename, saveAsSticker?}` — client-side AI cutout →
   `cutouts/<name>.png` (registered; place with place_image). saveAsSticker also
   copies it into the custom sticker library.
@@ -105,19 +126,35 @@ All tools take `project` (the project name or .pebble path). Page tools take
   `add_sticker {file: "<name>"}`.
 
 ## Decorations
-- `add_pattern {project, page, patternId}` (behind photos)
-- `add_sticker {project, page, svg?|emoji?, x?, y?, size?}` (in front)
+- `add_pattern {project, page, patternId, opacity?, color?, scale?, positions?}` (behind
+  photos) — returns the decoration id. Optional overrides are stored in the decoration's
+  `params`: `opacity` 0..1, `color` hex (tints SVG art / procedural colour), `scale`
+  multiplier on the catalog size/`scaleFactor`, `positions` subset of the pattern's
+  positions (e.g. `["top-left","bottom-right"]`). Adding a pattern already on the page
+  updates its params instead of duplicating.
+- `add_sticker {project, page, svg?|emoji?|file?, x?, y?, size?}` (in front) — returns
+  the decoration id.
+- `update_decoration {project, page, decorationId, opacity?, color?, scale?, positions?,
+  x?, y?, size?, rotation?, visible?}` — tune a pattern (opacity/color/scale/positions;
+  `null` clears an override) or a sticker (opacity, x/y top-left, `size` = height px,
+  `scale` multiplier, rotation°).
 - `remove_decoration {project, page, decorationId}`
 
 ## Text / proverbs
 - `add_text {project, page, content, type?, x?,y?,width?, fontFamily?, fontSize?,
-  color?, align?, italic?, bold?, letterSpacing?, lineHeight?, rotation?,
-  background?, strokeWidth?, strokeColor?, shadow?}` — `background`/`strokeWidth`+
+  color?, align?, italic?, bold?, fontWeight?, textTransform?, letterSpacing?,
+  lineHeight?, rotation?, curve?, background?, strokeWidth?, strokeColor?, shadow?,
+  captionSafe?}` — returns the new text id and the computed box. `fontWeight` is
+  100–900 or normal/bold (wins over `bold`); `textTransform` none|uppercase|lowercase|
+  capitalize (stored on the block; `render_page` applies it). `letterSpacing` is in
+  hundredths of an em (10 ≈ 0.1em). The block `height` is computed from fontSize ×
+  wrapped lines × lineHeight (not a fixed number). `background`/`strokeWidth`+
   `strokeColor`/`shadow` are the **legibility kit** for text over busy photos.
 - `add_proverb {project, page, text}` (movable, styled text block)
 - `set_page_proverb {project, page, text}` · `clear_proverb {project, page}` (the
   simple auto-rendered page footer proverb)
-- `update_text {project, page, textId, …}` · `remove_text {project, page, textId}`
+- `update_text {project, page, textId, …same style args as add_text…, content?, opacity?,
+  x?, y?, width?}` (height is recomputed) · `remove_text {project, page, textId}`
 
 ## Album
 - `set_theme {project, themeId}`

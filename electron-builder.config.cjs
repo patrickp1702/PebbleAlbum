@@ -57,7 +57,9 @@ module.exports = {
     target: ['AppImage', 'deb'],
   },
   extraResources: [
-    { from: 'assets/', to: 'assets/' },
+    // The woff2 files are bundled into the renderer by Vite; only ship the TTFs +
+    // fonts.conf (MCP preview renderer) and the licences from assets/fonts.
+    { from: 'assets/', to: 'assets/', filter: ['**/*', '!fonts/**/*.woff2'] },
     // The MCP server is a standalone Node script launched by external AI agents;
     // ship it (and its skills) + the config JSONs outside the asar so plain Node
     // can read them.

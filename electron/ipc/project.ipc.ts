@@ -31,14 +31,41 @@ export async function saveProject(project: PebbleProject, savePath?: string): Pr
   const target = savePath
     ?? path.join(pebbleRoot(), `${sanitize(project.meta.name)}.pebble`);
   const json = JSON.stringify(project, null, 2);
-  await fs.writeFile(target, json, 'utf-8');
-  await fs.writeFile(`${target}.bak`, json, 'utf-8'); // crash-recovery copy
+  await writeAtomic(target, json);
+  await writeAtomic(`${target}.bak`, json); // crash-recovery copy
   return target;
 }
 
+/**
+ * Write via a temp file + rename so a reader (the app, or the MCP server that
+ * edits the same file) never sees a half-written, truncated project.
+ */
+async function writeAtomic(target: string, data: string): Promise<void> {
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmp, data, 'utf-8');
+  await fs.rename(tmp, target);
+}
+
+/**
+ * Load a project. The file can be mid-write by another process (e.g. the MCP
+ * agent saving an edit), which yields truncated JSON — retry briefly, then fall
+ * back to the `.bak` crash-recovery copy before giving up.
+ */
 export async function loadProject(filePath: string): Promise<PebbleProject> {
-  const raw = await fs.readFile(filePath, 'utf-8');
-  return JSON.parse(raw) as PebbleProject;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return JSON.parse(await fs.readFile(filePath, 'utf-8')) as PebbleProject;
+    } catch (e) {
+      lastErr = e;
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    }
+  }
+  try {
+    return JSON.parse(await fs.readFile(`${filePath}.bak`, 'utf-8')) as PebbleProject;
+  } catch {
+    throw lastErr;
+  }
 }
 
 function sanitize(name: string): string {

@@ -24,8 +24,28 @@ const page = computed(() => project.pages[editor.activePageIndex]);
 const block = computed(() =>
   page.value?.textBlocks.find((t) => t.id === editor.selectedObjectId) ?? null);
 
-const fontOptions = (fontsData as { fonts: { family: string; label: string }[] }).fonts
-  .map((f) => ({ value: f.family, label: f.label }));
+type FontEntry = { family: string; label: string; weights?: string[]; category?: string; italic?: boolean };
+const fontList = (fontsData as { fonts: FontEntry[] }).fonts;
+const CATEGORY_LABEL: Record<string, string> = { serif: 'Serif', sans: 'Sans-serif', script: 'Script', display: 'Display' };
+const CATEGORY_ORDER = ['serif', 'sans', 'script', 'display'];
+const fontOptions = [...fontList]
+  .sort((a, b) => CATEGORY_ORDER.indexOf(a.category ?? '') - CATEGORY_ORDER.indexOf(b.category ?? ''))
+  .map((f) => ({ value: f.family, label: f.label, group: CATEGORY_LABEL[f.category ?? ''] ?? 'Other' }));
+const WEIGHT_NAME: Record<string, string> = {
+  '100': 'Thin', '200': 'Extra Light', '300': 'Light', '400': 'Regular', '500': 'Medium',
+  '600': 'Semi Bold', '700': 'Bold', '800': 'Extra Bold', '900': 'Black',
+};
+const weightValue = computed(() => {
+  const w = block.value?.style.fontWeight;
+  return w === 'bold' ? '700' : w === 'normal' || !w ? '400' : String(w);
+});
+const weightOptions = computed(() => {
+  const f = fontList.find((x) => x.family === block.value?.style.fontFamily);
+  const ws = [...(f?.weights?.length ? f.weights : ['400', '700'])];
+  if (!ws.includes(weightValue.value)) ws.push(weightValue.value); // keep the current value selectable
+  ws.sort((a, b) => Number(a) - Number(b));
+  return ws.map((w) => ({ value: w, label: `${WEIGHT_NAME[w] ?? w} (${w})` }));
+});
 const alignOptions = [
   { value: 'left', label: 'Left' }, { value: 'center', label: 'Center' },
   { value: 'right', label: 'Right' }, { value: 'justify', label: 'Justify' },
@@ -42,7 +62,11 @@ const touchNow = () => { project.markDirty(); editor.requestRender(); };
 
 function setFont(f: string | number) { if (block.value) { block.value.style.fontFamily = String(f); touchNow(); } }
 function setAlign(a: string) { if (block.value) { block.value.style.align = a as 'left' | 'center' | 'right' | 'justify'; touchNow(); } }
-function toggleBold() { const b = block.value; if (b) { b.style.fontWeight = b.style.fontWeight === 'bold' ? 'normal' : 'bold'; touchNow(); } }
+function setWeight(w: string | number) {
+  const b = block.value; if (!b) return;
+  b.style.fontWeight = (String(w) === '400' ? 'normal' : String(w)) as typeof b.style.fontWeight; touchNow();
+}
+function toggleBold() { const b = block.value; if (b) { b.style.fontWeight = Number(weightValue.value) >= 600 ? 'normal' : 'bold'; touchNow(); } }
 function toggleItalic() { const b = block.value; if (b) { b.style.fontStyle = b.style.fontStyle === 'italic' ? 'normal' : 'italic'; touchNow(); } }
 // Legibility kit (for text over busy photos)
 function togglePlate(on: boolean) { const b = block.value; if (b) { b.style.background = on ? (b.style.background || 'rgba(0,0,0,0.6)') : undefined; touchNow(); } }
@@ -79,10 +103,11 @@ function remove() {
       <section class="space-y-2.5">
         <div class="pa-section">Typography</div>
         <AppDropdown label="Font" :model-value="block.style.fontFamily" :options="fontOptions" @update:model-value="setFont" />
+        <AppDropdown label="Weight" :model-value="weightValue" :options="weightOptions" @update:model-value="setWeight" />
         <AppSlider label="Size" :min="8" :max="200" v-model="block.style.fontSize" unit="px" @update:model-value="touch" />
         <div class="flex gap-2">
-          <button type="button" class="pa-btn flex-1 !text-sm font-bold" title="Bold" :aria-pressed="block.style.fontWeight === 'bold'"
-                  :class="block.style.fontWeight === 'bold' ? '!bg-pebble-accent !border-pebble-accent !text-pebble-on-accent' : ''"
+          <button type="button" class="pa-btn flex-1 !text-sm font-bold" title="Bold" :aria-pressed="Number(weightValue) >= 600"
+                  :class="Number(weightValue) >= 600 ? '!bg-pebble-accent !border-pebble-accent !text-pebble-on-accent' : ''"
                   @click="toggleBold">B</button>
           <button type="button" class="pa-btn flex-1 !text-sm italic font-serif" title="Italic" :aria-pressed="block.style.fontStyle === 'italic'"
                   :class="block.style.fontStyle === 'italic' ? '!bg-pebble-accent !border-pebble-accent !text-pebble-on-accent' : ''"

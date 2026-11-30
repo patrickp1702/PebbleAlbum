@@ -1,0 +1,26 @@
+<svg width="160" height="520" viewBox="0 0 160 520" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="20" y1="380" x2="140" y2="520"><stop offset="0" stop-color="#8C6A32"/><stop offset="0.28" stop-color="#B8934F"/><stop offset="0.46" stop-color="#E8D39B"/><stop offset="0.6" stop-color="#C9A563"/><stop offset="0.82" stop-color="#9F7A3F"/><stop offset="1" stop-color="#B08D57"/></linearGradient>
+<linearGradient id="wax" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#E4DACA"/><stop offset="0.3" stop-color="#FFFDF8"/><stop offset="0.62" stop-color="#F7F1E5"/><stop offset="1" stop-color="#D6CAB4"/></linearGradient>
+<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#F8E3A6" stop-opacity="0.6"/><stop offset="0.5" stop-color="#F8E3A6" stop-opacity="0.18"/><stop offset="1" stop-color="#F8E3A6" stop-opacity="0"/></radialGradient>
+<radialGradient id="flame" cx="0.5" cy="0.72" r="0.62"><stop offset="0" stop-color="#FFFBEA"/><stop offset="0.35" stop-color="#F6DE97"/><stop offset="0.75" stop-color="#D9A94F"/><stop offset="1" stop-color="#B9873A"/></radialGradient></defs>
+<circle cx="80" cy="78" r="62" fill="url(#glow)"/>
+<path d="M66 118Q80 124 94 118L97 448L63 448Z" fill="url(#wax)"/>
+<path d="M66 118Q80 112 94 118Q80 124 66 118Z" fill="#FFFDF8"/>
+<path d="M66 118Q80 124 94 118" fill="none" stroke="#D9CDB6" stroke-width="0.8"/>
+<path d="M80 118L80 101" stroke="#4A3B2A" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M80 30C86 52 96 66 92 82C90 94 85 100 80 100C75 100 70 94 68 82C64 66 74 52 80 30Z" fill="url(#flame)"/>
+<path d="M80 62C83 72 86 80 85 88C84 94 82 97 80 97C78 97 76 94 75 88C74 80 77 72 80 62Z" fill="#FFFDF3" opacity="0.85"/>
+<g fill="none" stroke="url(#g)" stroke-linecap="round">
+<path d="M63.7 412Q80 418 96.3 412" stroke-width="2.6"/>
+<path d="M63.5 421Q80 427 96.5 421" stroke-width="1.2"/>
+</g>
+<g fill="url(#g)">
+<ellipse cx="80" cy="452" rx="44" ry="8"/>
+<path d="M50 455Q80 474 110 455L100 462Q80 478 60 462Z"/>
+<path d="M74 470L86 470L88 488L72 488Z"/>
+<ellipse cx="80" cy="480" rx="11" ry="4"/>
+<path d="M70 488Q80 486 90 488L114 500Q80 510 46 500Z"/>
+<ellipse cx="80" cy="502" rx="36" ry="6"/>
+</g>
+<ellipse cx="80" cy="450" rx="38" ry="5.2" fill="#F4E5BC" opacity="0.5"/>
+</svg>

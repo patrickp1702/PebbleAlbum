@@ -1,0 +1,75 @@
+# PebbleAlbum MCP — Agent Feedback (from designing "liana joe holy communion")
+
+Written by the design agent while building a 66-page First Holy Communion album through the
+`pebble-album` MCP server (30 Nov – 1 Dec 2026). Each item is **problem → why it matters → concrete
+change**, so another agent can implement it directly.
+
+Severity: **P0** blocks quality or costs many calls · **P1** notable friction · **P2** polish.
+Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]** = still to do.
+
+---
+
+## A. Tool surface — missing, too narrow, too wide
+
+| # | Sev | Status | Problem | Change |
+|---|-----|--------|---------|--------|
+| A1 | P0 | FIXED | No way to empty a page. `fill_page`/`update_page{layoutId}` only *park* photos; `remove_image` on a slotted photo only hides it. Redesigning an existing album left ~200 hidden ghosts, so 64 pages had to be deleted one call at a time. | `clear_page {page, images, text, decorations}` and `remove_image {hard:true}` added. **OPEN:** let `delete_page` take `pages:[…]` or a range. |
+| A2 | P0 | FIXED | No batch free placement; `update_images` items couldn't `detach`. A no-crop magazine page needed N×`place_image` + N×`update_image`. | `place_images {page, items:[{filename,x,y,width,mask?,border?,shadow?,filter?}]}` returns ids; `update_images` items accept `detach`, `border`, `shadow`. |
+| A3 | P1 | FIXED | Builders returned no ids (`fill_page`, `add_pattern`, `add_sticker`) → a 2–4 KB `get_page` before every follow-up. | All now return ids. |
+| A4 | P1 | FIXED | `add_pattern` had no options (opacity, colour, scale, which corners). | `add_pattern {opacity,color,scale,positions}` + `update_decoration`. |
+| A5 | P1 | OPEN | No justified/gallery layout helper. Consistent gallery margins (300 px) and gutters (60 px) with zero cropping required computing every rectangle outside the tool. This was the single biggest time sink. | `layout_photos {page, filenames[], mode:"rows"\|"columns"\|"hero+stack"\|"auto", margin, gutter, box?, borderInset?}` → exact-aspect justified placement, no crop/stretch. Album-level `margin`/`gutter` honoured by stock layouts too. |
+| A6 | P1 | FIXED | Text had only `bold`; no light weights; every block got a fixed `height:288`. | `fontWeight` 100–900, `textTransform`, computed height. |
+| A7 | P1 | OPEN | **Stale tool list:** new tools only appear to a client after a full restart of the host (Claude); a session started earlier sees the old 62 tools even though the server has 65. | Emit `notifications/tools/list_changed` after start, and document "reconnect the server" in `pebble_guide`. |
+| A8 | P1 | OPEN | `update_page {backgroundPattern:null}` is rejected (`Unknown backgroundPattern "null"`); only `""` clears it. Same risk for other nullable args when a client serialises `null` as a string. | Accept JSON `null`, the string `"null"`, and `""` as "clear" for every nullable arg (`backgroundPattern`, `backgroundGradient`, `border`, `shadow`, `mask`). |
+| A9 | P2 | OPEN | `get_page` omits `maskId` (and pattern `params`) for images, so the agent can't confirm a mask was applied. | Include `mask`, and full decoration `params`, in `get_page`. |
+| A10 | P2 | OPEN | Corner patterns accept only their catalog `positions` (e.g. `eucalyptus_corner` = top-left + bottom-right), so facing pages can't be mirrored. | Allow any of the four corners for corner overlays (rotate/mirror the art). |
+| A11 | P2 | OPEN | Overlap: `add_proverb` ≈ `add_text{type:"proverb"}`; `set_image_border`/`shadow`/`mask` ≈ fields of `update_image`; `clear_proverb` is legacy. | Keep, but mark legacy in descriptions; let `update_image` take `border`/`shadow`/`mask`. |
+| A12 | P2 | OPEN | `update_images` silently skips unknown ids (only the count reveals it). | List skipped ids in the result. |
+
+## B. Bugs & behavioural surprises
+
+| # | Sev | Status | Problem | Change |
+|---|-----|--------|---------|--------|
+| B1 | P0 | FIXED | **Albums would not open from the home screen during agent edits.** Both the MCP server and the app wrote the `.pebble` with plain `writeFile` (truncate + write ~1 MB) on every edit; the app's `loadProject` read a half-written file → `JSON.parse` error → "Could not open project". | Atomic temp-file + `rename` in `mcp/pebble-mcp-server.mjs` `saveProject` and `electron/ipc/project.ipc.ts`; `loadProject` retries 5× with back-off, then falls back to `.bak`. |
+| B2 | P0 | FIXED | **Fonts were never loaded.** `fonts.json` listed 31 Google families but there was no `@font-face`, `assets/fonts/` was empty, CSP `font-src 'self' data:` — every font fell back to a system font in editor, preview and export. | 46 families bundled (OFL), `src/assets/fonts.css`, `ensureFontsLoaded()` before render/export, weight picker. |
+| B3 | P0 | FIXED | Editor crashed on open: `AppDropdown.vue` had `defineEmits` moved into a plain `<script>` block (regression from the font work). | Moved back into `<script setup>`. Add a renderer smoke test that mounts the editor. |
+| B4 | P1 | OPEN | **Parallel writes lose edits** — every tool is load→mutate→save with no lock (seen twice during this job). | Per-project async mutex inside the server (queue `edit()` by file path). |
+| B5 | P1 | OPEN | The app silently keeps a stale in-memory copy while the MCP edits the file; any app edit then autosaves over the agent's work. | Watch the `.pebble` (`fs.watch` / mtime) and offer "Reload — this album was changed by the AI agent". |
+| B6 | P1 | FIXED (doc) | Gradient angle undocumented (0 = left→right, 90 = top→bottom). | Documented in `update_page`. |
+| B7 | P2 | OPEN | New images get `effects.sharpness: 0` from `defaultEffects()`; docs say 1 = neutral. Harmless (no sharpen) but inconsistent. | Default to 1. |
+| B8 | P2 | OPEN | `fit:"auto"` becomes *contain* when aspects differ a lot → letterboxed photos in cover layouts. | Default slot photos to `cover` + focus. |
+| B9 | P2 | OPEN | `✝` (U+271D) is missing from most bundled fonts (tofu in previews). | Use the new `cross_fine` sticker; or add a symbol font fallback to the bundle. |
+
+## C. Catalog / content gaps
+
+| # | Sev | Status | Problem | Change |
+|---|-----|--------|---------|--------|
+| C1 | P0 | FIXED | No religious or refined stickers (only kids-party clip-art). | 20 gold-foil / watercolour SVGs: cross_fine, cross_floral, dove_line, chalice_host, ihs_monogram, laurel_wreath, lily_stem, olive_branch, wheat_grapes, rosary_drop, candle_taper, pearl_strand, bow_satin, eucalyptus_sprig, babys_breath_sprig, gold_leaf_sprig, flourish_divider, hairline_divider_dot, arch_frame_line, sparkle_gold. |
+| C2 | P1 | FIXED | Overlays were blunt single-colour blobs. | gold_hairline_frame, eucalyptus_corner, gold_leaf_corner, baroque_corner, greenery_border, arch_window_bg, linen_wash (+ `tint:false`, `fit`, `color` flags). |
+| C3 | P1 | FIXED | No modern photo frames. | gold_foil, offset_hairline (floating gallery frame), double_hairline, laurel, pearl, filigree — trace arch/circle masks. |
+| C4 | P1 | OPEN | No **chapter-opener** or **gallery** layouts (photo + text zone; real margins). Every opener had to be free-placed by hand. | Add opener layouts (landscape photo 60 % + centred text block; arch hero left + text right; full-bleed + caption band). |
+| C5 | P1 | OPEN | No sacrament theme. | `holy_communion` theme: ivory/champagne/royal-navy, gold accent #B08D57, Cormorant Garamond + Tenor Sans + Pinyon Script, default page frame. |
+| C6 | P2 | OPEN | `baroque_corner` still reads thin; `lily_stem` a little stiff (per the art agent). | Refine art. |
+
+## D. Preview / verification
+
+| # | Sev | Status | Problem | Change |
+|---|-----|--------|---------|--------|
+| D1 | P0 | FIXED | `render_page`/`render_album` ignored masks, borders, frames, shadows, patterns, plates, letter-spacing and real fonts. | `mcp/render-fidelity.mjs`: all of these, fontkit text outlines from bundled TTFs, app's own `borderFrames.ts` art. |
+| D2 | P1 | OPEN | No way for the agent to see the **real app** render. I had to relaunch Electron with `--remoteDebuggingPort` and drive it over CDP. | MCP `render_page_app` that asks the running app (localhost IPC) for a true export JPEG of a page; plus `open_in_app {page}`. |
+| D3 | P2 | OPEN | Hairline frames vanish at the default preview width (1000 px). | Draw strokes ≥1 px at preview scale. |
+
+## E. What was built during this job (all uncommitted on `feature/ai-enhance-identity`)
+
+- **Fonts:** `assets/fonts/**` (woff2 + TTF + `fonts.conf`), `src/assets/fonts.css`, `src/engine/fontLoader.ts`, `fonts.json` (+15 trendy families: Instrument Serif, Italiana, Pinyon Script, Parisienne, Tenor Sans, Jost, Gilda Display, Bellefair, Fraunces, DM Serif Display, Marcellus, Cormorant, Gloock, Mrs Saint Delafield, Italianno), weight dropdown, `THIRD_PARTY_NOTICES.md`.
+- **Decor:** 20 stickers, 7 overlays, 6 border frames, per-decoration `params` (opacity/color/scale/positions), `double` border, `textTransform`, shadow opacity (`pageRenderer.ts`, `decoEngine.ts`, `overlays.ts`, `borderFrames.ts`, `AlbumCanvas.vue` outset-frame drag fix).
+- **MCP:** `place_images`, `clear_page`, `update_decoration`; batch `update_images` detach/border/shadow; ids returned; `add_text` weight/transform/height; high-fidelity previews; EXIF-orientation-correct dimensions; atomic saves.
+- **App:** atomic project saves + resilient `loadProject` (B1); `AppDropdown.vue` fix (B3).
+- **Audit:** an independent audit agent reviewed all of the above (typecheck, build, CSP, SVG safety, regressions); its findings were fixed.
+
+## F. Suggested next steps for a maintainer agent (priority order)
+1. B4 server-side write mutex · B5 app reload-on-external-change.
+2. A5 `layout_photos` justified layout helper + C4 opener layouts.
+3. D2 render/open in the real app from MCP.
+4. A7 tools/list_changed · A8 null handling · A9 mask in `get_page`.
+5. C5 `holy_communion` theme; add a renderer smoke test (would have caught B3).

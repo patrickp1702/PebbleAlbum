@@ -364,12 +364,7 @@ function updateLive(id: string) {
   if (refs.frame) {
     // Decorative frame: reposition + scale to the photo box during live drag
     // (the motif may stretch transiently; commitTransform regenerates it crisp).
-    const fo = refs.frame as unknown as { width: number; height: number; set: (o: object) => void; setCoords: () => void; dirty?: boolean };
-    fo.set({
-      left: chromeRect.x, top: chromeRect.y, angle: pi.slotRect ? 0 : pi.position.rotation,
-      scaleX: chromeRect.width / (fo.width || 1), scaleY: chromeRect.height / (fo.height || 1),
-    });
-    fo.setCoords(); fo.dirty = true;
+    fitFrameTo(refs.frame, chromeRect.x, chromeRect.y, chromeRect.width, chromeRect.height, pi.slotRect ? 0 : pi.position.rotation);
   }
   img.setCoords();
   // Render immediately (synchronous). requestRenderAll defers to the next rAF,
@@ -647,9 +642,7 @@ function syncGestureLive(target: { pebbleId?: string; pebbleType?: string }) {
       (refs.border as unknown as { dirty?: boolean }).dirty = true;
     }
     if (refs.frame) {
-      const fo = refs.frame as unknown as { width: number; height: number; set: (v: object) => void; setCoords: () => void; dirty?: boolean };
-      fo.set({ left: fr.x, top: fr.y, scaleX: fr.width / (fo.width || 1), scaleY: fr.height / (fo.height || 1) });
-      fo.setCoords(); fo.dirty = true;
+      fitFrameTo(refs.frame, fr.x, fr.y, fr.width, fr.height, 0);
     }
     if (refs.vignette) {
       const v = refs.vignette as unknown as { width: number; height: number; set: (o: object) => void; setCoords: () => void; dirty?: boolean };
@@ -669,9 +662,7 @@ function syncGestureLive(target: { pebbleId?: string; pebbleType?: string }) {
       b.setCoords(); b.dirty = true;
     }
     if (refs.frame) {
-      const fo = refs.frame as unknown as { width: number; height: number; set: (v: object) => void; setCoords: () => void; dirty?: boolean };
-      fo.set({ left: o.left, top: o.top, angle: o.angle, scaleX: w / (fo.width || 1), scaleY: h / (fo.height || 1) });
-      fo.setCoords(); fo.dirty = true;
+      fitFrameTo(refs.frame, o.left, o.top, w, h, o.angle);
     }
     if (refs.vignette) {
       const v = refs.vignette as unknown as { width: number; height: number; set: (o: object) => void; setCoords: () => void; dirty?: boolean };
@@ -679,6 +670,22 @@ function syncGestureLive(target: { pebbleId?: string; pebbleType?: string }) {
       v.setCoords(); v.dirty = true;
     }
   }
+}
+
+/**
+ * Live-fit a decorative frame image to a photo box during drag / slider refresh.
+ * Outset frames (e.g. offset_hairline, `pebbleOutset` px beyond the photo on every
+ * side) keep their gap: the image sits at (-o,-o) in the photo's rotated frame and
+ * spans the box + 2o. commitTransform later regenerates the frame crisp.
+ */
+function fitFrameTo(frame: unknown, x: number, y: number, w: number, h: number, angleDeg: number) {
+  const fo = frame as { width: number; height: number; pebbleOutset?: number; set: (v: object) => void; setCoords: () => void; dirty?: boolean };
+  const o = fo.pebbleOutset ?? 0; const a = (angleDeg * Math.PI) / 180;
+  fo.set({
+    left: x - o * Math.cos(a) + o * Math.sin(a), top: y - o * Math.sin(a) - o * Math.cos(a), angle: angleDeg,
+    scaleX: (w + 2 * o) / (fo.width || 1), scaleY: (h + 2 * o) / (fo.height || 1),
+  });
+  fo.setCoords(); fo.dirty = true;
 }
 
 function bindEvents() {

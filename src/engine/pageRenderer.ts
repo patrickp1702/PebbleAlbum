@@ -5,7 +5,7 @@
  * canvas and the static full-DPI exporter. Keeping object building in one place
  * guarantees the preview and the export match pixel-for-pixel.
  */
-import { StaticCanvas, FabricImage, Textbox, Rect, Path, Polygon, Shadow, Gradient, config, util, getFilterBackend, setFilterBackend, Canvas2dFilterBackend, type FabricObject } from 'fabric';
+import { StaticCanvas, FabricImage, Textbox, Rect, Path, Polygon, Shadow, Gradient, Color, config, util, getFilterBackend, setFilterBackend, Canvas2dFilterBackend, type FabricObject } from 'fabric';
 import type { AlbumPage, AlbumMeta, PageImage, TextBlock } from '@shared/pebble.types';
 import type { Theme } from '@shared/theme.types';
 import { drawPattern, getPattern, resolveColor, type RenderEnv } from './decoEngine';
@@ -15,8 +15,9 @@ import { buildCurvedTextGroup } from './curvedText';
 import { getThemeFilterCSS } from './themeEngine';
 import { overlayDataUrl } from '@/config/overlays';
 import { stickerDataUrl } from '@/config/stickers';
-import { borderFrameDataUrl, getBorderFrame } from './borderFrames';
+import { borderFrameArt, getBorderFrame } from './borderFrames';
 import { blendThroughMask } from './maskBlend';
+import { ensureFontsLoaded } from './fontLoader';
 
 /** Loader that turns a project-relative filename into a data URL. */
 export type ImageLoader = (filename: string) => Promise<string>;
@@ -396,7 +397,7 @@ export async function buildImageObject(pi: PageImage, dataUrl: string, maskUrl?:
   applyEffects(img, pi);
   if (pi.shadow) {
     img.set('shadow', new Shadow({
-      color: pi.shadow.color, blur: pi.shadow.blur,
+      color: colorWithOpacity(pi.shadow.color, pi.shadow.opacity), blur: pi.shadow.blur,
       offsetX: pi.shadow.offsetX, offsetY: pi.shadow.offsetY,
     }));
   }
@@ -494,7 +495,36 @@ export function buildBorderRect(pi: PageImage, rect?: ChromeRect): FabricObject 
   };
   if (pi.border.style === 'dashed') opts.strokeDashArray = [w * 2.2, w * 1.6];
   else if (pi.border.style === 'dotted') { opts.strokeDashArray = [0.1, w * 1.8]; opts.strokeLineCap = 'round'; }
-  return new Rect(opts);
+  const r = new Rect(opts);
+  if (pi.border.style === 'double') makeDoubleLine(r, w, pi.border.radius || 0);
+  return r;
+}
+
+/** Trace a (rounded) rectangle sub-path. */
+function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr); ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr); ctx.arcTo(x, y, x + w, y, rr); ctx.closePath();
+}
+
+/**
+ * 'double' border: two parallel lines, each ~width/3 thick — the outer on the
+ * border edge, the inner inset by 2×width. Done as a render override on the Rect
+ * so live resizing (set width/height) keeps working; gradient strokes still apply.
+ */
+function makeDoubleLine(rect: Rect, w: number, radius: number) {
+  const self = rect as unknown as { width: number; height: number; strokeWidth: number; _render: (ctx: CanvasRenderingContext2D) => void; _renderPaintInOrder: (ctx: CanvasRenderingContext2D) => void };
+  const lw = Math.max(1, w / 3); const inset = 2 * w;
+  self._render = (ctx) => {
+    const W = self.width; const H = self.height;
+    ctx.beginPath();
+    roundRectPath(ctx, -W / 2, -H / 2, W, H, radius);
+    if (W > inset * 2 + lw && H > inset * 2 + lw) roundRectPath(ctx, -W / 2 + inset, -H / 2 + inset, W - inset * 2, H - inset * 2, Math.max(0, radius - inset));
+    const sw = self.strokeWidth; self.strokeWidth = lw;
+    self._renderPaintInOrder(ctx);
+    self.strokeWidth = sw;
+  };
 }
 
 /**
@@ -509,22 +539,33 @@ export async function buildBorderFrameImage(pi: PageImage, rect?: ChromeRect): P
   const f = rect ?? frameOf(pi);
   const def = getBorderFrame(pi.border.frameId);
   const t = Math.max(8, (pi.border.width || 18) * (def?.thicknessFactor ?? 1));
-  if (pi.maskId) {
+  const maskId = pi.maskId;
+  // Frames that trace masks themselves (hairlines, foil, pearls…) get the mask
+  // outline; offset frames get a gap = border padding (or the border width).
+  const art = borderFrameArt(pi.border.frameId, f.width, f.height, pi.border.color, t, {
+    gap: (pi.border.padding ?? 0) > 0 ? pi.border.padding : (pi.border.width || 18),
+    maskPath: maskId ? (w, h) => maskPathData(maskId, w, h) : undefined,
+  });
+  if (!art) {
+    if (!maskId) return null;
     const w = Math.max(4, Math.round(t * 0.45));
     const p = buildMaskOutline(pi, f, { color: pi.border.color, width: w, dash: [0.1, w * 1.9], round: true });
     (p as unknown as { pebbleType: string }).pebbleType = 'borderframe';
     return p;
   }
-  const url = borderFrameDataUrl(pi.border.frameId, f.width, f.height, pi.border.color, t);
-  if (!url) return null;
-  const img = await FabricImage.fromURL(url);
+  const img = await FabricImage.fromURL(`data:image/svg+xml;utf8,${encodeURIComponent(art.svg)}`);
+  const angle = pi.slotRect ? 0 : pi.position.rotation;
+  // An outset frame's top-left sits at (-o, -o) in the photo's (rotated) frame.
+  const o = art.outset; const a = (angle * Math.PI) / 180;
   img.set({
-    left: f.x, top: f.y, originX: 'left', originY: 'top',
-    angle: pi.slotRect ? 0 : pi.position.rotation,
+    left: f.x - o * Math.cos(a) + o * Math.sin(a), top: f.y - o * Math.sin(a) - o * Math.cos(a),
+    originX: 'left', originY: 'top', angle,
     scaleX: 1, scaleY: 1, selectable: false, evented: false,
   });
   (img as unknown as { pebbleId: string; pebbleType: string }).pebbleId = pi.id;
   (img as unknown as { pebbleType: string }).pebbleType = 'borderframe';
+  // Live-drag code that re-fits frames to the photo box can read this to keep the gap.
+  (img as unknown as { pebbleOutset: number }).pebbleOutset = o;
   return img;
 }
 
@@ -568,11 +609,54 @@ function isWashOverlay(id: string, mode?: string): boolean {
 async function placeOverlay(
   out: FabricImage[], url: string, left: number, top: number, w: number, h: number,
   opacity: number, angle = 0, originX: 'left' | 'center' | 'right' = 'left', originY: 'top' | 'center' | 'bottom' = 'top',
+  crisp = false,
 ) {
   const img = await FabricImage.fromURL(url);
   img.set({ left, top, angle, originX, originY, opacity, selectable: false, evented: false,
     scaleX: w / (img.width || 1), scaleY: h / (img.height || 1) });
+  // Full-page hairline art: skip Fabric's (size-capped) object cache so fine
+  // lines are drawn straight from the vector at export resolution.
+  if (crisp) img.objectCaching = false;
   out.push(img);
+}
+
+const OVERLAY_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top', 'bottom'];
+
+/**
+ * Per-decoration overrides for svg_overlay patterns, read from `decoration.params`
+ * (contract shared with the MCP `add_pattern` tool). Every key is optional;
+ * missing / invalid keys fall back to the catalog (patterns.json) behaviour.
+ *   opacity   — 0..1, replaces the catalog opacity
+ *   color     — hex (or a `theme.*` token): replaces the accent / catalog tint
+ *               colour (ignored by `tint: false` overlays, which keep their own colours)
+ *   scale     — multiplier on the catalog `scaleFactor` (corners) / band height (top/bottom)
+ *   positions — subset of top-left|top-right|bottom-left|bottom-right|top|bottom,
+ *               replaces the catalog positions (only for positioned overlays)
+ */
+export interface OverlayOverrides { opacity?: number; color?: string; scale?: number; positions?: string[] }
+export function overlayOverrides(params: Record<string, unknown> | undefined, theme: Theme): OverlayOverrides {
+  const p = params ?? {};
+  const o: OverlayOverrides = {};
+  if (typeof p.opacity === 'number' && Number.isFinite(p.opacity)) o.opacity = Math.max(0, Math.min(1, p.opacity));
+  if (typeof p.color === 'string') {
+    const c = p.color.trim();
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c)) o.color = c;
+    else if (c.startsWith('theme.')) o.color = resolveColor(c, theme);
+  }
+  if (typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale > 0) o.scale = Math.min(5, p.scale);
+  if (Array.isArray(p.positions)) {
+    const v = [...new Set(p.positions.filter((x): x is string => typeof x === 'string' && OVERLAY_POSITIONS.includes(x)))];
+    if (v.length) o.positions = v;
+  }
+  return o;
+}
+
+type OverlayDef = NonNullable<ReturnType<typeof getPattern>>;
+
+/** Data URL for an svg_overlay, honouring tint / catalog colour / colour override and fit boxes. */
+function overlayUrlFor(def: OverlayDef, theme: Theme, ov: OverlayOverrides, box: { w: number; h: number }): string | null {
+  const color = ov.color ?? def.color ?? resolveColor('theme.accent', theme);
+  return overlayDataUrl(def.id, color, { raw: def.tint === false, box: def.fit ? box : undefined });
 }
 
 /**
@@ -582,15 +666,18 @@ async function placeOverlay(
 export async function buildSvgBackgroundObjects(page: AlbumPage, meta: AlbumMeta, theme: Theme): Promise<FabricImage[]> {
   const out: FabricImage[] = [];
   const W = meta.albumWidth; const H = meta.albumHeight;
-  const accent = resolveColor('theme.accent', theme);
   for (const d of page.decorations) {
     if (!d.visible) continue;
     const def = getPattern(d.renderer ?? '');
     if (!def || def.type !== 'svg_overlay') continue;
     if (!isWashOverlay(def.id, def.mode as string)) continue;
-    const url = overlayDataUrl(def.id, accent);
+    const ov = overlayOverrides(d.params, theme);
+    const url = overlayUrlFor(def, theme, ov, { w: W, h: H });
     if (!url) continue;
-    await placeOverlay(out, url, 0, 0, W, H, Math.min(0.12, (def.opacity as number) ?? 0.1));
+    const catalog = def.opacity ?? 0.1;
+    // Legacy accent-tinted washes are capped faint; fit art carries its own strength.
+    const opacity = ov.opacity ?? (def.fit ? catalog : Math.min(0.12, catalog));
+    await placeOverlay(out, url, 0, 0, W, H, opacity);
   }
   return out;
 }
@@ -602,38 +689,46 @@ export async function buildSvgBackgroundObjects(page: AlbumPage, meta: AlbumMeta
 export async function buildSvgOverlayObjects(page: AlbumPage, meta: AlbumMeta, theme: Theme): Promise<FabricImage[]> {
   const out: FabricImage[] = [];
   const W = meta.albumWidth; const H = meta.albumHeight;
-  const accent = resolveColor('theme.accent', theme);
   for (const d of page.decorations) {
     if (!d.visible) continue;
     const def = getPattern(d.renderer ?? '');
     if (!def || def.type !== 'svg_overlay') continue;
     if (isWashOverlay(def.id, def.mode as string)) continue; // handled as background
-    const url = overlayDataUrl(def.id, accent);
+    const ov = overlayOverrides(d.params, theme);
+    const url = overlayUrlFor(def, theme, ov, { w: W, h: H });
     if (!url) continue;
-    const opacity = (def.opacity as number) ?? d.opacity ?? 0.85;
-    const positions = def.positions as string[] | undefined;
+    const opacity = ov.opacity ?? (def.opacity as number) ?? d.opacity ?? 0.85;
+    const positions = def.positions?.length ? (ov.positions ?? def.positions) : undefined;
     const mode = def.mode as string | undefined;
+    const scale = ov.scale ?? 1;
 
     if (def.id === 'scallop_border') {
       // Thin decorative bands at the very top and bottom only (never stretched
       // across the whole page).
-      const band = H * 0.05;
+      const band = H * 0.05 * scale;
       await placeOverlay(out, url, 0, 0, W, band, opacity);
       await placeOverlay(out, url, 0, H, W, band, opacity, 180, 'right', 'top');
     } else if (positions && positions.length) {
-      const s = (def.scaleFactor as number) ?? 0.18;
+      const s = (def.scaleFactor ?? 0.18) * scale;
       const cw = W * s; const ch = cw;
+      const bh = H * (def.bandFactor ?? 0.06) * scale;
+      // Fit bands are generated at the band's own aspect ratio (one URL per box).
+      const bandUrl = def.fit ? overlayUrlFor(def, theme, ov, { w: W, h: bh }) ?? url : url;
       for (const pos of positions) {
         if (pos === 'top-left') await placeOverlay(out, url, 0, 0, cw, ch, opacity, 0);
         else if (pos === 'top-right') await placeOverlay(out, url, W, 0, cw, ch, opacity, 90);
         else if (pos === 'bottom-right') await placeOverlay(out, url, W, H, cw, ch, opacity, 180);
         else if (pos === 'bottom-left') await placeOverlay(out, url, 0, H, cw, ch, opacity, 270);
-        else if (pos === 'top') await placeOverlay(out, url, 0, 0, W, H * 0.06, opacity);
-        else if (pos === 'bottom') await placeOverlay(out, url, 0, H, W, H * 0.06, opacity, 0, 'left', 'bottom');
+        else if (pos === 'top') await placeOverlay(out, bandUrl, 0, 0, W, bh, opacity);
+        else if (pos === 'bottom') {
+          if (def.flipBottom) await placeOverlay(out, bandUrl, 0, H, W, bh, opacity, 180, 'right', 'top');
+          else await placeOverlay(out, bandUrl, 0, H, W, bh, opacity, 0, 'left', 'bottom');
+        }
       }
     } else if (mode === 'full_frame') {
-      // Ornate/lace frames are edge-only by design (transparent centre).
-      await placeOverlay(out, url, 0, 0, W, H, Math.min(0.7, opacity));
+      // Ornate/lace frames are edge-only by design (transparent centre). Legacy
+      // stretched frames are capped at 0.7; fit frames use their opacity as-is.
+      await placeOverlay(out, url, 0, 0, W, H, ov.opacity ?? (def.fit ? opacity : Math.min(0.7, opacity)), 0, 'left', 'top', !!def.fit);
     }
   }
   return out;
@@ -698,11 +793,27 @@ export async function buildStickerObjectAsync(d: StickerDeco): Promise<FabricIma
   return buildStickerObject(d);
 }
 
+/** Fold a 0..1 opacity into a colour's alpha (keeps any alpha it already has). */
+function colorWithOpacity(color: string, opacity?: number): string {
+  if (typeof opacity !== 'number' || opacity >= 1) return color;
+  const c = new Color(color);
+  return c.setAlpha(c.getAlpha() * Math.max(0, opacity)).toRgba();
+}
+
+/** Apply a CSS-like text-transform to the DISPLAYED text (stored content untouched). */
+function displayText(content: string, tt?: TextBlock['style']['textTransform']): string {
+  if (tt === 'uppercase') return content.toUpperCase();
+  if (tt === 'lowercase') return content.toLowerCase();
+  if (tt === 'capitalize') return content.replace(/(^|\s)(\S)/g, (_m, sp: string, ch: string) => sp + ch.toUpperCase());
+  return content;
+}
+
 /** Build a Fabric Textbox for a text block. */
 export function buildTextObject(tb: TextBlock): FabricObject {
   const s = tb.style;
+  const shown = displayText(tb.content, s.textTransform);
   // PicsArt-style "Bend": non-zero curve renders each character along an arc.
-  if (s.curve) return buildCurvedTextGroup(tb);
+  if (s.curve) return buildCurvedTextGroup(shown === tb.content ? tb : { ...tb, content: shown });
   const opts: ConstructorParameters<typeof Textbox>[1] = {
     left: tb.position.x, top: tb.position.y, width: tb.position.width,
     angle: tb.position.rotation,
@@ -717,7 +828,7 @@ export function buildTextObject(tb: TextBlock): FabricObject {
   if (s.textStroke && s.textStroke.width > 0) {
     opts.stroke = s.textStroke.color; opts.strokeWidth = s.textStroke.width; opts.paintFirst = 'stroke';
   }
-  const t = new Textbox(tb.content, opts);
+  const t = new Textbox(shown, opts);
   if (s.textShadow) {
     t.set('shadow', new Shadow({ color: s.textShadow.color, blur: s.textShadow.blur, offsetX: s.textShadow.offsetX, offsetY: s.textShadow.offsetY }));
   }
@@ -733,6 +844,7 @@ export function buildTextObject(tb: TextBlock): FabricObject {
 export async function renderPageStatic(
   page: AlbumPage, meta: AlbumMeta, theme: Theme, load: ImageLoader, dpiScale = 1,
 ): Promise<string> {
+  await ensureFontsLoaded();
   // ⚠ Scale via the VIEWPORT TRANSFORM (exactly like the interactive editor),
   // NOT via a toDataURL `multiplier`. A fractional multiplier does not scale
   // `absolutePositioned` clipPaths, so clipped photos were truncated to their top

@@ -9,6 +9,8 @@ import App from './App.vue';
 import { router } from './router';
 import { useAppStore } from './stores/appStore';
 import './style.css';
+import './assets/fonts.css';
+import { ensureFontsLoaded } from './engine/fontLoader';
 
 // Fabric's WebGL filter helper canvas defaults to 4096² — smaller than a typical
 // 24MP portrait photo (e.g. 3376×6000), whose filtered output would be truncated
@@ -25,6 +27,9 @@ import './style.css';
 const app = createApp(App);
 app.use(createPinia());
 app.use(router);
+// Start decoding the bundled webfonts immediately; render/export code awaits
+// ensureFontsLoaded() again (cached) before rasterising text.
+void ensureFontsLoaded();
 app.mount('#app');
 
 // Warm up app-wide state once Pinia is active.

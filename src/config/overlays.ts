@@ -8,8 +8,11 @@
  *   • they still work in dev and in the packaged app with no runtime fs / file://
  *     access (Vite bakes the string into the bundle).
  *
- * Each file may use the tokens `{{C}}` (theme accent colour) and `{{C2}}`
- * (secondary colour) which are substituted at render time by `overlayDataUrl`.
+ * Each file may use the tokens `{{C}}` (theme accent colour), `{{C2}}`
+ * (secondary colour) and `{{CD}}` / `{{CL}}` (darker / lighter shades of `{{C}}`,
+ * for gold-foil gradients), substituted at render time by `overlayDataUrl`.
+ * "fit" overlays (patterns.json `fit: true`) also use `{{W}}` / `{{H}}` — see
+ * `OverlayFill.box`. Overlays with `tint: false` keep their own colours.
  *
  * A `pattern` of type `svg_overlay` in patterns.json maps to a file by id:
  * the pattern id equals the SVG file's basename (e.g. `floral_corner` ⇄
@@ -34,18 +37,69 @@ export const OVERLAY_SVGS: Record<string, string> = Object.fromEntries(
 /** Sorted list of available overlay ids (handy for panels / debugging). */
 export const OVERLAY_IDS: string[] = Object.keys(OVERLAY_SVGS).sort();
 
+/** Parse #rgb / #rrggbb → [r,g,b] (null for anything else, e.g. rgb()/names). */
+function hexRgb(c: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const h = m[1].length === 3 ? m[1].split('').map((x) => x + x).join('') : m[1];
+  const n = parseInt(h, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Mix a hex colour toward another hex colour by k (0..1). Non-hex → unchanged. */
+export function mixHex(color: string, toward: string, k: number): string {
+  const a = hexRgb(color); const b = hexRgb(toward);
+  if (!a || !b) return color;
+  return `#${a.map((v, i) => Math.round(v + (b[i] - v) * k).toString(16).padStart(2, '0')).join('')}`;
+}
+
+export interface OverlayFill {
+  /** Secondary colour → `{{C2}}` (defaults to the primary colour). */
+  color2?: string;
+  /**
+   * Target box in px for "fit" overlays. The SVG is authored in box units where
+   * the box's SHORT side = 1000, and `{{W}}` / `{{H}}` (optionally with one
+   * arithmetic op, e.g. `{{W-80}}`, `{{H/2}}`) are substituted, so the art is
+   * drawn at the box's true aspect ratio and never stretched.
+   */
+  box?: { w: number; h: number };
+  /** Keep the SVG's own colours (no `{{C…}}` substitution). */
+  raw?: boolean;
+}
+
+/** Substitute the colour + geometry tokens of an overlay SVG. */
+export function overlaySvg(id: string, color: string, opts: OverlayFill = {}): string | null {
+  const svg = OVERLAY_SVGS[id];
+  if (!svg) return null;
+  let out = svg;
+  if (!opts.raw) {
+    out = out
+      .replace(/\{\{CD\}\}/g, mixHex(color, '#000000', 0.28))
+      .replace(/\{\{CL\}\}/g, mixHex(color, '#ffffff', 0.5))
+      .replace(/\{\{C2\}\}/g, opts.color2 ?? color)
+      .replace(/\{\{C\}\}/g, color);
+  }
+  if (opts.box && opts.box.w > 0 && opts.box.h > 0) {
+    const m = Math.min(opts.box.w, opts.box.h);
+    const W = (1000 * opts.box.w) / m; const H = (1000 * opts.box.h) / m;
+    out = out.replace(/\{\{([WH])(?:([-+*/])(\d+(?:\.\d+)?))?\}\}/g, (_x, k: string, op?: string, n?: string) => {
+      let v = k === 'W' ? W : H; const q = Number(n);
+      if (op === '+') v += q; else if (op === '-') v -= q; else if (op === '*') v *= q; else if (op === '/' && q) v /= q;
+      return String(Math.round(v * 100) / 100);
+    });
+  }
+  return out.trim();
+}
+
 /**
  * Resolve an overlay SVG to a data URL with theme colours substituted.
  * @param id     overlay id (= file basename)
- * @param color  primary colour → replaces `{{C}}`
- * @param color2 secondary colour → replaces `{{C2}}` (defaults to `color`)
+ * @param color  primary colour → replaces `{{C}}` (`{{CD}}`/`{{CL}}` = darker/lighter shade, for foil gradients)
+ * @param color2 secondary colour → replaces `{{C2}}` (defaults to `color`), or an options object
  */
-export function overlayDataUrl(id: string, color: string, color2?: string): string | null {
-  const svg = OVERLAY_SVGS[id];
-  if (!svg) return null;
-  const filled = svg
-    .replace(/\{\{C2\}\}/g, color2 ?? color)
-    .replace(/\{\{C\}\}/g, color)
-    .trim();
+export function overlayDataUrl(id: string, color: string, color2?: string | OverlayFill): string | null {
+  const opts: OverlayFill = typeof color2 === 'string' ? { color2 } : (color2 ?? {});
+  const filled = overlaySvg(id, color, opts);
+  if (filled == null) return null;
   return `data:image/svg+xml;utf8,${encodeURIComponent(filled)}`;
 }

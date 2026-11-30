@@ -1,0 +1,12 @@
+<svg width="{{W}}" height="{{H}}" viewBox="0 0 {{W}} {{H}}" xmlns="http://www.w3.org/2000/svg">
+<svg x="0" y="6%" width="100%" height="88%" viewBox="0 0 700 1000" preserveAspectRatio="xMidYMid meet"><g fill="none" stroke="{{C}}" stroke-linejoin="round">
+<path d="M40 980V520A496 496 0 0 1 350 60.2A496 496 0 0 1 660 520V980Z" stroke-width="7"/>
+<path d="M64 956V530A457.6 457.6 0 0 1 350 105.79A457.6 457.6 0 0 1 636 530V956Z" stroke-width="3"/>
+<path d="M100 930V580A187.20000000000002 187.20000000000002 0 0 1 217 406.46A187.20000000000002 187.20000000000002 0 0 1 334 580V930Z" stroke-width="4"/>
+<path d="M366 930V580A187.20000000000002 187.20000000000002 0 0 1 483 406.46A187.20000000000002 187.20000000000002 0 0 1 600 580V930Z" stroke-width="4"/>
+<path d="M350 930V392" stroke-width="3"/>
+<circle cx="350" cy="276" r="100" stroke-width="4"/>
+<path d="M442 276a46 46 0 1 0 -92 0a46 46 0 1 0 92 0M396 322a46 46 0 1 0 -92 0a46 46 0 1 0 92 0M350 276a46 46 0 1 0 -92 0a46 46 0 1 0 92 0M396 230a46 46 0 1 0 -92 0a46 46 0 1 0 92 0" stroke-width="3"/>
+<path d="M64 956H636" stroke-width="3"/>
+</g></svg>
+</svg>

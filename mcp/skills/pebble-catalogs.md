@@ -32,12 +32,21 @@ Page decorations drawn BEHIND photos. Two kinds:
   `scallop_border`, `leaves_corner`, `art_deco_corner`, `botanical_frame`,
   `star_corner`, `geo_corner`, `wave_band`, `snowflake_corner`, `heart_corner`,
   `sun_rays_bg`, `watercolour_wash`, `compass_rose`, `torn_edge`, `ribbon_banner`.
-Add with `add_pattern`. Use **one** per page for taste.
+Add with `add_pattern`. Use **one** per page for taste. Each pattern accepts
+`opacity` (0..1), `color` (hex), `scale` (size multiplier) and — for corner/band art —
+`positions` (subset of its positions, e.g. `["top-left","bottom-right"]`); later tweak
+with `update_decoration`. Plain texture ideas: `linen_texture` (fine crosshatch),
+`dot_pattern`, `polka_large`, `film_grain`, `kraft_speckle` (all subtle — also usable as
+`update_page { backgroundPattern }`). `add_pattern`/`add_sticker` return the decoration id.
 
 ## borderFrames (`list_catalog borderFrames`)
-Decorative photo-border motifs for `set_image_border { style:"pattern", frameId }`:
-`scallop_fan` (shell/fan band), `scallop`, `dots`, `dashes`, `zigzag`, `wave`,
-`greek_key`, `rope`, `beads`, `deco_lines`, `vine`, `hearts`, `triangles`.
+Decorative photo-border motifs for `set_image_border { style:"pattern", frameId }`.
+The id list is derived from the app's `borderFrames.ts` at server start, so it always
+matches the installed app (currently: `scallop_fan` (shell/fan band), `scallop`, `dots`,
+`dashes`, `zigzag`, `wave`, `greek_key`, `rope`, `beads`, `deco_lines`, `vine`, `hearts`,
+`triangles`, `washi_tape`, `film_strip`, `studs`, `pinstripe`, plus any the app adds —
+e.g. `gold_foil`, `offset_hairline`, `double_hairline`, `laurel`, `pearl`, `filigree`
+once present). Always `list_catalog borderFrames` for the live list.
 For a plain border use `style:"solid|dashed|dotted|double"`; add a `gradient`
 `{from,to,angle}` for a gradient stroke.
 
@@ -55,10 +64,11 @@ chrome, fade, matte_film`. `auto_enhance` is a safe one-tap polish; `warm_skin` 
 
 ## Page backgrounds & text legibility
 A page can have a richer background via `update_page { backgroundGradient:{from,to,
-angle} }` or `{ backgroundPattern:"<pattern id>" }` (a faint full-page texture), not
+angle} }` (angle: 0 = left→right, 90 = top→bottom, 135 default = diagonal) or `{ backgroundPattern:"<pattern id>" }` (a faint full-page texture), not
 just a solid `backgroundColor`. For text over busy photos, use the legibility kit on
 `add_text`/`update_text`: `background` (plate colour), `strokeWidth`+`strokeColor`
-(outline), `shadow:true` (drop shadow).
+(outline), `shadow:true` (drop shadow). Also `fontWeight` (100–900), `italic`,
+`letterSpacing`, `lineHeight`, `textTransform:"uppercase"` and `curve`.
 
 ## fonts (`list_catalog fonts`)
 Font families for text blocks (`add_text`/`update_text { fontFamily }`).

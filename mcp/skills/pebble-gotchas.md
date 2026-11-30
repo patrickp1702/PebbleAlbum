@@ -9,7 +9,8 @@ prevents wasted calls and wrong-but-plausible results.
   or a subset via `imageIds`) instead of calling `set_image_border` / `set_image_shadow`
   per photo. Pass a `preset` (`matte_white`, `thin_gold`, `soft_shadow`, `polaroid`,
   `scallop_frame`, `none`). This is the single biggest call-count saver.
-- **border / shadow must be a JSON object or `null`.** A stringified JSON is rejected
+- **border / shadow must be a JSON object or `null`** (also inside `update_images` /
+  `place_images` items). A stringified JSON is rejected
   with an error (it used to silently apply a default — no longer). `null` truly
   **removes** the border/shadow.
 - **Decorative frame border:** `{ "style": "pattern", "frameId": "scallop_fan", "width": 24, "color": "#fff" }`.
@@ -37,10 +38,36 @@ prevents wasted calls and wrong-but-plausible results.
 - **Re-layout parks extras.** Placed images beyond the new layout's slot count are set
   `visible:false` ("not placed"). Check `notPlaced` in `get_project`; re-place or
   remove them so they don't linger.
-- **`place_image` adds a NEW image.** It does not reuse an existing not-placed photo —
-  placing the same filename again can leave a hidden duplicate. Prefer setting the
-  right `layoutId` (which slots the page's existing photos) and only `place_image`
-  to ADD a genuinely new photo.
+- **`place_image` reuses a parked copy** of the same filename on that page (no hidden
+  duplicate); `free:true` always adds a NEW overlay. To rearrange prefer `layoutId`,
+  `move_image_to_slot`, `swap_images`.
+- **Parked vs deleted.** `remove_image` on a slotted photo only PARKS it (`visible:false`,
+  still counted in `notPlaced`). Use `remove_image {hard:true}` to delete one, or
+  `clear_page` to wipe a whole page's images (optionally text/decorations) before
+  rebuilding it. No more detach-then-remove dance.
+- **Build custom (non-grid) pages in 3 calls:** `clear_page` → `place_images` (free
+  photos with mask/border/shadow) → `add_text`/`add_pattern`/`add_sticker`. Or keep a
+  layout's slots with `fill_page` (returns the image ids) and style via `update_images`
+  (`detach:true` frees a slot photo for manual x/y/width/height).
+- **Detach and sizes.** `detach` keeps the photo's current display box; a free photo is
+  drawn at a uniform scale of `max(width/imgW, height/imgH)` — if your width/height
+  don't match the photo's aspect the photo overflows the box (like the app). Set width
+  OR keep the aspect.
+
+## What the preview approximates (render_page / render_album)
+The previews now mirror the app's pipeline: masks, borders (solid/dashed/dotted/double/
+gradient), decorative frames, shadows, vignette, backgrounds, patterns/overlays (with
+per-decoration `params`) and styled text. Remaining differences:
+- **Fonts.** When the app's bundled fonts are installed (`assets/fonts/fonts.conf`) the
+  preview uses the real faces; otherwise unknown families fall back to a system serif.
+  Text wrapping/width is estimated (no font metrics), so line breaks can differ slightly.
+- Emoji stickers draw as monochrome glyphs (no colour emoji font in the renderer).
+- Pattern frames on a **masked** photo render as a dotted outline tracing the mask (as in
+  the app). A **rotated, masked** free photo: the preview rotates the mask with the photo.
+- Procedural textures (grain, bokeh, confetti…) use the app's seeds but are re-rasterised
+  at preview size; `scale`/`color`/`opacity` params are applied approximately.
+- Shadows honour `opacity` (preview) — keep `opacity` plus a sensible `color`.
+- `textTransform` is applied in the preview; confirm the app version you target supports it.
 
 ## Text & proverbs
 

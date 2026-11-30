@@ -30,20 +30,22 @@ In the app: **open a project → top bar → 🤖 Connect AI**. That panel gives
 2. A **starter prompt** that tells the agent to read the skills and design the
    open project.
 
-## Tools (62)
+## Tools (65)
 
 - **Discovery:** `pebble_guide`, `list_skills`, `read_skill`, `list_projects`,
   `get_project`, `get_page`, `list_images`, `list_catalog`.
-- **Vision (low-cost JPEGs):** `render_page`, `view_image`.
-- **Pages:** `add_page`, `delete_page`, `duplicate_page`, `move_page`, `update_page`.
-- **Images:** `place_image` (`free:true` = "Add photo" overlay), `update_image` (geometry + filter presets w/ strength +
+- **Vision (low-cost JPEGs):** `render_page`, `render_album`, `view_image` — previews mirror the app (masks, borders,
+  frames, shadows, patterns, backgrounds, styled text); `render-fidelity.mjs` holds the shared SVG geometry and sets
+  `FONTCONFIG_FILE` to `assets/fonts/fonts.conf` (when present) before `sharp` loads so previews use the bundled fonts.
+- **Pages:** `add_page`, `delete_page`, `duplicate_page`, `move_page`, `update_page`, `clear_page`.
+- **Images:** `place_image` (`free:true` = "Add photo" overlay), `place_images` (batch free placement), `update_image` (geometry + filter presets w/ strength +
   adjust sliders: exposure/brightness/contrast/highlights/shadows/saturation/
   temperature/tint/hue/sharpness/blur/grain/vignette), `set_image_mask` (shape
   crop), `set_image_border`, `set_image_shadow`, `remove_image`, `swap_images`, `erase_image_region` / `clear_image_erase`
   (non-destructive eraser; masks go to `<sourceFolder>/.pebble_masks/`),
   `mask_image_filter_region` / `clear_image_filter_mask` (Filter brush: remove/restore
   the photo's filter on part of it; `<imageId>_fx_<ts>.png` masks).
-- **Decorations:** `add_pattern`, `add_sticker`, `remove_decoration`.
+- **Decorations:** `add_pattern`, `add_sticker`, `update_decoration`, `remove_decoration`.
 - **Text/proverbs:** `add_text`, `add_proverb`, `update_text`, `remove_text`.
 - **Album:** `set_theme`, `update_album`.
 - **AI Enhance (identity-safe re-imagining):** `enhance_provider_status`,
@@ -51,7 +53,7 @@ In the app: **open a project → top bar → 🤖 Connect AI**. That panel gives
   `enhance_set_status`, `enhance_generate`, `enhance_compare_faces`,
   `enhance_composite`, `enhance_view` — code in `enhance/` (see "AI Enhance" below).
 - …plus culling, collage, cutout (`remove_background`) and utility tools — call
-  `tools/list` for the full set of 62.
+  `tools/list` for the full set of 65.
 
 Every edit tool loads the `.pebble`, mutates it, and saves immediately (+ `.bak`).
 Render tools return small JPEGs (default ≤640px, q62 — a page is ~5–80 KB) so the

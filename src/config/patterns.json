@@ -63,6 +63,20 @@
     { "id": "kraft_speckle", "label": "Kraft Speckle", "type": "canvas_draw", "renderer": "filmGrainRenderer",
       "params": { "intensity": 0.08 } },
     { "id": "balloons_scatter", "label": "Balloons", "type": "canvas_draw", "renderer": "balloonsScatterRenderer",
-      "params": { "count": 16, "minSize": 16, "maxSize": 42, "colors": ["theme.accent", "theme.overlay", "#ffd23f"], "opacity": 0.16 } }
+      "params": { "count": 16, "minSize": 16, "maxSize": 42, "colors": ["theme.accent", "theme.overlay", "#ffd23f"], "opacity": 0.16 } },
+    { "id": "gold_hairline_frame", "label": "Gold Hairline Frame", "type": "svg_overlay", "asset": "overlays/gold_hairline_frame.svg",
+      "mode": "full_frame", "fit": true, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "eucalyptus_corner", "label": "Eucalyptus Corner", "type": "svg_overlay", "asset": "overlays/eucalyptus_corner.svg",
+      "positions": ["top-left", "bottom-right"], "scaleFactor": 0.3, "tint": false, "opacity": 0.95 },
+    { "id": "gold_leaf_corner", "label": "Gold Leaf Corner", "type": "svg_overlay", "asset": "overlays/gold_leaf_corner.svg",
+      "positions": ["top-left", "top-right", "bottom-left", "bottom-right"], "scaleFactor": 0.2, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "baroque_corner", "label": "Baroque Corner", "type": "svg_overlay", "asset": "overlays/baroque_corner.svg",
+      "positions": ["top-left", "top-right", "bottom-left", "bottom-right"], "scaleFactor": 0.2, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "greenery_border", "label": "Greenery Border", "type": "svg_overlay", "asset": "overlays/greenery_border.svg",
+      "positions": ["top", "bottom"], "fit": true, "bandFactor": 0.1, "flipBottom": true, "tint": false, "opacity": 0.95 },
+    { "id": "arch_window_bg", "label": "Arch Window", "type": "svg_overlay", "asset": "overlays/arch_window_bg.svg",
+      "mode": "center_background", "fit": true, "color": "#A8875A", "opacity": 0.09 },
+    { "id": "linen_wash", "label": "Linen Wash", "type": "svg_overlay", "asset": "overlays/linen_wash.svg",
+      "fit": true, "tint": false, "opacity": 1 }
   ]
 }

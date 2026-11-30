@@ -14,3 +14,4 @@ Screenshot*.png
 # Stale bundler temp configs
 electron.vite.config.*.mjs
 *.timestamp-*.mjs
+.ref-pdf/

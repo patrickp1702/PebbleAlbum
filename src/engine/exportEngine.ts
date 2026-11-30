@@ -9,6 +9,7 @@
  * module is the glue + validation layer so it stays testable.
  */
 import type { PebbleProject, AlbumPage } from '@shared/pebble.types';
+import { ensureFontsLoaded } from './fontLoader';
 import type { ExportPageData, PDFExportOptions, ImageExportOptions } from '@shared/ipc.types';
 
 export type ExportFormat = 'pdf' | 'jpeg' | 'png';
@@ -85,6 +86,7 @@ export async function runExport(
   renderPage: PageRenderer,
   onProgress?: (pct: number, step: string) => void,
 ): Promise<string | string[]> {
+  await ensureFontsLoaded(); // webfonts must be decoded before text is rasterised
   const dpi = req.dpiOverride ?? project.meta.dpi;
   const indices = resolveRange(req, project.pages.length, currentIndex);
 

@@ -1,0 +1,9 @@
+<svg width="{{W}}" height="{{H}}" viewBox="0 0 {{W}} {{H}}" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{{W}}" y2="{{H}}"><stop offset="0" stop-color="{{CD}}"/><stop offset="0.42" stop-color="{{CL}}"/><stop offset="0.66" stop-color="{{C}}"/><stop offset="1" stop-color="{{CD}}"/></linearGradient></defs>
+<g fill="none" stroke="url(#g)">
+<rect x="40" y="40" width="{{W-80}}" height="{{H-80}}" stroke-width="1.3"/>
+<rect x="51" y="51" width="{{W-102}}" height="{{H-102}}" stroke-width="0.6"/>
+</g>
+<g fill="url(#g)"><path d="M40 40m0 -7l7 7l-7 7l-7 -7z"/><path d="M{{W-40}} 40m0 -7l7 7l-7 7l-7 -7z"/><path d="M40 {{H-40}}m0 -7l7 7l-7 7l-7 -7z"/><path d="M{{W-40}} {{H-40}}m0 -7l7 7l-7 7l-7 -7z"/>
+<circle cx="{{W/2}}" cy="40" r="2.6"/><circle cx="{{W/2}}" cy="{{H-40}}" r="2.6"/></g>
+</svg>
