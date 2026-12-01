@@ -26,6 +26,9 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 | A11 | P2 | OPEN | Overlap: `add_proverb` ≈ `add_text{type:"proverb"}`; `set_image_border`/`shadow`/`mask` ≈ fields of `update_image`; `clear_proverb` is legacy. | Keep, but mark legacy in descriptions; let `update_image` take `border`/`shadow`/`mask`. |
 | A12 | P2 | OPEN | `update_images` silently skips unknown ids (only the count reveals it). | List skipped ids in the result. |
 
+| A13 | P1 | OPEN | **No AI asset generation inside Pebble.** Sketches and frames had to be generated outside the server (Gemini via the TabBridge MCP), then traced to vectors with a scratch potrace script and copied into `assets/` by hand. | Add `generate_art {prompt, kind:"sticker"\|"corner"\|"frame", id}` that calls the configured image provider, auto-cleans the background, **vectorises line art to SVG** (potrace: threshold, turdSize, gold gradient fill) and registers it in the catalog. Keep PNG as the fallback for painterly art. |
+| A14 | P2 | OPEN | Asset-format guidance is missing from the skills. | Document it: **SVG** for stickers/frames/corners (sharp at any print size, tiny, recolourable); **PNG** only for raster art, sized ≥ the printed pixel size (a 12" frame needs 3600 px at 300 DPI); **JPEG** only for photos. |
+
 ## B. Bugs & behavioural surprises
 
 | # | Sev | Status | Problem | Change |
@@ -34,7 +37,7 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 | B2 | P0 | FIXED | **Fonts were never loaded.** `fonts.json` listed 31 Google families but there was no `@font-face`, `assets/fonts/` was empty, CSP `font-src 'self' data:` — every font fell back to a system font in editor, preview and export. | 46 families bundled (OFL), `src/assets/fonts.css`, `ensureFontsLoaded()` before render/export, weight picker. |
 | B3 | P0 | FIXED | Editor crashed on open: `AppDropdown.vue` had `defineEmits` moved into a plain `<script>` block (regression from the font work). | Moved back into `<script setup>`. Add a renderer smoke test that mounts the editor. |
 | B4 | P1 | OPEN | **Parallel writes lose edits** — every tool is load→mutate→save with no lock (seen twice during this job). | Per-project async mutex inside the server (queue `edit()` by file path). |
-| B5 | P1 | OPEN | The app silently keeps a stale in-memory copy while the MCP edits the file; any app edit then autosaves over the agent's work. | Watch the `.pebble` (`fs.watch` / mtime) and offer "Reload — this album was changed by the AI agent". |
+| B5 | **P0** | OPEN | The app silently keeps a stale in-memory copy while the MCP edits the file; any app edit then autosaves over the agent's work. **Seen for real:** during the white-and-gold pass, edits made in the open app (13 extra patterns, page 45's photos deleted) were merged into the file mid-build and had to be found by a scan and reverted. | Watch the `.pebble` (`fs.watch` / mtime) and offer "Reload — this album was changed by the AI agent"; optionally an "AI is editing — read-only" lock while an MCP session is active, and a per-page `updatedBy`/revision so conflicts are detectable. |
 | B6 | P1 | FIXED (doc) | Gradient angle undocumented (0 = left→right, 90 = top→bottom). | Documented in `update_page`. |
 | B7 | P2 | OPEN | New images get `effects.sharpness: 0` from `defaultEffects()`; docs say 1 = neutral. Harmless (no sharpen) but inconsistent. | Default to 1. |
 | B8 | P2 | OPEN | `fit:"auto"` becomes *contain* when aspects differ a lot → letterboxed photos in cover layouts. | Default slot photos to `cover` + focus. |
@@ -65,6 +68,8 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 - **Decor:** 20 stickers, 7 overlays, 6 border frames, per-decoration `params` (opacity/color/scale/positions), `double` border, `textTransform`, shadow opacity (`pageRenderer.ts`, `decoEngine.ts`, `overlays.ts`, `borderFrames.ts`, `AlbumCanvas.vue` outset-frame drag fix).
 - **MCP:** `place_images`, `clear_page`, `update_decoration`; batch `update_images` detach/border/shadow; ids returned; `add_text` weight/transform/height; high-fidelity previews; EXIF-orientation-correct dimensions; atomic saves.
 - **App:** atomic project saves + resilient `loadProject` (B1); `AppDropdown.vue` fix (B3).
+- **Raster support:** built-in PNG stickers (`assets/sticker/*.png`) and a new `image_overlay` pattern type (`assets/overlays/*.png`: full_frame / corners / bands) in the app, picker and MCP previews.
+- **AI-generated art (Gemini via TabBridge → potrace → gold SVG):** stickers `sketch_church`, `sketch_bouquet`, `sketch_communion_cake`, `sketch_praying_hands`, `sketch_sisters`, `sketch_floral_arch`, `sketch_rose_corner`; overlays `ai_gold_filigree_frame` (full frame) and `ai_rose_corner` (corners) in `patterns.json`.
 - **Audit:** an independent audit agent reviewed all of the above (typecheck, build, CSP, SVG safety, regressions); its findings were fixed.
 
 ## F. Suggested next steps for a maintainer agent (priority order)

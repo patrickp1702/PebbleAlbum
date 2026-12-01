@@ -15,7 +15,7 @@ import { computed, ref, onMounted, reactive } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { PATTERNS } from '@/engine/decoEngine';
-import { SVG_STICKERS, stickerDataUrl, type SvgSticker } from '@/config/stickers';
+import { SVG_STICKERS, stickerDataUrl, stickerUrl, loadStickerDims, type SvgSticker } from '@/config/stickers';
 import type { CustomSticker } from '@shared/ipc.types';
 import { v4 as uuid } from 'uuid';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -36,7 +36,13 @@ async function loadCustomStickers() {
     }
   } catch { customStickers.value = []; }
 }
-onMounted(loadCustomStickers);
+// PNG catalog stickers load lazily: thumbnails fill in as they decode.
+const rasterThumbs = reactive<Record<string, string>>({});
+async function loadRasterThumbs() {
+  for (const s of SVG_STICKERS) if (s.raster) { const u = await stickerUrl(s.id); if (u) rasterThumbs[s.id] = u; }
+}
+function thumbOf(s: SvgSticker): string { return s.raster ? (rasterThumbs[s.id] ?? '') : (stickerDataUrl(s.id) ?? ''); }
+onMounted(() => { void loadCustomStickers(); void loadRasterThumbs(); });
 
 function addCustomSticker(s: CustomSticker) {
   const page = project.pages[editor.activePageIndex];
@@ -56,7 +62,7 @@ async function removeCustomSticker(s: CustomSticker) {
   try { await window.pebble.deleteCustomSticker(s.path); await loadCustomStickers(); } catch { /* keep list */ }
 }
 const drawable = PATTERNS.filter((p) => p.type === 'canvas_draw');
-const overlays = PATTERNS.filter((p) => p.type === 'svg_overlay');
+const overlays = PATTERNS.filter((p) => p.type === 'svg_overlay' || p.type === 'image_overlay');
 
 const GENERAL_STICKERS = ['🦋', '🌸', '💐', '🌿', '🍃', '⭐', '✨', '❤️', '🤍', '🎈', '🎉', '🕊️', '🌙', '☀️', '🌊', '🧭', '📷', '💍'];
 const themeStickers = computed(() => project.theme?.stickers ?? []);
@@ -100,7 +106,8 @@ function addSticker(emoji: string) {
  * ratio (from its <svg> width/height), so a non-square sticker keeps its shape
  * and is never stretched.
  */
-function addSvgSticker(s: SvgSticker) {
+async function addSvgSticker(s: SvgSticker) {
+  if (s.raster) await loadStickerDims(s.id); // PNG: true aspect only known once decoded
   const page = project.pages[editor.activePageIndex];
   if (!page || !project.meta) return;
   const h = Math.round(project.meta.albumHeight * 0.16);
@@ -123,7 +130,7 @@ function addSvgSticker(s: SvgSticker) {
       <div class="grid grid-cols-4 gap-1.5">
         <button v-for="s in SVG_STICKERS" :key="s.id" type="button" @click="addSvgSticker(s)" :title="s.label"
                 class="pa-tile aspect-square !bg-pebble-bg flex items-center justify-center p-1.5">
-          <img :src="stickerDataUrl(s.id) || ''" :alt="s.label" class="max-h-full max-w-full object-contain pointer-events-none" />
+          <img :src="thumbOf(s)" :alt="s.label" class="max-h-full max-w-full object-contain pointer-events-none" />
         </button>
       </div>
     </section>

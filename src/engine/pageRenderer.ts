@@ -13,8 +13,8 @@ import { buildEffectsFilters } from './fabricFilters';
 import { buildMaskPath, maskPathData } from './maskShapes';
 import { buildCurvedTextGroup } from './curvedText';
 import { getThemeFilterCSS } from './themeEngine';
-import { overlayDataUrl } from '@/config/overlays';
-import { stickerDataUrl } from '@/config/stickers';
+import { overlayDataUrl, overlayImageUrl } from '@/config/overlays';
+import { stickerUrl } from '@/config/stickers';
 import { borderFrameArt, getBorderFrame } from './borderFrames';
 import { blendThroughMask } from './maskBlend';
 import { ensureFontsLoaded } from './fontLoader';
@@ -660,6 +660,54 @@ function overlayUrlFor(def: OverlayDef, theme: Theme, ov: OverlayOverrides, box:
 }
 
 /**
+ * Raster (PNG) overlay — `image_overlay` patterns. Colours are never touched and
+ * the aspect ratio is never distorted (except top/bottom bands, which stretch to
+ * the page width × bandFactor):
+ *   • wash / full_frame (no positions): fitted INSIDE the page box (contain),
+ *     centred — a square PNG on a square album covers the page exactly;
+ *   • corner positions: width = page width × scaleFactor × scale, height from the
+ *     PNG's aspect, anchored at the corner and rotated 0/90/180/270 like svg corners;
+ *   • top / bottom: stretched to page width × (page height × bandFactor × scale).
+ * Opacity: params.opacity ?? catalog opacity ?? 1.
+ */
+async function placeImageOverlay(
+  out: FabricImage[], def: OverlayDef, ov: OverlayOverrides, W: number, H: number, wash: boolean,
+): Promise<void> {
+  const url = await overlayImageUrl(def.asset);
+  if (!url) return;
+  const opacity = ov.opacity ?? def.opacity ?? 1;
+  const probe = await FabricImage.fromURL(url);
+  const iw = probe.width || 1; const ih = probe.height || 1;
+  const put = (left: number, top: number, w: number, h: number, angle = 0, originX: 'left' | 'right' = 'left', originY: 'top' | 'bottom' = 'top') => {
+    const img = new FabricImage(probe.getElement() as HTMLImageElement);
+    img.set({ left, top, angle, originX, originY, opacity, selectable: false, evented: false, scaleX: w / iw, scaleY: h / ih });
+    img.objectCaching = false;
+    out.push(img);
+  };
+  const positions = !wash && def.positions?.length ? (ov.positions ?? def.positions) : undefined;
+  const k = ov.scale ?? 1;
+  if (positions) {
+    const cw = W * (def.scaleFactor ?? 0.18) * k; const ch = cw * (ih / iw);
+    const bh = H * (def.bandFactor ?? 0.06) * k;
+    for (const pos of positions) {
+      if (pos === 'top-left') put(0, 0, cw, ch, 0);
+      else if (pos === 'top-right') put(W, 0, cw, ch, 90);
+      else if (pos === 'bottom-right') put(W, H, cw, ch, 180);
+      else if (pos === 'bottom-left') put(0, H, cw, ch, 270);
+      else if (pos === 'top') put(0, 0, W, bh);
+      else if (pos === 'bottom') {
+        if (def.flipBottom) put(W, H, W, bh, 180);
+        else put(0, H, W, bh, 0, 'left', 'bottom');
+      }
+    }
+  } else if (wash || def.mode === 'full_frame') {
+    const s = Math.min(W / iw, H / ih) * k;
+    const w = iw * s; const h = ih * s;
+    put((W - w) / 2, (H - h) / 2, w, h);
+  }
+}
+
+/**
  * Background wash overlays (soft, low-opacity) — added BEFORE photos so they
  * never tint or cover the images.
  */
@@ -669,6 +717,10 @@ export async function buildSvgBackgroundObjects(page: AlbumPage, meta: AlbumMeta
   for (const d of page.decorations) {
     if (!d.visible) continue;
     const def = getPattern(d.renderer ?? '');
+    if (def?.type === 'image_overlay') {
+      if (isWashOverlay(def.id, def.mode as string)) await placeImageOverlay(out, def, overlayOverrides(d.params, theme), W, H, true);
+      continue;
+    }
     if (!def || def.type !== 'svg_overlay') continue;
     if (!isWashOverlay(def.id, def.mode as string)) continue;
     const ov = overlayOverrides(d.params, theme);
@@ -692,6 +744,10 @@ export async function buildSvgOverlayObjects(page: AlbumPage, meta: AlbumMeta, t
   for (const d of page.decorations) {
     if (!d.visible) continue;
     const def = getPattern(d.renderer ?? '');
+    if (def?.type === 'image_overlay') {
+      if (!isWashOverlay(def.id, def.mode as string)) await placeImageOverlay(out, def, overlayOverrides(d.params, theme), W, H, false);
+      continue;
+    }
     if (!def || def.type !== 'svg_overlay') continue;
     if (isWashOverlay(def.id, def.mode as string)) continue; // handled as background
     const ov = overlayOverrides(d.params, theme);
@@ -776,7 +832,7 @@ export async function buildStickerObjectAsync(d: StickerDeco): Promise<FabricIma
   }
   const svgId = typeof d.params.svg === 'string' ? d.params.svg : undefined;
   if (svgId) {
-    const url = stickerDataUrl(svgId);
+    const url = await stickerUrl(svgId);
     if (url) {
       const img = await FabricImage.fromURL(url);
       const iw = img.width || 1; const ih = img.height || 1;

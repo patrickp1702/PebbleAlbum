@@ -32,6 +32,11 @@ Page decorations drawn BEHIND photos. Two kinds:
   `scallop_border`, `leaves_corner`, `art_deco_corner`, `botanical_frame`,
   `star_corner`, `geo_corner`, `wave_band`, `snowflake_corner`, `heart_corner`,
   `sun_rays_bg`, `watercolour_wash`, `compass_rose`, `torn_edge`, `ribbon_banner`.
+- PNG art (`"type": "image_overlay"`, `"asset": "overlays/<file>.png"` in patterns.json): ornate
+  frames/corners that keep their own colours (no `color` tint; `opacity`/`scale`/`positions` work).
+  `mode: "full_frame"` (or washes) fits the PNG inside the page, centred, never stretched — generate
+  frames square for square albums; corner `positions` anchor + rotate per corner at width
+  `scaleFactor`×page width; `top`/`bottom` bands stretch to the page width.
 Add with `add_pattern`. Use **one** per page for taste. Each pattern accepts
 `opacity` (0..1), `color` (hex), `scale` (size multiplier) and — for corner/band art —
 `positions` (subset of its positions, e.g. `["top-left","bottom-right"]`); later tweak
@@ -51,7 +56,8 @@ For a plain border use `style:"solid|dashed|dotted|double"`; add a `gradient`
 `{from,to,angle}` for a gradient stroke.
 
 ## stickers (`list_catalog stickers`)
-Full-colour SVG sticker ids (any aspect ratio, never stretched), e.g.
+Full-colour sticker ids — SVG or PNG art (`assets/sticker/<id>.svg|png`; PNG line-art
+illustrations ship with the app and keep their true aspect), any aspect ratio, never stretched, e.g.
 `butterfly`, `balloon`, `heart`, `star`, `flower`, `leaf`, `camera`,
 `ribbon_bow`, `sun`, `cloud`, `crown`, `rainbow`, `diamond`, `music_note`,
 `sparkle`, `pennant_banner`. Or pass an `emoji` instead. Add with `add_sticker`.

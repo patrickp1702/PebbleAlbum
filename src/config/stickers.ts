@@ -16,6 +16,21 @@ const RAW = import.meta.glob('../../assets/sticker/*.svg', {
   eager: true,
 }) as Record<string, string>;
 
+/**
+ * PNG (raster) stickers: any `assets/sticker/<id>.png` is a catalog sticker too.
+ * Loaded LAZILY as base64 data URLs (`?inline`) so a big PNG is never baked into
+ * the main bundle AND never taints the export canvas (a file:// URL would).
+ * Their true width/height are only known once decoded — see `loadStickerDims`.
+ */
+const RASTER = import.meta.glob('../../assets/sticker/*.png', {
+  query: '?inline',
+  import: 'default',
+}) as Record<string, () => Promise<string>>;
+
+const RASTER_LOADERS = new Map<string, () => Promise<string>>(
+  Object.entries(RASTER).map(([path, load]) => [path.split('/').pop()!.replace(/\.png$/i, ''), load]),
+);
+
 export interface SvgSticker {
   /** Unique id = file basename without extension. */
   id: string;
@@ -25,8 +40,10 @@ export interface SvgSticker {
   w: number;
   /** Intrinsic height from the <svg> tag (px). */
   h: number;
-  /** Raw SVG markup. */
+  /** Raw SVG markup ('' for raster stickers). */
   svg: string;
+  /** True for PNG stickers (w/h are a 1:1 placeholder until `loadStickerDims`). */
+  raster?: boolean;
 }
 
 /** Read intrinsic width/height from the opening <svg> tag (falls back to viewBox, then 100×100). */
@@ -44,13 +61,16 @@ function labelOf(id: string): string {
   return id.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-/** All SVG stickers, sorted by label. */
-export const SVG_STICKERS: SvgSticker[] = Object.entries(RAW)
-  .map(([path, svg]) => {
+/** All catalog stickers (SVG + PNG), sorted by label. An SVG wins an id clash. */
+export const SVG_STICKERS: SvgSticker[] = [
+  ...Object.entries(RAW).map(([path, svg]) => {
     const id = path.split('/').pop()!.replace(/\.svg$/i, '');
     const { w, h } = dimsOf(svg);
-    return { id, label: labelOf(id), w, h, svg };
-  })
+    return { id, label: labelOf(id), w, h, svg } as SvgSticker;
+  }),
+  ...[...RASTER_LOADERS.keys()].map((id) => ({ id, label: labelOf(id), w: 100, h: 100, svg: '', raster: true } as SvgSticker)),
+]
+  .filter((s, i, a) => a.findIndex((x) => x.id === s.id) === i)
   .sort((a, b) => a.label.localeCompare(b.label));
 
 const BY_ID = new Map(SVG_STICKERS.map((s) => [s.id, s]));
@@ -62,6 +82,38 @@ export function getSticker(id: string): SvgSticker | undefined {
 /** A data URL for a sticker (for <img> previews and Fabric image loading). */
 export function stickerDataUrl(id: string): string | null {
   const s = BY_ID.get(id);
-  if (!s) return null;
+  if (!s || s.raster) return null; // raster stickers: use stickerUrl()
   return `data:image/svg+xml;utf8,${encodeURIComponent(s.svg.trim())}`;
+}
+
+const rasterCache = new Map<string, Promise<string>>();
+
+/** Data URL for any catalog sticker, SVG or PNG (null when the id is unknown). */
+export async function stickerUrl(id: string): Promise<string | null> {
+  const s = BY_ID.get(id);
+  if (!s) return null;
+  if (!s.raster) return stickerDataUrl(id);
+  const load = RASTER_LOADERS.get(id);
+  if (!load) return null;
+  if (!rasterCache.has(id)) rasterCache.set(id, load());
+  try { return await rasterCache.get(id)!; } catch { rasterCache.delete(id); return null; }
+}
+
+/** True intrinsic size of a sticker; decodes a PNG once, then updates the catalog entry. */
+export async function loadStickerDims(id: string): Promise<{ w: number; h: number }> {
+  const s = BY_ID.get(id);
+  if (!s) return { w: 100, h: 100 };
+  if (s.raster && !(s as SvgSticker & { _dims?: boolean })._dims) {
+    const url = await stickerUrl(id);
+    if (url) {
+      const dims = await new Promise<{ w: number; h: number } | null>((res) => {
+        const im = new Image();
+        im.onload = () => res({ w: im.naturalWidth || 100, h: im.naturalHeight || 100 });
+        im.onerror = () => res(null);
+        im.src = url;
+      });
+      if (dims) { s.w = dims.w; s.h = dims.h; (s as SvgSticker & { _dims?: boolean })._dims = true; }
+    }
+  }
+  return { w: s.w, h: s.h };
 }

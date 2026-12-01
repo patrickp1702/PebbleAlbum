@@ -14,7 +14,7 @@ import type { Theme } from '@shared/theme.types';
 interface PatternDef {
   id: string;
   label: string;
-  type: 'canvas_draw' | 'svg_overlay';
+  type: 'canvas_draw' | 'svg_overlay' | 'image_overlay';
   renderer?: string;
   asset?: string;
   params?: Record<string, unknown>;
@@ -370,7 +370,7 @@ export const RENDERERS: Record<string, Renderer> = {
   plusGridRenderer,
 };
 
-/** Draw a named pattern onto a context. No-op for svg_overlay patterns. */
+/** Draw a named pattern onto a context. No-op for svg_overlay / image_overlay patterns. */
 export function drawPattern(id: string, ctx: Ctx, env: RenderEnv): void {
   const def = getPattern(id);
   if (!def || def.type !== 'canvas_draw' || !def.renderer) return;

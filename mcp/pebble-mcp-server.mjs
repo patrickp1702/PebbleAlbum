@@ -67,7 +67,17 @@ const BORDER_FRAMES = FRAMES.defs.map((d) => d.id);
 const FRAME_THICKNESS = new Map(FRAMES.defs.map((d) => [d.id, d.thicknessFactor ?? 1]));
 
 function listStickerIds() {
-  try { return fss.readdirSync(path.join(ASSETS_DIR, 'sticker')).filter((f) => f.endsWith('.svg')).map((f) => f.replace(/\.svg$/, '')); } catch { return []; }
+  // SVG and PNG (raster) stickers share one id space; an SVG wins an id clash.
+  try { return [...new Set(fss.readdirSync(path.join(ASSETS_DIR, 'sticker')).filter((f) => /\.(svg|png)$/i.test(f)).sort((a, b) => a.localeCompare(b)).map((f) => f.replace(/\.(svg|png)$/i, '')))]; } catch { return []; }
+}
+/** Catalog sticker id → its file + mime (SVG preferred, else PNG), or null. */
+function stickerFile(id) {
+  const sid = safeAssetId(id); if (!sid) return null;
+  for (const [ext, mime] of [['svg', 'image/svg+xml'], ['png', 'image/png']]) {
+    const f = path.join(ASSETS_DIR, 'sticker', `${sid}.${ext}`);
+    if (fss.existsSync(f)) return { file: f, mime };
+  }
+  return null;
 }
 function layoutById(id) { return LAYOUTS.find((l) => l.id === id); }
 function themeById(id) { return THEMES.find((t) => t.id === id) || THEMES[0]; }
@@ -400,9 +410,9 @@ function buildOverlaySvg(proj, page, scale, W, H) {
         const b64 = full.startsWith(lib + path.sep) ? assetB64(full) : null; // custom stickers only from the library
         if (b64) el = imageEl(b64, 'image/png', x, y, sw, sh, 'xMinYMin meet');
       } else if (d.params && d.params.svg) {
-        const sid = safeAssetId(d.params.svg);
-        const b64 = sid ? assetB64(path.join(ASSETS_DIR, 'sticker', `${sid}.svg`)) : null;
-        if (b64) el = imageEl(b64, 'image/svg+xml', x, y, sw, sh, 'xMinYMin meet');
+        const sf = stickerFile(d.params.svg);
+        const b64 = sf ? assetB64(sf.file) : null;
+        if (b64) el = imageEl(b64, sf.mime, x, y, sw, sh, 'xMinYMin meet');
       } else if (d.params && (d.params.emoji || d.params.glyph)) {
         el = `<text x="${x}" y="${y + sw * 0.9}" font-size="${sw}" fill="#000">${esc(d.params.emoji || d.params.glyph)}</text>`;
       }
@@ -424,6 +434,21 @@ function overlaySource(def) {
   const id = safeAssetId(path.basename(String(def.asset || def.id), '.svg'));
   if (!overlayCache.has(id)) { let v = null; try { v = fss.readFileSync(path.join(ASSETS_DIR, 'overlays', `${id}.svg`), 'utf-8'); } catch { /* missing */ } overlayCache.set(id, v); }
   return overlayCache.get(id);
+}
+/** PNG for an `image_overlay` pattern (assets/<def.asset>): base64 + true pixel size, or null. */
+const overlayImgCache = new Map();
+function overlayImage(def) {
+  const name = safeAssetId(path.basename(String(def.asset || ''), '.png'));
+  if (!name) return null;
+  if (!overlayImgCache.has(name)) {
+    let v = null;
+    try {
+      const buf = fss.readFileSync(path.join(ASSETS_DIR, 'overlays', `${name}.png`));
+      v = { b64: buf.toString('base64'), w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+    } catch { /* missing */ }
+    overlayImgCache.set(name, v);
+  }
+  return overlayImgCache.get(name);
 }
 /** Deterministic film-grain layer at preview resolution (same density/alpha law as the app). */
 async function grainLayer(W, H, intensity, seed) {
@@ -482,6 +507,17 @@ async function backgroundArtLayers(proj, page, theme, W, H) {
   const els = { wash: [], edge: [] };
   for (const d of decos) {
     const def = PATTERNS.find((x) => x.id === d.renderer);
+    if (def?.type === 'image_overlay') {
+      const img = overlayImage(def); if (!img) continue;
+      const pl = RF.imageOverlayPlacements(def, d.params, meta.albumWidth, meta.albumHeight, img.w, img.h);
+      for (const it of pl.items) {
+        const x = it.left * (W / meta.albumWidth); const y = it.top * (H / meta.albumHeight);
+        const w = it.w * (W / meta.albumWidth); const h = it.h * (H / meta.albumHeight);
+        const g = `<g opacity="${it.opacity}" transform="translate(${x} ${y}) rotate(${it.angle})">${imageEl(img.b64, 'image/png', -it.ox * (W / meta.albumWidth), -it.oy * (H / meta.albumHeight), w, h, 'none')}</g>`;
+        (pl.wash ? els.wash : els.edge).push(g);
+      }
+      continue;
+    }
     if (def?.type !== 'svg_overlay') continue;
     const raw = overlaySource(def); if (!raw) continue;
     // Colour: decoration override (hex / theme.*) > catalog colour > theme accent; tint:false keeps the art's own colours.
@@ -2021,6 +2057,12 @@ tool('remove_background', 'AI-remove the background of a source photo (client-si
 
 function stickerDims(id) {
   try {
+    const sf = stickerFile(id);
+    if (sf && sf.mime === 'image/png') { // PNG: true size from the IHDR chunk
+      const hd = fss.readFileSync(sf.file).subarray(0, 24);
+      const w = hd.readUInt32BE(16); const h = hd.readUInt32BE(20);
+      if (w > 0 && h > 0) return { w, h };
+    }
     const raw = fss.readFileSync(path.join(ASSETS_DIR, 'sticker', `${safeAssetId(id)}.svg`), 'utf-8');
     const open = (raw.match(/<svg[^>]*>/i) || [''])[0];
     const w = Number((open.match(/\bwidth\s*=\s*"([\d.]+)"/i) || [])[1]);

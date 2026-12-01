@@ -77,6 +77,10 @@
     { "id": "arch_window_bg", "label": "Arch Window", "type": "svg_overlay", "asset": "overlays/arch_window_bg.svg",
       "mode": "center_background", "fit": true, "color": "#A8875A", "opacity": 0.09 },
     { "id": "linen_wash", "label": "Linen Wash", "type": "svg_overlay", "asset": "overlays/linen_wash.svg",
-      "fit": true, "tint": false, "opacity": 1 }
+      "fit": true, "tint": false, "opacity": 1 },
+    { "id": "ai_gold_filigree_frame", "label": "Gold Filigree Frame (AI sketch)", "type": "svg_overlay", "asset": "overlays/ai_gold_filigree_frame.svg",
+      "mode": "full_frame", "tint": false, "opacity": 0.95 },
+    { "id": "ai_rose_corner", "label": "Rose Corner (AI sketch)", "type": "svg_overlay", "asset": "overlays/ai_rose_corner.svg",
+      "positions": ["top-left", "bottom-right"], "scaleFactor": 0.26, "tint": false, "opacity": 0.95 }
   ]
 }

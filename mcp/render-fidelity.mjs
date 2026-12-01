@@ -475,6 +475,39 @@ export function overlayPlacements(def, over, W, H) {
   return { wash: false, items: out };
 }
 
+/**
+ * Placements for an `image_overlay` (PNG) pattern; same item shape as overlayPlacements.
+ * Port of pageRenderer.placeImageOverlay — aspect is never distorted except top/bottom bands:
+ *   wash / full_frame: contain-fit inside W×H, centred; corners: width = W*scaleFactor*scale,
+ *   height from the PNG aspect, anchored at the corner, rotated 0/90/180/270; bands: W × H*bandFactor*scale.
+ * Opacity: params.opacity ?? catalog opacity ?? 1.   (iw/ih = PNG pixel size)
+ */
+export function imageOverlayPlacements(def, over, W, H, iw, ih) {
+  const o = over || {}; const out = [];
+  const wash = isWashOverlay(def.id, def.mode);
+  const opacity = typeof o.opacity === 'number' ? Math.max(0, Math.min(1, o.opacity)) : (def.opacity ?? 1);
+  const k = typeof o.scale === 'number' && o.scale > 0 ? Math.min(5, o.scale) : 1;
+  const add = (left, top, w, h, angle = 0, ox = 0, oy = 0) => out.push({ left, top, w, h, angle, ox, oy, opacity });
+  let positions = !wash && def.positions && def.positions.length ? def.positions : null;
+  if (positions && Array.isArray(o.positions) && o.positions.length) positions = [...new Set(o.positions)];
+  if (positions) {
+    const cw = W * (def.scaleFactor ?? 0.18) * k; const ch = cw * (ih / iw);
+    const bh = H * (def.bandFactor ?? 0.06) * k;
+    for (const pos of positions) {
+      if (pos === 'top-left') add(0, 0, cw, ch, 0);
+      else if (pos === 'top-right') add(W, 0, cw, ch, 90);
+      else if (pos === 'bottom-right') add(W, H, cw, ch, 180);
+      else if (pos === 'bottom-left') add(0, H, cw, ch, 270);
+      else if (pos === 'top') add(0, 0, W, bh);
+      else if (pos === 'bottom') { if (def.flipBottom) add(W, H, W, bh, 180); else add(0, H, W, bh, 0, 0, bh); }
+    }
+  } else if (wash || def.mode === 'full_frame') {
+    const s = Math.min(W / iw, H / ih) * k; const w = iw * s; const h = ih * s;
+    add((W - w) / 2, (H - h) / 2, w, h);
+  }
+  return { wash, items: out };
+}
+
 function hexRgb(c) {
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(c).trim());
   if (!m) return null;

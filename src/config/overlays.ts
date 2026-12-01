@@ -103,3 +103,27 @@ export function overlayDataUrl(id: string, color: string, color2?: string | Over
   if (filled == null) return null;
   return `data:image/svg+xml;utf8,${encodeURIComponent(filled)}`;
 }
+
+// ---------------------------------------------------------------------------
+// Raster overlays (patterns.json `type: "image_overlay"`, `asset: "overlays/x.png"`)
+// Loaded lazily as base64 data URLs (`?inline`): keeps big PNGs out of the main
+// bundle and keeps the export canvas untainted. No colour tokens / tinting.
+// ---------------------------------------------------------------------------
+const RASTER_OVERLAYS = import.meta.glob('../../assets/overlays/*.png', {
+  query: '?inline',
+  import: 'default',
+}) as Record<string, () => Promise<string>>;
+
+const RASTER_BY_NAME = new Map<string, () => Promise<string>>(
+  Object.entries(RASTER_OVERLAYS).map(([p, load]) => [p.split('/').pop()!.toLowerCase(), load]),
+);
+const rasterOverlayCache = new Map<string, Promise<string>>();
+
+/** Data URL of a raster overlay from its patterns.json `asset` path (null when the file is missing). */
+export async function overlayImageUrl(asset: string | undefined): Promise<string | null> {
+  const name = String(asset ?? '').split('/').pop()?.toLowerCase();
+  const load = name ? RASTER_BY_NAME.get(name) : undefined;
+  if (!name || !load) return null;
+  if (!rasterOverlayCache.has(name)) rasterOverlayCache.set(name, load());
+  try { return await rasterOverlayCache.get(name)!; } catch { rasterOverlayCache.delete(name); return null; }
+}
