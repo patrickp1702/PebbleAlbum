@@ -15,6 +15,8 @@ interface PatternDef {
   id: string;
   label: string;
   type: 'canvas_draw' | 'svg_overlay' | 'image_overlay';
+  /** Picker group for frames & corners (absent = "Classic"). */
+  group?: string;
   renderer?: string;
   asset?: string;
   params?: Record<string, unknown>;

@@ -34,6 +34,8 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 | A17 | P2 | FIXED | Adjust panel lacked pro controls. | Added **Vibrance**, **Clarity**, **Whites**, **Blacks** (app WebGL + Canvas2D, MCP preview). Note: Highlights/Shadows are still simple global ops (linear compress / gamma) — consider true masked tone-range curves. |
 | A18 | P2 | FIXED | Free photos (place_images) had no frame → no Cover zoom / pan-inside-frame. | `framed:true` on place_images, `frame_free_images`, `update_images {frame:true}`. |
 
+| A19 | P1 | FIXED | No way to add a photo that was dropped into the source folder after the album was created (only remove_background registered new files). | `import_images {filenames?}` registers new photos (true EXIF-oriented size) without touching existing ones. |
+
 ## B. Bugs & behavioural surprises
 
 | # | Sev | Status | Problem | Change |
@@ -46,6 +48,7 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 | B6 | P1 | FIXED (doc) | Gradient angle undocumented (0 = left→right, 90 = top→bottom). | Documented in `update_page`. |
 | B7 | P2 | OPEN | New images get `effects.sharpness: 0` from `defaultEffects()`; docs say 1 = neutral. Harmless (no sharpen) but inconsistent. | Default to 1. |
 | B8 | P2 | OPEN | `fit:"auto"` becomes *contain* when aspects differ a lot → letterboxed photos in cover layouts. | Default slot photos to `cover` + focus. |
+| B10 | P2 | OPEN | A photo copied out of WhatsApp carried a macOS privacy lock; reading it fails with EPERM, which sharp reports as the misleading "Input file contains unsupported image format". | Catch EPERM/EACCES before sharp and say "macOS blocked access to this file — re-save or copy it (e.g. `cat f > copy.jpg`)". |
 | B9 | P2 | OPEN | `✝` (U+271D) is missing from most bundled fonts (tofu in previews). | Use the new `cross_fine` sticker; or add a symbol font fallback to the bundle. |
 
 ## C. Catalog / content gaps
@@ -67,7 +70,7 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 | D2 | P1 | OPEN | No way for the agent to see the **real app** render. I had to relaunch Electron with `--remoteDebuggingPort` and drive it over CDP. | MCP `render_page_app` that asks the running app (localhost IPC) for a true export JPEG of a page; plus `open_in_app {page}`. |
 | D3 | P2 | OPEN | Hairline frames vanish at the default preview width (1000 px). | Draw strokes ≥1 px at preview scale. |
 
-## E. What was built during this job (all uncommitted on `feature/ai-enhance-identity`)
+## E. What was built during this job (on `feature/ai-enhance-identity`)
 
 - **Fonts:** `assets/fonts/**` (woff2 + TTF + `fonts.conf`), `src/assets/fonts.css`, `src/engine/fontLoader.ts`, `fonts.json` (+15 trendy families: Instrument Serif, Italiana, Pinyon Script, Parisienne, Tenor Sans, Jost, Gilda Display, Bellefair, Fraunces, DM Serif Display, Marcellus, Cormorant, Gloock, Mrs Saint Delafield, Italianno), weight dropdown, `THIRD_PARTY_NOTICES.md`.
 - **Decor:** 20 stickers, 7 overlays, 6 border frames, per-decoration `params` (opacity/color/scale/positions), `double` border, `textTransform`, shadow opacity (`pageRenderer.ts`, `decoEngine.ts`, `overlays.ts`, `borderFrames.ts`, `AlbumCanvas.vue` outset-frame drag fix).
@@ -75,6 +78,7 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 - **App:** atomic project saves + resilient `loadProject` (B1); `AppDropdown.vue` fix (B3).
 - **Raster support:** built-in PNG stickers (`assets/sticker/*.png`) and a new `image_overlay` pattern type (`assets/overlays/*.png`: full_frame / corners / bands) in the app, picker and MCP previews.
 - **AI-generated art (Gemini via TabBridge → potrace → gold SVG):** stickers `sketch_church`, `sketch_bouquet`, `sketch_communion_cake`, `sketch_praying_hands`, `sketch_sisters`, `sketch_floral_arch`, `sketch_rose_corner`; overlays `ai_gold_filigree_frame` (full frame) and `ai_rose_corner` (corners) in `patterns.json`.
+- **Made app-wide defaults (not album-specific):** the sticker picker is grouped (Elegant line art · Hand-drawn sketches · Faith & ceremony · Celebration · Everyday · Numbers, `STICKER_GROUPS` in `src/config/stickers.ts`) with generic labels (e.g. `sketch_communion_cake` → "Tiered Cake (sketch)"; ids unchanged). Frames & corners are grouped via an optional `group` field in `patterns.json` ("Elegant gold & greenery" first). Decorative photo frames are grouped Elegant / Classic (`BORDER_FRAME_GROUPS`). New built-in **White & Gold** theme (`white_gold`) uses `gold_hairline_frame` + `gold_leaf_corner` by default. The MCP's `list_catalog` does not expose these groups yet (catalogs are flat id lists).
 - **Audit:** an independent audit agent reviewed all of the above (typecheck, build, CSP, SVG safety, regressions); its findings were fixed.
 
 ## F. Suggested next steps for a maintainer agent (priority order)

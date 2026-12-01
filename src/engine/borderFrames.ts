@@ -24,6 +24,8 @@ export interface BorderFrameDef {
   whole?: boolean;
   /** Traces shape masks (arch, circle…) itself; others fall back to a dotted mask outline. */
   followsMask?: boolean;
+  /** Fine-art frame: listed first, under "Elegant", in the frame picker. */
+  elegant?: boolean;
 }
 
 export const BORDER_FRAMES: BorderFrameDef[] = [
@@ -45,15 +47,21 @@ export const BORDER_FRAMES: BorderFrameDef[] = [
   { id: 'studs', label: 'Studs', thicknessFactor: 1.0 },
   { id: 'pinstripe', label: 'Pinstripe', thicknessFactor: 0.7 },
   // Refined / fine-art frames.
-  { id: 'gold_foil', label: 'Gold Foil', thicknessFactor: 0.9, whole: true, followsMask: true },
-  { id: 'offset_hairline', label: 'Floating Hairline', thicknessFactor: 1, whole: true, followsMask: true },
-  { id: 'double_hairline', label: 'Double Hairline', thicknessFactor: 0.8, whole: true, followsMask: true },
-  { id: 'laurel', label: 'Laurel', thicknessFactor: 1.2 },
-  { id: 'pearl', label: 'Pearls', thicknessFactor: 0.9, whole: true, followsMask: true },
-  { id: 'filigree', label: 'Filigree', thicknessFactor: 1.4, whole: true, followsMask: true },
+  { id: 'gold_foil', elegant: true, label: 'Gold Foil', thicknessFactor: 0.9, whole: true, followsMask: true },
+  { id: 'offset_hairline', elegant: true, label: 'Floating Hairline', thicknessFactor: 1, whole: true, followsMask: true },
+  { id: 'double_hairline', elegant: true, label: 'Double Hairline', thicknessFactor: 0.8, whole: true, followsMask: true },
+  { id: 'laurel', elegant: true, label: 'Laurel', thicknessFactor: 1.2 },
+  { id: 'pearl', elegant: true, label: 'Pearls', thicknessFactor: 0.9, whole: true, followsMask: true },
+  { id: 'filigree', elegant: true, label: 'Filigree', thicknessFactor: 1.4, whole: true, followsMask: true },
 ];
 
 const BY_ID = new Map(BORDER_FRAMES.map((b) => [b.id, b]));
+
+/** Frames grouped for the picker: fine-art frames first, then the classic patterned bands. */
+export const BORDER_FRAME_GROUPS: { name: string; frames: BorderFrameDef[] }[] = [
+  { name: 'Elegant', frames: BORDER_FRAMES.filter((b) => b.elegant) },
+  { name: 'Classic', frames: BORDER_FRAMES.filter((b) => !b.elegant) },
+];
 export function getBorderFrame(id: string): BorderFrameDef | undefined { return BY_ID.get(id); }
 
 /** Repeat a per-tile motif across an edge of length `len`, fitting whole tiles.

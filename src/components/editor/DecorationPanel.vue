@@ -15,7 +15,7 @@ import { computed, ref, onMounted, reactive } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { PATTERNS } from '@/engine/decoEngine';
-import { SVG_STICKERS, stickerDataUrl, stickerUrl, loadStickerDims, type SvgSticker } from '@/config/stickers';
+import { SVG_STICKERS, STICKER_GROUPS, stickerDataUrl, stickerUrl, loadStickerDims, type SvgSticker } from '@/config/stickers';
 import type { CustomSticker } from '@shared/ipc.types';
 import { v4 as uuid } from 'uuid';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -63,6 +63,11 @@ async function removeCustomSticker(s: CustomSticker) {
 }
 const drawable = PATTERNS.filter((p) => p.type === 'canvas_draw');
 const overlays = PATTERNS.filter((p) => p.type === 'svg_overlay' || p.type === 'image_overlay');
+// Frames & corners grouped by the optional `group` in patterns.json (fine-line gold art first).
+const OVERLAY_GROUP_ORDER = ['Elegant gold & greenery', 'Classic'];
+const overlayGroups = OVERLAY_GROUP_ORDER
+  .map((name) => ({ name, items: overlays.filter((p) => (p.group ?? 'Classic') === name) }))
+  .filter((g) => g.items.length > 0);
 
 const GENERAL_STICKERS = ['🦋', '🌸', '💐', '🌿', '🍃', '⭐', '✨', '❤️', '🤍', '🎈', '🎉', '🕊️', '🌙', '☀️', '🌊', '🧭', '📷', '💍'];
 const themeStickers = computed(() => project.theme?.stickers ?? []);
@@ -127,11 +132,14 @@ async function addSvgSticker(s: SvgSticker) {
     <section>
       <div class="pa-section mb-1">Stickers</div>
       <p class="pa-hint mb-2">Click to drop one on the page, then drag it into place. Select it and press Delete to remove.</p>
-      <div class="grid grid-cols-4 gap-1.5">
-        <button v-for="s in SVG_STICKERS" :key="s.id" type="button" @click="addSvgSticker(s)" :title="s.label"
-                class="pa-tile aspect-square !bg-pebble-bg flex items-center justify-center p-1.5">
-          <img :src="thumbOf(s)" :alt="s.label" class="max-h-full max-w-full object-contain pointer-events-none" />
-        </button>
+      <div v-for="g in STICKER_GROUPS" :key="g.name" class="mb-2.5">
+        <div class="pa-label mb-1">{{ g.name }}</div>
+        <div class="grid grid-cols-4 gap-1.5">
+          <button v-for="s in g.stickers" :key="s.id" type="button" @click="addSvgSticker(s)" :title="s.label"
+                  class="pa-tile aspect-square !bg-pebble-bg flex items-center justify-center p-1.5">
+            <img :src="thumbOf(s)" :alt="s.label" class="max-h-full max-w-full object-contain pointer-events-none" />
+          </button>
+        </div>
       </div>
     </section>
 
@@ -175,11 +183,14 @@ async function addSvgSticker(s: SvgSticker) {
 
     <section>
       <div class="pa-section mb-2">Frames &amp; corners</div>
-      <div class="grid grid-cols-3 gap-1.5">
-        <button v-for="p in overlays" :key="p.id" type="button" @click="togglePattern(p.id)" :aria-pressed="has(p.id)"
-                :class="['pa-tile px-1.5 h-9 text-2xs leading-tight', has(p.id) ? 'is-active !bg-pebble-accent/15' : '']">
-          {{ p.label }}
-        </button>
+      <div v-for="g in overlayGroups" :key="g.name" class="mb-2.5">
+        <div class="pa-label mb-1">{{ g.name }}</div>
+        <div class="grid grid-cols-3 gap-1.5">
+          <button v-for="p in g.items" :key="p.id" type="button" @click="togglePattern(p.id)" :aria-pressed="has(p.id)"
+                  :class="['pa-tile px-1.5 h-9 text-2xs leading-tight', has(p.id) ? 'is-active !bg-pebble-accent/15' : '']">
+            {{ p.label }}
+          </button>
+        </div>
       </div>
     </section>
   </div>

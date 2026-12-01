@@ -469,6 +469,47 @@
     }
   },
   {
+    "id": "white_gold",
+    "name": "White & Gold",
+    "description": "Bright white pages, fine gold hairlines, gold-leaf corners and pearl frames. Royal but light.",
+    "colors": {
+      "background": "#ffffff",
+      "surface": "#faf6ee",
+      "accent": "#b08d57",
+      "overlay": "#efe4cf",
+      "border": "#e6d6b8",
+      "text": "#4a3f2e",
+      "textMuted": "#9c8a6c"
+    },
+    "fonts": {
+      "display": "Pinyon Script",
+      "body": "Cormorant Garamond"
+    },
+    "defaultFilter": "none",
+    "decorations": [
+      "gold_hairline_frame",
+      "gold_leaf_corner"
+    ],
+    "border": {
+      "style": "solid",
+      "width": 2,
+      "color": "#ffffff",
+      "radius": 2,
+      "padding": 3
+    },
+    "stickers": [
+      "✦",
+      "🤍",
+      "🕊️",
+      "✨",
+      "🌿"
+    ],
+    "proverbCategory": "Wedding",
+    "background": {
+      "type": "solid"
+    }
+  },
+  {
     "id": "birthday_vibrant",
     "name": "Birthday Vibrant",
     "description": "Bright multicolour on white with confetti and balloons.",

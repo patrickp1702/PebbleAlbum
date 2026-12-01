@@ -17,7 +17,7 @@ import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
 import AppTabs from '@/components/ui/AppTabs.vue';
 import { defaultEffects, boxForFit } from '@/engine/collageComposer';
-import { BORDER_FRAMES } from '@/engine/borderFrames';
+import { BORDER_FRAME_GROUPS } from '@/engine/borderFrames';
 import { FILTER_PRESETS, buildEffectsFilters } from '@/engine/fabricFilters';
 import { MASKS, maskPathData } from '@/engine/maskShapes';
 import { generatePresetThumbs } from '@/engine/presetThumbs';
@@ -478,12 +478,15 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
             <template v-else>
               <div>
                 <div class="pa-label mb-1">Frame style</div>
-                <div class="grid grid-cols-3 gap-1.5">
-                  <button v-for="bf in BORDER_FRAMES" :key="bf.id" type="button" @click="pickFrame(bf.id)"
-                          :class="['pa-tile px-1 py-2 text-2xs leading-tight', img.border.frameId === bf.id ? 'is-active' : '']">
-                    {{ bf.label }}
-                  </button>
-                </div>
+                <template v-for="g in BORDER_FRAME_GROUPS" :key="g.name">
+                  <div class="pa-hint mt-1.5 mb-1">{{ g.name }}</div>
+                  <div class="grid grid-cols-3 gap-1.5">
+                    <button v-for="bf in g.frames" :key="bf.id" type="button" @click="pickFrame(bf.id)"
+                            :class="['pa-tile px-1 py-2 text-2xs leading-tight', img.border.frameId === bf.id ? 'is-active' : '']">
+                      {{ bf.label }}
+                    </button>
+                  </div>
+                </template>
               </div>
               <AppSlider label="Thickness" :min="6" :max="120" v-model="img.border.width" unit="px" @update:model-value="touch" />
               <AppColorPicker label="Colour" v-model="img.border.color" @update:model-value="touchNow" />

@@ -44,6 +44,42 @@ export interface SvgSticker {
   svg: string;
   /** True for PNG stickers (w/h are a 1:1 placeholder until `loadStickerDims`). */
   raster?: boolean;
+  /** Picker group (see STICKER_CATEGORIES). */
+  category: StickerCategory;
+}
+
+/** Picker groups, in display order. Any sticker not listed below is "Everyday". */
+export const STICKER_CATEGORIES = [
+  'Elegant line art', 'Hand-drawn sketches', 'Faith & ceremony', 'Celebration', 'Everyday', 'Numbers',
+] as const;
+export type StickerCategory = (typeof STICKER_CATEGORIES)[number];
+
+const CATEGORY_OF: Record<string, StickerCategory> = {
+  arch_frame_line: 'Elegant line art', flourish_divider: 'Elegant line art', hairline_divider_dot: 'Elegant line art',
+  laurel_wreath: 'Elegant line art', pearl_strand: 'Elegant line art', bow_satin: 'Elegant line art',
+  sparkle_gold: 'Elegant line art', gold_leaf_sprig: 'Elegant line art', eucalyptus_sprig: 'Elegant line art',
+  babys_breath_sprig: 'Elegant line art', olive_branch: 'Elegant line art', lily_stem: 'Elegant line art',
+  cross_fine: 'Faith & ceremony', cross_floral: 'Faith & ceremony', dove_line: 'Faith & ceremony',
+  chalice_host: 'Faith & ceremony', rosary_drop: 'Faith & ceremony', ihs_monogram: 'Faith & ceremony',
+  candle_taper: 'Faith & ceremony', wheat_grapes: 'Faith & ceremony',
+  balloon: 'Celebration', balloon_cluster: 'Celebration', bunting: 'Celebration', cake: 'Celebration',
+  confetti_burst: 'Celebration', gift: 'Celebration', happy_birthday: 'Celebration', party_hat: 'Celebration',
+  pennant_banner: 'Celebration', candle: 'Celebration', ribbon_bow: 'Celebration', crown: 'Celebration',
+};
+
+/** Friendlier names where the file id reads oddly (ids never change: saved albums reference them). */
+const LABEL_OF: Record<string, string> = {
+  sketch_bouquet: 'Bouquet (sketch)', sketch_church: 'Church (sketch)', sketch_communion_cake: 'Tiered Cake (sketch)',
+  sketch_floral_arch: 'Floral Arch (sketch)', sketch_praying_hands: 'Praying Hands (sketch)',
+  sketch_rose_corner: 'Rose Corner (sketch)', sketch_sisters: 'Two Sisters (sketch)',
+  ihs_monogram: 'IHS Monogram', hairline_divider_dot: 'Hairline Divider', arch_frame_line: 'Arch Frame',
+};
+
+function categoryOf(id: string): StickerCategory {
+  if (CATEGORY_OF[id]) return CATEGORY_OF[id];
+  if (id.startsWith('sketch_')) return 'Hand-drawn sketches';
+  if (id.startsWith('number_')) return 'Numbers';
+  return 'Everyday';
 }
 
 /** Read intrinsic width/height from the opening <svg> tag (falls back to viewBox, then 100×100). */
@@ -58,6 +94,7 @@ function dimsOf(svg: string): { w: number; h: number } {
 }
 
 function labelOf(id: string): string {
+  if (LABEL_OF[id]) return LABEL_OF[id];
   return id.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
@@ -66,14 +103,19 @@ export const SVG_STICKERS: SvgSticker[] = [
   ...Object.entries(RAW).map(([path, svg]) => {
     const id = path.split('/').pop()!.replace(/\.svg$/i, '');
     const { w, h } = dimsOf(svg);
-    return { id, label: labelOf(id), w, h, svg } as SvgSticker;
+    return { id, label: labelOf(id), w, h, svg, category: categoryOf(id) } as SvgSticker;
   }),
-  ...[...RASTER_LOADERS.keys()].map((id) => ({ id, label: labelOf(id), w: 100, h: 100, svg: '', raster: true } as SvgSticker)),
+  ...[...RASTER_LOADERS.keys()].map((id) => ({ id, label: labelOf(id), w: 100, h: 100, svg: '', raster: true, category: categoryOf(id) } as SvgSticker)),
 ]
   .filter((s, i, a) => a.findIndex((x) => x.id === s.id) === i)
   .sort((a, b) => a.label.localeCompare(b.label));
 
 const BY_ID = new Map(SVG_STICKERS.map((s) => [s.id, s]));
+
+/** Catalog stickers grouped for the picker (empty groups dropped). */
+export const STICKER_GROUPS: { name: StickerCategory; stickers: SvgSticker[] }[] = STICKER_CATEGORIES
+  .map((name) => ({ name, stickers: SVG_STICKERS.filter((s) => s.category === name) }))
+  .filter((g) => g.stickers.length > 0);
 
 export function getSticker(id: string): SvgSticker | undefined {
   return BY_ID.get(id);

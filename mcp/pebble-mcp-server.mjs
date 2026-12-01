@@ -1219,7 +1219,39 @@ tool('get_page', 'Get full detail for one page: every image (id, filename, frame
     })];
   });
 
-tool('list_images', 'List the album\'s source photos: filename, pixel size, aspect, parsed filename labels, and which pages use each. Use these filenames with place_image / view_image.', schema({ ...projProp, unusedOnly: { ...S.bool, description: 'Only list photos not placed on any page.' } }, ['project']),
+tool('import_images', 'Register NEW photos that were added to the album\'s source folder after the album was created, so they can be placed (place_images / fill_page). Pass filenames (relative to the source folder), or omit to import every image file in the folder (top level) that is not yet in the album. Existing photos are never changed. Returns what was imported with pixel size and orientation.',
+  schema({ ...projProp, filenames: { type: 'array', items: S.str, description: 'Files relative to the source folder; omit = all new images in the folder.' } }, ['project']),
+  async ({ project, filenames }) => {
+    const { proj } = await loadProject(project);
+    const root = path.resolve(proj.meta.sourceFolder);
+    const have = new Set((proj.imageRegistry || []).map((r) => r.relativePath));
+    const IMG = /\.(jpe?g|png|webp|tiff?|heic)$/i;
+    let cands = filenames && filenames.length ? filenames : (await fs.readdir(root)).filter((f) => IMG.test(f));
+    cands = cands.filter((f) => !have.has(f));
+    const recs = [];
+    for (const rel of cands) {
+      assertSafeRelative(rel, 'filename');
+      const abs = path.join(root, rel);
+      if (!isInside(root, path.resolve(abs)) || !IMG.test(rel)) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const st = await fs.stat(abs).catch(() => null); if (!st || !st.isFile()) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const m = await sharp(abs).metadata();
+      const swap = (m.orientation || 1) >= 5; // EXIF 5–8 = rotated 90°
+      const width = swap ? m.height : m.width; const height = swap ? m.width : m.height;
+      recs.push({ filename: rel, relativePath: rel, absolutePath: abs, width: width || 0, height: height || 0, fileSize: st.size, mimeType: `image/${(m.format || 'jpeg').replace('jpg', 'jpeg')}`, thumbnailPath: '', parsedLabels: {}, usedOnPages: [], skipped: false });
+    }
+    if (!recs.length) return [txt('No new images to import (everything in the folder is already in the album).')];
+    return edit(project, (p2) => {
+      p2.imageRegistry = p2.imageRegistry || [];
+      const now = new Set(p2.imageRegistry.map((r) => r.relativePath));
+      const added = recs.filter((r) => !now.has(r.relativePath));
+      p2.imageRegistry.push(...added);
+      return [txt({ imported: added.map((r) => ({ filename: r.relativePath, width: r.width, height: r.height, aspect: +(r.width / r.height).toFixed(2), orientation: r.width > r.height * 1.15 ? 'landscape' : r.height > r.width * 1.15 ? 'portrait' : 'square' })) })];
+    });
+  });
+
+tool('list_images','List the album\'s source photos: filename, pixel size, aspect, parsed filename labels, and which pages use each. Use these filenames with place_image / view_image.', schema({ ...projProp, unusedOnly: { ...S.bool, description: 'Only list photos not placed on any page.' } }, ['project']),
   async ({ project, unusedOnly }) => {
     const { proj } = await loadProject(project);
     const used = new Set();
