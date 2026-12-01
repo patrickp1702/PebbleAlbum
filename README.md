@@ -1,5 +1,8 @@
 # PebbleAlbum
 
+> **New here?** Start with **[GETTING_STARTED.md](GETTING_STARTED.md)**: how to install, run and
+> use the app, plus how to connect an AI agent (separate sections for people and for agents).
+
 A professional, cross-platform **desktop photo album creation studio** built with
 Electron + Vue 3 + TypeScript. PebbleAlbum turns a folder of photos into a
 beautiful, print-ready album with multi-image collage pages, themes, decorations,
