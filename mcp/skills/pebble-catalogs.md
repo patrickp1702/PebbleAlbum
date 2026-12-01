@@ -68,6 +68,12 @@ sepia, vivid, muted, warm, warm_skin, cool, faded, dramatic, portrait_glow, lomo
 chrome, fade, matte_film`. `auto_enhance` is a safe one-tap polish; `warm_skin` /
 `portrait_glow` flatter people shots; `matte_film` is a faded matte look.
 
+Pro adjust sliders (−1..1, 0 = off) combine with any filter: `whites`/`blacks`
+(white/black point), `vibrance` (saturation that favours dull colours and protects
+skin tones — safer than `saturation` on people), `clarity` (mid-tone local
+contrast for lace/fabric; ≤0.4 stays halo-free, negative softens). Typical
+portrait polish: `vibrance 0.2..0.3, clarity 0.15..0.3, whites 0.1, blacks -0.1`.
+
 ## Page backgrounds & text legibility
 A page can have a richer background via `update_page { backgroundGradient:{from,to,
 angle} }` (angle: 0 = left→right, 90 = top→bottom, 135 default = diagonal) or `{ backgroundPattern:"<pattern id>" }` (a faint full-page texture), not

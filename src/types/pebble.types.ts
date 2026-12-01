@@ -349,6 +349,14 @@ export interface ImageEffects {
   highlights?: number;
   /** Lift/crush the low end, −1..1 (0 = neutral). */
   shadows?: number;
+  /** White point, −1..1 (+ lifts the top end toward clipping, − pulls it down). 0 = neutral. */
+  whites?: number;
+  /** Black point, −1..1 (− deepens the bottom end, + lifts it). 0 = neutral. */
+  blacks?: number;
+  /** Smart saturation, −1..1: boosts dull colours, protects skin tones. 0 = neutral. */
+  vibrance?: number;
+  /** Mid-tone local contrast, −1..1 (− softens). 0 = neutral. */
+  clarity?: number;
   tintColor?: string;
   tintOpacity: number;
   duotoneHighlight?: string;

@@ -5,7 +5,8 @@
  *  - `buildFilterStack(id, strength)` — a NAMED preset (bw, sepia, kodachrome…)
  *    with a 0..1 strength that interpolates every parameter toward neutral.
  *  - `buildAdjustmentFilters(effects)` — the per-image ADJUST sliders
- *    (exposure/brightness/contrast/highlights/shadows/saturation/temperature/
+ *    (exposure/brightness/contrast/highlights/shadows/whites/blacks/saturation/
+ *    vibrance/clarity/temperature/
  *    tint/hue/sharpen/blur/grain + colour wash) as a composable stack.
  *  - `buildEffectsFilters(effects)` — preset + adjustments combined; the single
  *    entry point used by the renderer.
@@ -13,6 +14,7 @@
  */
 import { filters } from 'fabric';
 import type { ImageEffects } from '@shared/pebble.types';
+import { ProTone, ProVibrance, ProClarity } from './proFilters';
 
 /** Linear interpolation toward a neutral value (s = 0 → neutral, 1 → full). */
 const mix = (neutral: number, full: number, s: number) => neutral + (full - neutral) * s;
@@ -151,6 +153,9 @@ export function buildAdjustmentFilters(e: ImageEffects): unknown[] {
     const g = 1 + 0.6 * Math.max(-1, Math.min(1, shadows));
     out.push(new filters.Gamma({ gamma: [g, g, g] }));
   }
+  const whites = Math.max(-1, Math.min(1, e.whites ?? 0));
+  const blacks = Math.max(-1, Math.min(1, e.blacks ?? 0));
+  if (whites || blacks) out.push(new ProTone({ whites, blacks }));
   if (e.saturation) out.push(new filters.Saturation({ saturation: Math.max(-1, Math.min(1, e.saturation)) }));
   const temperature = e.temperature ?? 0;
   if (temperature) out.push(new filters.ColorMatrix({ matrix: temperature > 0 ? warmMatrix(temperature) : coolMatrix(-temperature) }));
@@ -162,6 +167,10 @@ export function buildAdjustmentFilters(e: ImageEffects): unknown[] {
   }
   const hue = e.hue ?? 0;
   if (hue) out.push(new filters.HueRotation({ rotation: (Math.max(-180, Math.min(180, hue)) * Math.PI) / 180 }));
+  const vibrance = Math.max(-1, Math.min(1, e.vibrance ?? 0));
+  if (vibrance) out.push(new ProVibrance({ vibrance }));
+  const clarity = Math.max(-1, Math.min(1, e.clarity ?? 0));
+  if (clarity) out.push(new ProClarity({ clarity }));
   // Legacy neutral is 1 (multiplier); anything above sharpens.
   const sharpenAmt = Math.max(0, Math.min(1, (e.sharpness ?? 1) - 1));
   if (sharpenAmt > 0.01) out.push(new filters.Convolute({ matrix: sharpenKernel(sharpenAmt) }));

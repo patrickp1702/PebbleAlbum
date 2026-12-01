@@ -100,10 +100,12 @@ All tools take `project` (the project name or .pebble path). Page tools take
   cropped. See `pebble-gotchas` → "What the preview approximates".
 - `update_image {project, page, imageId, focusX?,focusY?,zoom?, x?,y?,width?,height?,
   rotation?,opacity?, zIndex?,visible?,flipX?,flipY?,fit?, filter?,filterStrength?,
-  exposure?,brightness?,contrast?,highlights?,shadows?, saturation?,temperature?,
-  tint?,hue?, sharpness?,blur?,noise?,vignette?, caption?}` — **focusX/focusY
+  exposure?,brightness?,contrast?,highlights?,shadows?,whites?,blacks?,
+  vibrance?,clarity?, saturation?,temperature?, tint?,hue?, sharpness?,blur?,noise?,vignette?, caption?}` — **focusX/focusY
   (0..1) + zoom is the face-safe crop** (keeps auto cover-fit, re-centres on the
-  focal point). Adjust sliders are −1..1 (hue −180..180°, blur px, sharpness
+  focal point). Adjust sliders are −1..1 (pro ones: **vibrance** = saturation that
+  favours dull colours and protects skin; **clarity** = mid-tone local contrast,
+  keep ≤0.4; **whites/blacks** = white/black point; hue −180..180°, blur px, sharpness
   1=neutral..2, filterStrength 0..1).
 - `set_image_mask {project, page, imageId, mask}` — clip the photo to a shape
   (circle | ellipse | squircle | heart | star | hexagon | diamond | arch | blob |

@@ -100,3 +100,10 @@ per-decoration `params`) and styled text. Remaining differences:
 - `add_sticker` `x`,`y` are the **top-left** of the sticker; `size` is its height in
   album px (width follows the sticker's true aspect ratio). Omit x/y to drop it
   centred.
+
+## Free photos vs framed photos (zoom/pan inside the frame)
+- A photo placed with `place_images` / `place_image {free:true}` is a FREE overlay: no frame, so the app
+  hides **Cover zoom** and double-click **pan/zoom inside the frame**.
+- For album photos pass `framed: true` in each `place_images` item, or run `frame_free_images {page | allPages:true}`
+  (or `update_images` item `frame: true`) afterwards. The photo's box becomes its own frame — it looks the same,
+  and the user can then crop by zooming/panning inside it. Keep free (unframed) placement for cut-outs/overlays only.

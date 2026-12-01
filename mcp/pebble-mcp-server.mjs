@@ -59,7 +59,7 @@ const FILTERS = ['none', 'auto_enhance', 'bw', 'noir', 'silver', 'sepia', 'vivid
 /** Shape masks a photo can be clipped to — parsed from src/engine/maskShapes.ts (fallback: the known ten). */
 const MASK_IDS = RF.loadMaskIds();
 /** Per-image adjust sliders (mirrors ImageEffects) with their valid ranges. */
-const ADJUST_KEYS = ['brightness', 'contrast', 'saturation', 'vignette', 'blur', 'exposure', 'temperature', 'tint', 'hue', 'highlights', 'shadows', 'noise', 'filterStrength'];
+const ADJUST_KEYS = ['brightness', 'contrast', 'saturation', 'vignette', 'blur', 'exposure', 'temperature', 'tint', 'hue', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'clarity', 'noise', 'filterStrength'];
 // Decorative border frames: derived at runtime from src/engine/borderFrames.ts (the app's own
 // generator is transpiled and used for previews when possible; else ids are parsed + a JS port is used).
 const FRAMES = await RF.loadBorderFrames();
@@ -603,6 +603,8 @@ function adjustOps(e) {
   if (hl) { const k = 0.35 * clamp(hl, -1, 1); out.push({ t: 'mat', m: [1 + k, 0, 0, 0, -k * 0.25, 0, 1 + k, 0, 0, -k * 0.25, 0, 0, 1 + k, 0, -k * 0.25, 0, 0, 0, 1, 0] }); }
   const sh = n(e.shadows);
   if (sh) out.push({ t: 'gamma', v: 1 + 0.6 * clamp(sh, -1, 1) });
+  const whites = clamp(n(e.whites), -1, 1); const blacks = clamp(n(e.blacks), -1, 1);
+  if (whites || blacks) out.push({ t: 'tone', whites, blacks });
   if (n(e.saturation)) out.push({ t: 'sat', v: clamp(n(e.saturation), -1, 1) });
   const temp = n(e.temperature);
   if (temp) out.push({ t: 'mat', m: temp > 0 ? fxWarm(temp) : fxCool(-temp) });
@@ -611,6 +613,10 @@ function adjustOps(e) {
   // The app hands Fabric's HueRotation radians, which Fabric multiplies by π again — mirrored as-is.
   const hue = n(e.hue);
   if (hue) out.push({ t: 'hue', v: (clamp(hue, -180, 180) * Math.PI) / 180 });
+  const vibrance = clamp(n(e.vibrance), -1, 1);
+  if (vibrance) out.push({ t: 'vibrance', v: vibrance });
+  const clarity = clamp(n(e.clarity), -1, 1);
+  if (clarity) out.push({ t: 'clarity', v: clarity });
   const sharpen = clamp((e.sharpness ?? 1) - 1, 0, 1);
   if (sharpen > 0.01) out.push({ t: 'sharpen', v: sharpen });
   if (n(e.blur)) out.push({ t: 'blur', v: clamp(n(e.blur) / 25, 0, 1) });
@@ -672,6 +678,67 @@ function fxBlur(d, w, h, blur) {
   pass(d, tmp, true);
   pass(tmp, d, false);
 }
+
+// ---- Pro adjusts (whites/blacks, vibrance, clarity) — SAME maths as src/engine/proFilters.ts ----
+const fxSmooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function fxVibrance(d, v) {
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255; const g = d[i + 1] / 255; const b = d[i + 2] / 255;
+    const mx = Math.max(r, g, b); const mn = Math.min(r, g, b); const dd = mx - mn;
+    if (dd < 1e-5) continue;
+    const s = dd / mx; let h;
+    if (mx === r) { h = (g - b) / dd; if (h < 0) h += 6; } else if (mx === g) h = (b - r) / dd + 2; else h = (r - g) / dd + 4;
+    h *= 60; let dh = Math.abs(h - 30); if (dh > 180) dh = 360 - dh;
+    const skin = 1 - fxSmooth(20, 38, dh);
+    const wt = v > 0 ? Math.pow(1 - s, 1.5) : 0.25 + 0.75 * s;
+    const f = 1 + v * wt * (1 - 0.75 * skin);
+    const L = 0.299 * r + 0.587 * g + 0.114 * b;
+    d[i] = Math.round(clamp(L + (r - L) * f, 0, 1) * 255); d[i + 1] = Math.round(clamp(L + (g - L) * f, 0, 1) * 255); d[i + 2] = Math.round(clamp(L + (b - L) * f, 0, 1) * 255);
+  }
+}
+const FX_CLARITY_TAPS = (() => {
+  const t = [[0, 0, 1]];
+  [0.33, 0.66, 1.0].forEach((r, ri) => {
+    const w = Math.exp(-(r * r) / (2 * 0.45 * 0.45));
+    for (let i = 0; i < 12; i += 1) { const a = ((i + (ri % 2) * 0.5) / 12) * Math.PI * 2; t.push([Math.cos(a) * r, Math.sin(a) * r, w]); }
+  });
+  return t;
+})();
+function fxClarity(d, w, h, clarity) {
+  const sc = Math.min(1, 800 / Math.max(w, h));
+  const sw = Math.max(1, Math.round(w * sc)); const sh = Math.max(1, Math.round(h * sc));
+  const small = new Float32Array(sw * sh); const cnt = new Float32Array(sw * sh);
+  for (let y = 0; y < h; y += 1) {
+    const sy = Math.min(sh - 1, Math.floor((y * sh) / h));
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4; const k = sy * sw + Math.min(sw - 1, Math.floor((x * sw) / w));
+      small[k] += (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255; cnt[k] += 1;
+    }
+  }
+  for (let k = 0; k < small.length; k += 1) small[k] = cnt[k] ? small[k] / cnt[k] : 0;
+  const R = 0.04 * Math.max(sw, sh);
+  const bil = (arr, fx, fy) => {
+    const x = clamp(fx, 0, sw - 1); const y = clamp(fy, 0, sh - 1);
+    const x0 = Math.floor(x); const y0 = Math.floor(y); const x1 = Math.min(sw - 1, x0 + 1); const y1 = Math.min(sh - 1, y0 + 1); const tx = x - x0; const ty = y - y0;
+    return (arr[y0 * sw + x0] * (1 - tx) + arr[y0 * sw + x1] * tx) * (1 - ty) + (arr[y1 * sw + x0] * (1 - tx) + arr[y1 * sw + x1] * tx) * ty;
+  };
+  let wsum = 0; for (const t of FX_CLARITY_TAPS) wsum += t[2];
+  const blurred = new Float32Array(sw * sh);
+  for (let y = 0; y < sh; y += 1) for (let x = 0; x < sw; x += 1) {
+    let a = 0; for (const t of FX_CLARITY_TAPS) a += bil(small, x + t[0] * R, y + t[1] * R) * t[2];
+    blurred[y * sw + x] = a / wsum;
+  }
+  const amt = 1.1 * clarity;
+  for (let y = 0; y < h; y += 1) {
+    const fy = ((y + 0.5) * sh) / h - 0.5;
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4; const L = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      const B = bil(blurred, ((x + 0.5) * sw) / w - 0.5, fy);
+      const dd = L - B; const dl = amt * (dd / (1 + 2.5 * Math.abs(dd))) * 4 * L * (1 - L) * 255;
+      d[i] += dl; d[i + 1] += dl; d[i + 2] += dl;
+    }
+  }
+}
 /** Run an op list over straight-alpha RGBA pixels (Uint8ClampedArray, in place). */
 function applyOps(d, w, h, ops) {
   for (const op of ops) {
@@ -691,6 +758,14 @@ function applyOps(d, w, h, ops) {
         }
         break;
       }
+      case 'tone': {
+        const lut = new Uint8Array(256);
+        for (let k = 0; k < 256; k += 1) { const c = k / 255; let v = c + 0.25 * op.blacks * Math.pow(1 - c, 3); v *= 1 + 0.3 * op.whites * v * v; lut[k] = Math.round(clamp(v, 0, 1) * 255); }
+        for (let i = 0; i < d.length; i += 4) { d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]]; }
+        break;
+      }
+      case 'vibrance': fxVibrance(d, op.v); break;
+      case 'clarity': fxClarity(d, w, h, op.v); break;
       case 'gamma': {
         const inv = 1 / op.v; const lut = new Uint8Array(256);
         for (let k = 0; k < 256; k += 1) lut[k] = Math.pow(k / 255, inv) * 255;
@@ -1447,7 +1522,7 @@ tool('fill_page', 'Compose a whole page in ONE call: set its layout and place a 
     return [txt(`Filled page ${proj.pages.indexOf(p)} (${p.layoutId}): placed ${placed} photo(s)${stylePreset ? ` + preset ${stylePreset}` : ''}.\nimages (slot order): ${JSON.stringify(created)}`)];
   }));
 
-tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call — style a whole custom page in one go. `items`: [{ imageId, detach? (free the photo from its slot so x/y/width/height/rotation apply, like update_image detach), focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?, visible?, caption?, mask? (shape id or null), border? (object or null, as set_image_border), shadow? (object or null, as set_image_shadow), and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint/hue/vignette/noise/blur/sharpness) }].',
+tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call — style a whole custom page in one go. `items`: [{ imageId, detach? (free the photo from its slot so x/y/width/height/rotation apply, like update_image detach), focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?, visible?, caption?, mask? (shape id or null), border? (object or null, as set_image_border), shadow? (object or null, as set_image_shadow), and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/whites/blacks/saturation/vibrance/clarity/temperature/tint/hue/vignette/noise/blur/sharpness) }].',
   schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object' } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
     const p = getPage(proj, page); let n = 0;
@@ -1479,9 +1554,46 @@ tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE c
       }
       im.effects = im.effects || defaultEffects();
       for (const k of ['filter', 'sharpness', ...ADJUST_KEYS]) if (it[k] !== undefined) im.effects[k] = it[k];
+      // `frame: true` — give a free photo its own frame (= its current box) so the
+      // app's Cover-zoom slider and double-click pan-inside-frame work on it.
+      if (it.frame) frameImage(im);
       n += 1;
     }
     return [txt(`Updated ${n} image(s) on page ${proj.pages.indexOf(p)}.`)];
+  }));
+
+/**
+ * Turn a FREE photo into a FRAMED one: its current display box becomes its own
+ * frame (slotRect), cover-fit with centred focus and zoom 1, so it looks the same
+ * (free photos already have the photo's aspect) but the app's in-frame tools
+ * (Cover zoom slider, double-click to pan/zoom inside the frame) become available.
+ * The custom slot id never collides with layout slots, so re-layouts still work.
+ */
+function frameImage(im) {
+  const pos = im.position || {};
+  if (!(pos.width > 0 && pos.height > 0)) return false;
+  im.slotRect = { x: Math.round(pos.x), y: Math.round(pos.y), width: Math.round(pos.width), height: Math.round(pos.height) };
+  im.slotId = `frame-${String(im.id).slice(0, 8)}`;
+  im.free = false; im.manual = false; im.clipPolygon = undefined;
+  im.fit = 'cover';
+  im.focus = im.focus || { x: 0.5, y: 0.5 };
+  if (!(im.coverZoom > 0)) im.coverZoom = 1;
+  pos.rotation = 0;
+  return true;
+}
+
+tool('frame_free_images', 'Give FREE photos their own frame so they can be zoomed/panned INSIDE the frame in the app (Cover zoom slider + double-click a photo). Each photo\'s current box becomes its frame — it looks identical. Use after building custom pages with place_images. Pass page, or allPages:true; optional imageIds limits it.',
+  schema({ ...projProp, page: { ...S.integer, description: 'Page index (omit when allPages=true).' }, allPages: S.bool, imageIds: { type: 'array', items: S.str } }, ['project']),
+  async ({ project, page, allPages, imageIds }) => edit(project, (proj) => {
+    const pages = allPages ? proj.pages : [getPage(proj, page)];
+    const only = imageIds && imageIds.length ? new Set(imageIds) : null;
+    let n = 0;
+    for (const p of pages) for (const im of (p.images || [])) {
+      if (im.visible === false || !im.free) continue;
+      if (only && !only.has(im.id)) continue;
+      if (frameImage(im)) n += 1;
+    }
+    return [txt(`Framed ${n} free photo(s)${allPages ? ' across the album' : ` on page ${proj.pages.indexOf(pages[0])}`} — they now support Cover zoom and pan-inside-frame in the app.`)];
   }));
 
 tool('update_page', 'Update page properties. Set backgroundColor (hex), a backgroundGradient {from,to,angle} (or null to clear; ANGLE CONVENTION, same in the app and render_page: 0 = left→right, 90 = top→bottom, 180 = right→left, 270 = bottom→top, default 135 = top-left→bottom-right; `from` is at the start of that direction), a backgroundPattern (pattern id, or null), type, locked, notes, durationSec (how long this page stays on screen in the slideshow/video; null → album default). If layoutId is given, the page\'s photos are re-slotted into that layout (cover-fit, no stretch).',
@@ -1580,19 +1692,20 @@ tool('place_image', 'Place a source photo onto a page. If slotId is given the ph
   }));
 
 tool('place_images', 'BATCH free placement: add MANY free-floating overlay photos to a page in ONE call (each exactly like place_image free:true — on top, no shadow unless given). `items`: [{ filename, x, y (album px, top-left), width (album px; height follows the photo aspect), rotation?, mask?, border?, shadow?, filter?, opacity? }]. Items are stacked in order (later = on top). Returns the created image ids in item order. Use with clear_page + a layout with no slots (or update_images detach) to build fully custom collages in 2-3 calls.',
-  schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object', properties: { filename: S.str, x: S.num, y: S.num, width: S.num, rotation: S.num, opacity: S.num, ...FREE_ITEM_PROPS }, required: ['filename'] } } }, ['project', 'page', 'items']),
+  schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object', properties: { filename: S.str, x: S.num, y: S.num, width: S.num, rotation: S.num, opacity: S.num, framed: { ...S.bool, description: 'Give the photo its own frame (its box) so it can be zoomed/panned inside the frame in the app. Recommended for album photos.' }, ...FREE_ITEM_PROPS }, required: ['filename'] } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
     const p = getPage(proj, page); const created = [];
     for (const it of (items || [])) {
       if (!it || !it.filename) continue;
       const fresh = addFreeImage(proj, p, it);
+      if (it.framed) frameImage(fresh); // own frame → zoom/pan inside it in the app
       created.push({ filename: it.filename, imageId: fresh.id });
     }
     return [txt(`Placed ${created.length} free photo(s) on page ${proj.pages.indexOf(p)}.\nimages (item order): ${JSON.stringify(created)}`)];
   }));
 
 tool('update_image', 'Update an image\'s geometry/effects. Any field is optional. FACE-SAFE CROP (preferred for slot photos): set focusX/focusY (0..1 of the photo — e.g. 0.5,0.33 to keep an upper face) and/or zoom (1=fill, >1 zooms in); these re-centre the cover-crop without distorting and keep auto-fit. Geometry (manual): x,y,width,height (album px), rotation(°), opacity(0–1), zIndex, visible, flipX, flipY, fit(cover|contain|auto|fill). Effects: filter (see catalog) + filterStrength(0..1), and the ADJUST sliders — exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint (−1..1), hue(−180..180°), vignette/noise=grain (0..1), blur(px 0-20), sharpen via sharpness (1=neutral..2). Also caption.',
-  schema({ ...projProp, ...pageProp, imageId: S.str, detach: { ...S.bool, description: 'Free the photo from its slot so x/y/width/height/rotation apply (for custom cover heroes etc.)' }, focusX: { ...S.num, description: '0..1 horizontal focal point' }, focusY: { ...S.num, description: '0..1 vertical focal point' }, zoom: { ...S.num, description: 'cover zoom, 1=fill, >1 zooms in' }, x: S.num, y: S.num, width: S.num, height: S.num, rotation: S.num, opacity: S.num, zIndex: S.num, visible: S.bool, flipX: S.bool, flipY: S.bool, fit: S.str, filter: S.str, filterStrength: { ...S.num, description: 'Named-filter strength 0..1 (default 1)' }, brightness: S.num, contrast: S.num, saturation: S.num, vignette: S.num, blur: S.num, exposure: { ...S.num, description: '−1..1 multiplicative exposure' }, temperature: { ...S.num, description: '−1 cool .. 1 warm' }, tint: { ...S.num, description: '−1 green .. 1 magenta' }, hue: { ...S.num, description: 'Hue rotation in degrees −180..180' }, highlights: { ...S.num, description: '−1..1 top-end lift/crush' }, shadows: { ...S.num, description: '−1..1 low-end lift/crush' }, noise: { ...S.num, description: 'Film grain 0..1' }, sharpness: { ...S.num, description: 'Sharpen: 1 = neutral (default), up to 2 = strong' }, caption: S.str }, ['project', 'page', 'imageId']),
+  schema({ ...projProp, ...pageProp, imageId: S.str, detach: { ...S.bool, description: 'Free the photo from its slot so x/y/width/height/rotation apply (for custom cover heroes etc.)' }, focusX: { ...S.num, description: '0..1 horizontal focal point' }, focusY: { ...S.num, description: '0..1 vertical focal point' }, zoom: { ...S.num, description: 'cover zoom, 1=fill, >1 zooms in' }, x: S.num, y: S.num, width: S.num, height: S.num, rotation: S.num, opacity: S.num, zIndex: S.num, visible: S.bool, flipX: S.bool, flipY: S.bool, fit: S.str, filter: S.str, filterStrength: { ...S.num, description: 'Named-filter strength 0..1 (default 1)' }, brightness: S.num, contrast: S.num, saturation: S.num, vignette: S.num, blur: S.num, exposure: { ...S.num, description: '−1..1 multiplicative exposure' }, temperature: { ...S.num, description: '−1 cool .. 1 warm' }, tint: { ...S.num, description: '−1 green .. 1 magenta' }, hue: { ...S.num, description: 'Hue rotation in degrees −180..180' }, highlights: { ...S.num, description: '−1..1 top-end lift/crush' }, shadows: { ...S.num, description: '−1..1 low-end lift/crush' }, whites: { ...S.num, description: '−1..1 white point (+ brighter whites toward clipping, − pulls them down)' }, blacks: { ...S.num, description: '−1..1 black point (− deeper blacks, + lifts them)' }, vibrance: { ...S.num, description: '−1..1 smart saturation: boosts dull colours, protects skin tones (people never turn orange)' }, clarity: { ...S.num, description: '−1..1 mid-tone local contrast (crisp lace/fabric; − softens). Keep ≤0.4 to avoid halos' }, noise: { ...S.num, description: 'Film grain 0..1' }, sharpness: { ...S.num, description: 'Sharpen: 1 = neutral (default), up to 2 = strong' }, caption: S.str }, ['project', 'page', 'imageId']),
   async (a) => edit(a.project, (proj) => {
     const p = getPage(proj, a.page); const im = getImage(p, a.imageId);
     // Detach from the slot so manual geometry (x/y/width/height/rotation) is honoured.

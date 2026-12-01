@@ -39,7 +39,8 @@ In the app: **open a project → top bar → 🤖 Connect AI**. That panel gives
   `FONTCONFIG_FILE` to `assets/fonts/fonts.conf` (when present) before `sharp` loads so previews use the bundled fonts.
 - **Pages:** `add_page`, `delete_page`, `duplicate_page`, `move_page`, `update_page`, `clear_page`.
 - **Images:** `place_image` (`free:true` = "Add photo" overlay), `place_images` (batch free placement), `update_image` (geometry + filter presets w/ strength +
-  adjust sliders: exposure/brightness/contrast/highlights/shadows/saturation/
+  adjust sliders: exposure/brightness/contrast/highlights/shadows/whites/blacks/
+  vibrance/clarity/saturation/
   temperature/tint/hue/sharpness/blur/grain/vignette), `set_image_mask` (shape
   crop), `set_image_border`, `set_image_shadow`, `remove_image`, `swap_images`, `erase_image_region` / `clear_image_erase`
   (non-destructive eraser; masks go to `<sourceFolder>/.pebble_masks/`),

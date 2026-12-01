@@ -29,6 +29,11 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 | A13 | P1 | OPEN | **No AI asset generation inside Pebble.** Sketches and frames had to be generated outside the server (Gemini via the TabBridge MCP), then traced to vectors with a scratch potrace script and copied into `assets/` by hand. | Add `generate_art {prompt, kind:"sticker"\|"corner"\|"frame", id}` that calls the configured image provider, auto-cleans the background, **vectorises line art to SVG** (potrace: threshold, turdSize, gold gradient fill) and registers it in the catalog. Keep PNG as the fallback for painterly art. |
 | A14 | P2 | OPEN | Asset-format guidance is missing from the skills. | Document it: **SVG** for stickers/frames/corners (sharp at any print size, tiny, recolourable); **PNG** only for raster art, sized ≥ the printed pixel size (a 12" frame needs 3600 px at 300 DPI); **JPEG** only for photos. |
 
+| A15 | P1 | OPEN | **No `clone_project` tool.** Cloning the album for a "pro edit" variant meant copying the `.pebble` by hand and renaming `meta.name`. | `clone_project {project, newName}` (copy + new name, keep sourceFolder, reset recents). |
+| A16 | P1 | OPEN | **No photo analysis / auto-grade helper.** Grading 201 photos needed a scratch script (sharp stats: luminance percentiles, clipped-white %, neutral-midtone R/B cast) → rule-based slider values. | `analyze_images {project, page?}` returning p1/p50/p99, clip %, cast, saturation per photo, and `suggest_grade` that proposes restrained exposure/highlights/shadows/whites/blacks/temperature/vibrance/clarity values the agent can review before applying. |
+| A17 | P2 | FIXED | Adjust panel lacked pro controls. | Added **Vibrance**, **Clarity**, **Whites**, **Blacks** (app WebGL + Canvas2D, MCP preview). Note: Highlights/Shadows are still simple global ops (linear compress / gamma) — consider true masked tone-range curves. |
+| A18 | P2 | FIXED | Free photos (place_images) had no frame → no Cover zoom / pan-inside-frame. | `framed:true` on place_images, `frame_free_images`, `update_images {frame:true}`. |
+
 ## B. Bugs & behavioural surprises
 
 | # | Sev | Status | Problem | Change |

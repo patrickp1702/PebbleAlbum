@@ -373,9 +373,12 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
           <AppSlider label="Contrast" :min="-100" :max="100" :model-value="Math.round(img.effects.contrast*100)" @update:model-value="v => { img!.effects.contrast=v/100; liveFx(); }" />
           <AppSlider label="Highlights" :min="-100" :max="100" :model-value="Math.round((img.effects.highlights ?? 0)*100)" @update:model-value="v => { img!.effects.highlights=v/100; liveFx(); }" />
           <AppSlider label="Shadows" :min="-100" :max="100" :model-value="Math.round((img.effects.shadows ?? 0)*100)" @update:model-value="v => { img!.effects.shadows=v/100; liveFx(); }" />
+          <AppSlider label="Whites" :min="-100" :max="100" :model-value="Math.round((img.effects.whites ?? 0)*100)" @update:model-value="v => { img!.effects.whites=v/100; liveFx(); }" />
+          <AppSlider label="Blacks" :min="-100" :max="100" :model-value="Math.round((img.effects.blacks ?? 0)*100)" @update:model-value="v => { img!.effects.blacks=v/100; liveFx(); }" />
         </section>
         <section class="space-y-2">
           <div class="pa-section">Colour</div>
+          <AppSlider label="Vibrance" :min="-100" :max="100" :model-value="Math.round((img.effects.vibrance ?? 0)*100)" @update:model-value="v => { img!.effects.vibrance=v/100; liveFx(); }" />
           <AppSlider label="Saturation" :min="-100" :max="100" :model-value="Math.round(img.effects.saturation*100)" @update:model-value="v => { img!.effects.saturation=v/100; liveFx(); }" />
           <AppSlider label="Temperature" :min="-100" :max="100" :model-value="Math.round((img.effects.temperature ?? 0)*100)" @update:model-value="v => { img!.effects.temperature=v/100; liveFx(); }" />
           <AppSlider label="Tint" :min="-100" :max="100" :model-value="Math.round((img.effects.tint ?? 0)*100)" @update:model-value="v => { img!.effects.tint=v/100; liveFx(); }" />
@@ -383,6 +386,7 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
         </section>
         <section class="space-y-2">
           <div class="pa-section">Detail</div>
+          <AppSlider label="Clarity" :min="-100" :max="100" :model-value="Math.round((img.effects.clarity ?? 0)*100)" @update:model-value="v => { img!.effects.clarity=v/100; liveFx(); }" />
           <AppSlider label="Sharpen" :min="0" :max="100" :reset-to="0" :model-value="Math.round(Math.max(0, (img.effects.sharpness ?? 1) - 1)*100)" @update:model-value="v => { img!.effects.sharpness=1+v/100; liveFx(); }" />
           <AppSlider label="Blur" :min="0" :max="20" :reset-to="0" v-model="img.effects.blur" unit="px" @update:model-value="liveFx" />
           <AppSlider label="Grain" :min="0" :max="100" :reset-to="0" :model-value="Math.round(img.effects.noise*100)" @update:model-value="v => { img!.effects.noise=v/100; liveFx(); }" />
