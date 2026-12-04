@@ -98,8 +98,27 @@ function onDrop(e: DragEvent, to: number) {
     if (msg) { app.toast(msg, 'success', 1500); editor.requestRender(); enqueue(to); if (move.fromPageId) enqueue(project.pages.findIndex((p) => p.id === move.fromPageId)); }
     return;
   }
-  if (dragFrom.value !== null && dragFrom.value !== to) project.reorderPage(dragFrom.value, to);
+  if (dragFrom.value !== null && dragFrom.value !== to) {
+    // Keep the page that is open in the editor open after the reorder (the
+    // index alone would now point at a different page).
+    const openId = project.pages[editor.activePageIndex]?.id;
+    project.reorderPage(dragFrom.value, to);
+    const now = project.pages.findIndex((p) => p.id === openId);
+    if (now >= 0 && now !== editor.activePageIndex) editor.setPage(now);
+  }
   dragFrom.value = null;
+}
+
+/** Delete a page and keep the editor on a valid page: the same page when an
+ *  earlier one is removed, else its neighbour (deleting the open LAST page used
+ *  to leave "Page 8 of 7" / "No page selected"). */
+function deletePageAt(index: number) {
+  const active = editor.activePageIndex;
+  project.deletePage(index);
+  const n = project.pages.length;
+  const next = index < active ? active - 1 : Math.min(active, n - 1);
+  if (next !== active || index === active) editor.setPage(Math.max(0, next)); // also drops a selection on the deleted page
+  editor.requestRender();
 }
 
 function addPage() {
@@ -165,7 +184,7 @@ function addPage() {
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="editor.setPage(menu.index); closeMenu()"><AppIcon name="arrow-right" :size="14" class="text-pebble-text-dim" />Go to page</button>
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="toggleLock(menu.index); closeMenu()"><AppIcon :name="project.pages[menu.index]?.locked ? 'unlock' : 'lock'" :size="14" class="text-pebble-text-dim" />{{ project.pages[menu.index]?.locked ? 'Unlock page' : 'Lock page' }}</button>
           <div class="border-t border-pebble-border my-1" />
-          <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded text-pebble-danger hover:bg-pebble-danger/15" @click="project.deletePage(menu.index); editor.requestRender(); closeMenu()"><AppIcon name="trash" :size="14" />Delete page</button>
+          <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded text-pebble-danger hover:bg-pebble-danger/15" @click="deletePageAt(menu.index); closeMenu()"><AppIcon name="trash" :size="14" />Delete page</button>
         </div>
       </div>
     </Teleport>

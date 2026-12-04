@@ -183,6 +183,10 @@ export const useProjectStore = defineStore('project', () => {
     const copy: AlbumPage = JSON.parse(JSON.stringify(src));
     copy.id = uuid();
     copy.images.forEach((i) => { i.id = uuid(); });
+    // Fresh ids for text + decorations too (as the MCP duplicate_page does), so
+    // the copy never shares ids with its source page.
+    copy.decorations?.forEach((d) => { d.id = uuid(); });
+    copy.textBlocks?.forEach((t) => { t.id = uuid(); });
     addPage(index + 1, copy);
   }
 

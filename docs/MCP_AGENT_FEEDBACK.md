@@ -87,3 +87,36 @@ Status: **[FIXED]** = implemented during this job (verify in code) · **[OPEN]**
 3. D2 render/open in the real app from MCP.
 4. A7 tools/list_changed · A8 null handling · A9 mask in `get_page`.
 5. C5 `holy_communion` theme; add a renderer smoke test (would have caught B3).
+
+## G. Remaining work — consolidated list (4 Dec 2026)
+
+Everything still **OPEN** after the live QA pass (which fixed: multi-select resize, crop-mode ghost handles for zoomed photos, inline text edits not saving, undo after swap, delete-last-page, reorder jumping pages, duplicate-page ids).
+
+**App: editor**
+1. Undo/redo for right-panel edits: sliders, borders, masks, shadows, text style, theme. Today only canvas moves and resizes are undoable.
+2. Delete page needs a confirmation and an undo.
+3. Outside crop mode, a cell that hangs off the page still has unreachable handles. Also round the X/Y/W/H fields after a crop-mode zoom.
+4. B5: reload prompt when the open album changes on disk (an AI agent is editing), or an "AI editing" read-only lock. Prevents stale autosaves.
+5. Built-in non-grid layouts: staggered, cascade/overlap, chapter openers (C4), and justified gallery (A5).
+6. Copy a page's layout to another album: geometry only, keep each photo's grade.
+
+**App: photo editing**
+
+7. Local adjustments: a face/skin brush, highlight recovery, a white-balance eyedropper, and a stronger temperature range. Today's slider gives only red ×1.10 / blue ×0.85, which can't fix stage-blue lighting.
+8. True tone-range Highlights/Shadows curves (today: a global gain/gamma).
+
+**App: design catalog**
+
+9. Mirror corner overlays to any corner (A10). Refine the `baroque_corner` and `lily_stem` art (C6). Add a ✝ symbol font fallback (B9).
+
+**MCP server**
+10. B4: per-project write lock. Parallel calls still lose edits.
+11. `clone_project` (A15), and a `copy_page_layout` between albums (item 6).
+12. `analyze_images` + `suggest_grade` (A16): stats on the GRADED result, face-aware.
+13. `render_page` / `render_album` on any `.pebble` path. Today it refuses files outside `~/Documents/Pebble`, so a proposed grade can't be previewed.
+14. D2: render or open a page in the real running app.
+15. A7: emit `tools/list_changed`. A8: accept `null` as "clear". A9: `mask` and decoration `params` in `get_page`. A12: list skipped ids. A1: `delete_page` with a range.
+16. `list_catalog` should expose the sticker and frame groups (Elegant line art, Faith, Celebration…).
+17. A13: `generate_art` (AI sketch → vector SVG → catalog).
+
+**Small fixes:** B7 (`sharpness` default 1), B8 (`fit:auto` → cover), B10 (clear EPERM message for locked files), D3 (hairlines vanish in previews).

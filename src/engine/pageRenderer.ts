@@ -857,7 +857,7 @@ function colorWithOpacity(color: string, opacity?: number): string {
 }
 
 /** Apply a CSS-like text-transform to the DISPLAYED text (stored content untouched). */
-function displayText(content: string, tt?: TextBlock['style']['textTransform']): string {
+export function displayText(content: string, tt?: TextBlock['style']['textTransform']): string {
   if (tt === 'uppercase') return content.toUpperCase();
   if (tt === 'lowercase') return content.toLowerCase();
   if (tt === 'capitalize') return content.replace(/(^|\s)(\S)/g, (_m, sp: string, ch: string) => sp + ch.toUpperCase());

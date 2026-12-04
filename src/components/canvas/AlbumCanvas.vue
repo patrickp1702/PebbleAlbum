@@ -18,15 +18,15 @@
  * page to add it as a free-floating, fully-movable photo for the user to place.
  */
 import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue';
-import { Canvas, FabricImage, Rect, Textbox } from 'fabric';
+import { ActiveSelection, Canvas, FabricImage, Point, Polygon, Rect, Textbox, util } from 'fabric';
 import { v4 as uuid } from 'uuid';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
-import { useHistoryStore } from '@/stores/historyStore';
+import { useHistoryStore, type Command } from '@/stores/historyStore';
 import {
   buildImageObject, buildBorderRect, buildBorderFrameImage, buildTextObject, buildBackgroundDataUrl, buildStickerObjectAsync,
   buildSvgOverlayObjects, buildSvgBackgroundObjects, buildThemeBackground, buildPageBackgroundDataUrl, computeImagePlacement,
-  buildVignetteOverlay, applyEffects, applyFiltersSafe, displayRectOf, loadEraseMask, loadFilterMask,
+  buildVignetteOverlay, applyEffects, applyFiltersSafe, displayRectOf, loadEraseMask, loadFilterMask, displayText,
 } from '@/engine/pageRenderer';
 import { defaultEffects } from '@/engine/collageComposer';
 import { buildMaskPath } from '@/engine/maskShapes';
@@ -41,7 +41,7 @@ const history = useHistoryStore();
 
 /** Live Fabric objects per image id — lets us update edits IN PLACE (no rebuild
  *  ⇒ no flicker, no async races, selection preserved). */
-type ObjRefs = { img: FabricImage; border: FabricObject | null; handle: FabricObject | null; frame: FabricObject | null; vignette: FabricObject | null };
+type ObjRefs = { img: FabricImage; border: FabricObject | null; handle: FabricObject | null; frame: FabricObject | null; vignette: FabricObject | null; ghost?: FabricObject | null };
 const objMap = new Map<string, ObjRefs>();
 
 const wrap = ref<HTMLDivElement | null>(null);
@@ -125,6 +125,9 @@ async function render() {
     objs.push(ov);
   }
 
+  // Crop/adjust mode chrome (off-page dim, photo ghost, cell outline) is drawn
+  // ABOVE everything else so the whole photo and all its handles are reachable.
+  const cropTop: FabricObject[] = [];
   const ordered = [...page.value.images].sort((a, b) => a.zIndex - b.zIndex);
   for (const pi of ordered) {
     if (!pi.visible) continue;
@@ -151,6 +154,7 @@ async function render() {
       let handle: FabricObject | null = null;
       let frame: FabricObject | null = null;
       let vignette: FabricObject | null = null;
+      let ghost: FabricObject | null = null;
       const pushVignette = () => { vignette = buildVignetteOverlay(pi, chromeRect); if (vignette) objs.push(vignette); };
       // Decorative SVG border frame (drawn above the photo, below the handle).
       const buildFrame = async () => {
@@ -190,9 +194,14 @@ async function render() {
           // eslint-disable-next-line no-await-in-loop
           if (!(await buildFrame())) return done();
         }
-        // In crop/adjust mode, draw the cell boundary on TOP so the user can see
-        // exactly what will show, while the photo pans/zooms underneath it.
+        // In crop/adjust mode (Canva-style): the real photo stays clipped to its
+        // cell at its own z-level, and a faint GHOST of the whole photo is drawn
+        // on top OUTSIDE the cell. The ghost is what the user drags (pan) and
+        // corner-scales (zoom), so every edge/corner handle is visible even when
+        // the photo hangs far outside the frame. The cell outline sits on top.
         if (inCrop && pi.slotRect) {
+          obj.set({ selectable: false, evented: false });
+          ghost = buildCropGhost(obj, pi);
           const r = pi.slotRect;
           const outline = new Rect({
             left: r.x, top: r.y, width: r.width, height: r.height,
@@ -200,10 +209,10 @@ async function render() {
             rx: pi.border?.radius ?? 0, ry: pi.border?.radius ?? 0,
             selectable: false, evented: false,
           });
-          objs.push(outline);
+          cropTop.push(buildOffPageDim(), ghost, outline);
         }
       }
-      newMap.set(pi.id, { img: obj, border, handle, frame, vignette });
+      newMap.set(pi.id, { img: obj, border, handle, frame, vignette, ghost });
     } catch {
       objs.push(...buildMissingPlaceholder(pi));
     }
@@ -245,6 +254,7 @@ async function render() {
     t.set({ selectable: false });
     objs.push(t);
   }
+  objs.push(...cropTop);
 
   if (stale()) return done();
   // --- Synchronous swap: old page stays on screen until this exact moment. ---
@@ -272,16 +282,110 @@ function buildMissingPlaceholder(pi: PageImage): FabricObject[] {
   return [r, label];
 }
 
+/**
+ * Faint, interactive copy of a framed photo for crop/adjust mode. It shares the
+ * photo's (already filtered) pixels and geometry, is clipped to everything
+ * OUTSIDE the cell (inside, the real photo shows at its own z-level) and only
+ * offers corner handles (uniform zoom; no rotate / one-axis stretch).
+ */
+function buildCropGhost(img: FabricImage, pi: PageImage): FabricImage {
+  const locked = !!page.value?.locked;
+  const g = new FabricImage(img.getElement() as HTMLImageElement, {
+    left: img.left, top: img.top, scaleX: img.scaleX, scaleY: img.scaleY, angle: img.angle,
+    flipX: img.flipX, flipY: img.flipY, originX: 'left', originY: 'top',
+    opacity: 0.42, selectable: !locked, hasControls: !locked, lockRotation: true,
+    borderColor: '#2B66F6', cornerColor: '#2B66F6', cornerStrokeColor: '#ffffff', transparentCorners: false,
+    objectCaching: false,
+  });
+  g.setControlsVisibility({ ml: false, mr: false, mt: false, mb: false, mtr: false });
+  const r = pi.slotRect!;
+  g.clipPath = pi.clipPolygon && pi.clipPolygon.length >= 3
+    ? new Polygon(pi.clipPolygon.map((p) => ({ x: p.x, y: p.y })), { absolutePositioned: true, inverted: true })
+    : new Rect({ left: r.x, top: r.y, width: r.width, height: r.height, absolutePositioned: true, inverted: true });
+  const tag = g as unknown as { pebbleId: string; pebbleType: string; pebbleGhost: boolean };
+  tag.pebbleId = pi.id; tag.pebbleType = 'image'; tag.pebbleGhost = true;
+  return g;
+}
+
+/** Crop mode widens the canvas past the page (see applyZoom); this dims that
+ *  off-page margin so the page edge stays obvious and stray content is muted. */
+function buildOffPageDim(): Rect {
+  const W = project.meta!.albumWidth; const H = project.meta!.albumHeight;
+  let fill = 'rgba(16,16,24,0.82)';
+  try {
+    const bg = wrap.value ? getComputedStyle(wrap.value).backgroundColor : '';
+    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    if (m) fill = `rgba(${m[1]},${m[2]},${m[3]},0.82)`;
+  } catch { /* keep default */ }
+  const dim = new Rect({ left: -W * 4, top: -H * 4, width: W * 9, height: H * 9, fill, selectable: false, evented: false, objectCaching: false });
+  dim.clipPath = new Rect({ left: 0, top: 0, width: W, height: H, absolutePositioned: true, inverted: true });
+  return dim;
+}
+
+/**
+ * Crop-mode view: the album-space box that must be on screen — the page plus
+ * the WHOLE photo being adjusted (with a little room around it to drag a
+ * corner outward). Null when not in crop mode / photo not on the canvas.
+ */
+function cropViewBox(): { x: number; y: number; w: number; h: number } | null {
+  if (!editor.cropImageId || !project.meta) return null;
+  const refs = objMap.get(editor.cropImageId);
+  const found = project.findImage(editor.cropImageId);
+  if (!refs?.ghost || !found) return null;
+  const pi = found.image;
+  const iw = (refs.img.width as number) || 1; const ih = (refs.img.height as number) || 1;
+  const { scale, left, top } = computeImagePlacement(pi, iw, ih);
+  const pw = iw * Math.abs(scale); const ph = ih * Math.abs(scale);
+  const pad = Math.max(pw, ph) * 0.08;
+  const x1 = Math.min(0, left - pad); const y1 = Math.min(0, top - pad);
+  const x2 = Math.max(project.meta.albumWidth, left + pw + pad); const y2 = Math.max(project.meta.albumHeight, top + ph + pad);
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
 function applyZoom() {
   if (!canvas || !project.meta) return;
   const z = fitScale() * editor.zoom;
-  canvas.setZoom(z);
+  const box = wrap.value ? cropViewBox() : null;
+  if (box && wrap.value) {
+    // Crop mode: the canvas fills the free viewport (instead of being exactly
+    // page-sized) and zooms out ONLY as far as needed, so the whole photo and
+    // every handle beyond the page edge can be seen and grabbed.
+    const cw = Math.max(1, Math.floor(wrap.value.clientWidth)); const ch = Math.max(1, Math.floor(wrap.value.clientHeight));
+    const zc = Math.min(z, (cw - 24) / box.w, (ch - 24) / box.h);
+    const W = project.meta.albumWidth; const H = project.meta.albumHeight;
+    // Keep the page centred when that still shows the whole box; otherwise
+    // centre the box.
+    const centre = (span: number, lo: number, hi: number, view: number) => {
+      const pageOff = (view - span * zc) / 2;
+      return lo * zc + pageOff >= 12 && hi * zc + pageOff <= view - 12 ? pageOff : (view - (hi - lo) * zc) / 2 - lo * zc;
+    };
+    canvas.setDimensions({ width: cw, height: ch });
+    canvas.setViewportTransform([zc, 0, 0, zc, centre(W, box.x, box.x + box.w, cw), centre(H, box.y, box.y + box.h, ch)]);
+    return;
+  }
   canvas.setDimensions({ width: project.meta.albumWidth * z, height: project.meta.albumHeight * z });
+  canvas.setViewportTransform([z, 0, 0, z, 0, 0]);
 }
 
-/** Find the live Fabric object for a model id (for surgical undo/redo). */
+/** After a crop-mode pan/zoom, re-fit the view if the photo (and so a handle)
+ *  ended up outside the visible canvas. */
+function ensureCropVisible(id: string) {
+  const g = objMap.get(id)?.ghost;
+  if (!canvas || !g) return;
+  const vt = canvas.viewportTransform; const b = g.getBoundingRect();
+  const x1 = b.left * vt[0] + vt[4]; const y1 = b.top * vt[3] + vt[5];
+  const x2 = x1 + b.width * vt[0]; const y2 = y1 + b.height * vt[3];
+  if (x1 < 4 || y1 < 4 || x2 > canvas.width - 4 || y2 > canvas.height - 4) { applyZoom(); g.setCoords(); canvas.requestRenderAll(); }
+}
+
+/** Find the live Fabric object for a model id (for surgical undo/redo).
+ *  Prefers the INTERACTIVE object (frame handle / crop ghost) over the
+ *  non-selectable photo beneath it, so re-selection after a rebuild lands on
+ *  what the user actually manipulates. */
 function fabricById(id: string): { left: number; top: number; scaleX: number; scaleY: number; angle: number; set: (o: object) => void } | undefined {
-  return canvas?.getObjects().find((o) => (o as unknown as { pebbleId?: string }).pebbleId === id) as never;
+  const all = canvas?.getObjects() ?? [];
+  const mine = all.filter((o) => (o as unknown as { pebbleId?: string }).pebbleId === id);
+  return (mine.find((o) => o.selectable && o.evented) ?? mine[0]) as never;
 }
 
 /**
@@ -325,6 +429,12 @@ function updateLive(id: string) {
     flipX: !!pi.position.flipX, flipY: !!pi.position.flipY,
   });
   img.dirty = true; // invalidate Fabric's object cache so the change is painted
+  if (refs.ghost) {
+    // Crop-mode ghost mirrors the photo (e.g. snaps to the clamped pan/zoom).
+    const g = refs.ghost as unknown as { set: (o: object) => void; setCoords: () => void };
+    g.set({ left, top, angle: pi.position.rotation, scaleX: Math.abs(scale), scaleY: Math.abs(scale), flipX: !!pi.position.flipX, flipY: !!pi.position.flipY });
+    g.setCoords();
+  }
   // Borders / frames / vignette / masks all live on the photo's VISIBLE bounds.
   const chromeRect = displayRectOf(pi, img.width || 1, img.height || 1);
   if (pi.maskId) {
@@ -367,6 +477,7 @@ function updateLive(id: string) {
     fitFrameTo(refs.frame, chromeRect.x, chromeRect.y, chromeRect.width, chromeRect.height, pi.slotRect ? 0 : pi.position.rotation);
   }
   img.setCoords();
+  if (refs.ghost) ensureCropVisible(id);
   // Render immediately (synchronous). requestRenderAll defers to the next rAF,
   // which (combined with object caching) is why slider changes only appeared
   // after a subsequent click — renderAll() paints them right away.
@@ -420,11 +531,23 @@ function recAspect(filename: string): { w: number; h: number } {
  *  - FREE photo / sticker → move/scale freely
  * Cover-clamped so a framed photo always fills its frame. Undo/redo supported.
  */
-function commitTransform(target: { pebbleId?: string; pebbleType?: string; width?: number; height?: number }) {
+/** Options for committing one object of a multi-selection as part of a batch. */
+type CommitOpts = {
+  /** Collect the command here (already executed) instead of pushing it to the
+   *  undo stack — the caller records the whole batch as ONE undo step. */
+  sink?: Command[];
+  /** Never treat a frame move as drag-to-swap (group moves). */
+  noSwap?: boolean;
+};
+
+function commitTransform(target: { pebbleId?: string; pebbleType?: string; width?: number; height?: number }, opts: CommitOpts = {}) {
   if (!target.pebbleId) return;
   const id = target.pebbleId;
   const type = target.pebbleType;
   const o = target as unknown as { left: number; top: number; scaleX: number; scaleY: number; angle: number; width: number; height: number };
+  const record = (cmd: Command) => {
+    if (opts.sink) { cmd.execute(); opts.sink.push(cmd); } else history.run(cmd);
+  };
 
   // Stickers / decorations.
   if (type === 'decoration' && page.value) {
@@ -433,27 +556,36 @@ function commitTransform(target: { pebbleId?: string; pebbleType?: string; width
     const before = snapshotDeco(id)!;
     const after: Geom = { x: o.left, y: o.top, width: (o.width || before.width) * o.scaleX, height: (o.height || before.height) * o.scaleY, rotation: o.angle };
     const set = (g: Geom) => { Object.assign(deco.position, g); const fo = fabricById(id); if (fo) { fo.set({ left: g.x, top: g.y, angle: g.rotation }); canvas?.requestRenderAll(); } project.markDirty(); };
-    history.run({ type: 'transform', description: 'Move sticker', execute: () => set(after), undo: () => set(before) });
+    record({ type: 'transform', description: 'Move sticker', execute: () => set(after), undo: () => set(before) });
     return;
   }
 
-  // Text blocks (incl. proverbs): move / scale (→ font size) / rotate.
+  // Text blocks (incl. proverbs): move / scale (→ font size) / rotate, and the
+  // CONTENT typed inline on the canvas (double-click → edit; Fabric fires
+  // object:modified on exit when the text changed). Without writing the content
+  // back, the rebuild below re-drew the old text and the edit was lost.
   if (type === 'text' && page.value) {
     const tb = page.value.textBlocks.find((t) => t.id === id);
     if (!tb) return;
     const sx = o.scaleX || 1; const sy = o.scaleY || 1;
-    const before = { x: tb.position.x, y: tb.position.y, rotation: tb.position.rotation, width: tb.position.width, fontSize: tb.style.fontSize };
+    const liveText = (target as { text?: unknown }).text;
+    // The canvas shows the text-transformed string (e.g. UPPERCASE); only a real
+    // edit replaces the stored content.
+    const edited = typeof liveText === 'string' && !tb.style.curve
+      && liveText !== displayText(tb.content, tb.style.textTransform);
+    const before = { x: tb.position.x, y: tb.position.y, rotation: tb.position.rotation, width: tb.position.width, fontSize: tb.style.fontSize, content: tb.content };
     const after = {
       x: o.left, y: o.top, rotation: o.angle,
       width: Math.max(20, (o.width || tb.position.width) * sx),
       fontSize: Math.max(6, Math.round(tb.style.fontSize * sy)),
+      content: edited ? (liveText as string) : tb.content,
     };
     const apply = (s: typeof before) => {
       tb.position.x = s.x; tb.position.y = s.y; tb.position.rotation = s.rotation;
-      tb.position.width = s.width; tb.style.fontSize = s.fontSize;
+      tb.position.width = s.width; tb.style.fontSize = s.fontSize; tb.content = s.content;
       project.markDirty(); editor.requestRender();
     };
-    history.run({ type: 'transform', description: 'Move text', execute: () => apply(after), undo: () => apply(before) });
+    record({ type: 'transform', description: edited ? 'Edit text' : 'Move text', execute: () => apply(after), undo: () => apply(before) });
     return;
   }
 
@@ -480,7 +612,7 @@ function commitTransform(target: { pebbleId?: string; pebbleType?: string; width
       // Dropped on ANOTHER cell → swap the two photos' frames (drag-to-swap).
       const cx = o.left + frame.width / 2; const cy = o.top + frame.height / 2;
       const outsideOwn = cx < frame.x || cx > frame.x + frame.width || cy < frame.y || cy > frame.y + frame.height;
-      const target = outsideOwn ? cellAtPoint(cx, cy, pi.id) : null;
+      const target = outsideOwn && !opts.noSwap ? cellAtPoint(cx, cy, pi.id) : null;
       setSwapHighlight(null);
       if (target) { swapCells(pi.id, target.id); return; }
       // Move the whole cell — auto-fit follows the frame; manual box moves too.
@@ -507,20 +639,89 @@ function commitTransform(target: { pebbleId?: string; pebbleType?: string; width
 
   const after = { pos: { ...pos }, frame: frame ? { ...frame } : null, poly: poly ? poly.map((p) => ({ ...p })) : null, manual: pi.manual };
   const restore = (s: typeof before) => {
-    Object.assign(pos, s.pos);
-    if (frame && s.frame) Object.assign(frame, s.frame);
-    if (poly && s.poly) s.poly.forEach((p, i) => { poly[i].x = p.x; poly[i].y = p.y; });
-    pi.manual = s.manual;
+    // Re-resolve the image: drag-to-swap (and its undo) REPLACES position /
+    // slotRect / clipPolygon objects, so the ones captured above can be
+    // detached by the time this undo/redo runs (it then silently did nothing).
+    const cur = project.findImage(id)?.image ?? pi;
+    Object.assign(cur.position, s.pos);
+    if (s.frame) { if (cur.slotRect) Object.assign(cur.slotRect, s.frame); else cur.slotRect = { ...s.frame }; }
+    if (s.poly && cur.clipPolygon) s.poly.forEach((p, i) => { const q = cur.clipPolygon![i]; if (q) { q.x = p.x; q.y = p.y; } });
+    cur.manual = s.manual;
     project.markDirty(); updateLive(id);
     // Decorative frames + mask outlines must regenerate at the new size (no stretch).
-    if (pi.border?.style === 'pattern' || pi.maskId) editor.requestRender();
+    if (cur.border?.style === 'pattern' || cur.maskId) editor.requestRender();
   };
-  history.run({
+  record({
     type: 'transform',
     description: type === 'frame' ? 'Adjust cell' : frame ? 'Adjust photo' : 'Move photo',
     execute: () => restore(after),
     undo: () => restore(before),
   });
+}
+
+// ---- Multi-selection (shift-click / marquee) ---------------------------------
+type Movable = { pebbleId?: string; pebbleType?: string; pebbleGhost?: boolean; width: number; height: number };
+
+function isActiveSelection(t: unknown): t is ActiveSelection {
+  return t instanceof ActiveSelection;
+}
+
+/**
+ * A member's ABSOLUTE page geometry while it sits inside an ActiveSelection
+ * (whose children hold coordinates relative to the selection). Same numbers
+ * Fabric gives the object when the selection is dissolved.
+ */
+function absoluteGeom(obj: FabricObject): Movable & { left: number; top: number; scaleX: number; scaleY: number; angle: number } {
+  const m = obj.calcTransformMatrix();
+  const d = util.qrDecompose(m);
+  const dim = obj._getNonTransformedDimensions();
+  const tl = new Point(-dim.x / 2, -dim.y / 2).transform(m);
+  const tag = obj as unknown as Movable;
+  return {
+    pebbleId: tag.pebbleId, pebbleType: tag.pebbleType, pebbleGhost: tag.pebbleGhost,
+    width: obj.width, height: obj.height,
+    left: tl.x, top: tl.y, scaleX: d.scaleX, scaleY: d.scaleY, angle: d.angle,
+  };
+}
+
+/** Live follow for every member of a multi-selection being dragged/scaled. */
+function syncSelectionLive(sel: ActiveSelection) {
+  for (const ch of sel.getObjects()) syncGestureLive(absoluteGeom(ch) as never);
+}
+
+/**
+ * Persist a multi-selection move/resize/rotate. Fabric fires object:modified
+ * on the ActiveSelection itself (no pebbleId), so the members were never
+ * written to the model and snapped back on the next render — the "multi-select
+ * resize doesn't apply" bug. Dissolve the selection (children get their
+ * absolute geometry back), commit every member as ONE undo step, then restore
+ * the multi-selection so the user can keep adjusting.
+ */
+function commitSelection(sel: ActiveSelection) {
+  if (!canvas) return;
+  const members = sel.getObjects().filter((m) => canvas!.getObjects().includes(m));
+  if (!members.length) return; // canvas rebuilt in between — nothing live to commit
+  suppressSel = true;
+  if (canvas.getActiveObject() === sel) canvas.discardActiveObject();
+  else sel.removeAll(); // already replaced: still hand members back their absolute geometry
+  suppressSel = false;
+  const cmds: Command[] = [];
+  for (const m of members) commitTransform(m as never, { sink: cmds, noSwap: true });
+  if (cmds.length) {
+    history.run({
+      type: 'transform',
+      description: `Transform ${cmds.length} items`,
+      execute: () => cmds.forEach((c) => c.execute()),
+      undo: () => [...cmds].reverse().forEach((c) => c.undo()),
+    });
+  }
+  const live = members.filter((m) => canvas!.getObjects().includes(m) && m.selectable);
+  if (live.length > 1) {
+    suppressSel = true;
+    canvas.setActiveObject(new ActiveSelection(live, { canvas }));
+    suppressSel = false;
+  }
+  canvas.requestRenderAll();
 }
 
 // ---- Drag-to-swap between cells ---------------------------------------------
@@ -599,6 +800,14 @@ function syncGestureLive(target: { pebbleId?: string; pebbleType?: string }) {
   if (!refs || !found) return;
   const pi = found.image;
   const o = target as unknown as { left: number; top: number; scaleX: number; scaleY: number; angle: number; width: number; height: number };
+
+  if ((target as { pebbleGhost?: boolean }).pebbleGhost) {
+    // Crop mode: the clipped photo follows the ghost the user is dragging/zooming.
+    const img = refs.img as unknown as { set: (v: object) => void; setCoords: () => void; dirty?: boolean };
+    img.set({ left: o.left, top: o.top, scaleX: o.scaleX, scaleY: o.scaleY });
+    img.setCoords(); img.dirty = true;
+    return;
+  }
 
   if (target.pebbleType === 'frame' && pi.slotRect) {
     // Live frame rect from the handle's in-gesture geometry.
@@ -692,9 +901,10 @@ function bindEvents() {
   if (!canvas) return;
   canvas.on('selection:created', (e) => { if (!suppressSel) syncSelection(e.selected?.[0]); });
   canvas.on('selection:updated', (e) => { if (!suppressSel) syncSelection(e.selected?.[0]); });
-  canvas.on('object:moving', (e) => { if (e.target) syncGestureLive(e.target as never); });
-  canvas.on('object:scaling', (e) => { if (e.target) syncGestureLive(e.target as never); });
-  canvas.on('object:rotating', (e) => { if (e.target) syncGestureLive(e.target as never); });
+  const live = (t: unknown) => { if (isActiveSelection(t)) syncSelectionLive(t); else if (t) syncGestureLive(t as never); };
+  canvas.on('object:moving', (e) => live(e.target));
+  canvas.on('object:scaling', (e) => live(e.target));
+  canvas.on('object:rotating', (e) => live(e.target));
   canvas.on('mouse:up', () => setSwapHighlight(null)); // never leave a stale swap highlight
   canvas.on('selection:cleared', () => {
     if (suppressSel) return;
@@ -702,7 +912,13 @@ function bindEvents() {
     // Leaving an object also exits crop mode.
     if (editor.cropImageId) { editor.cropImageId = null; editor.requestRender(); }
   });
-  canvas.on('object:modified', (e) => { if (e.target) commitTransform(e.target as never); });
+  canvas.on('object:modified', (e) => {
+    // ⚠ Deferred: dissolving the selection INSIDE its own object:modified
+    // re-enters Fabric's _finalizeCurrentTransform (→ object:modified again →
+    // stack overflow). Let Fabric finish the mouse-up first.
+    if (isActiveSelection(e.target)) { const sel = e.target; setTimeout(() => commitSelection(sel), 0); }
+    else if (e.target) commitTransform(e.target as never);
+  });
   // Double-click a framed photo to adjust it inside its cell (pan/zoom); again to exit.
   canvas.on('mouse:dblclick', (e) => {
     const t = e.target as unknown as { pebbleId?: string; pebbleType?: string } | undefined;
@@ -725,8 +941,11 @@ function syncSelection(obj: unknown) {
 function toAlbumCoords(clientX: number, clientY: number): { x: number; y: number } {
   if (!el.value) return { x: 0, y: 0 };
   const rect = el.value.getBoundingClientRect();
-  const z = fitScale() * editor.zoom;
-  return { x: (clientX - rect.left) / z, y: (clientY - rect.top) / z };
+  // Live viewport (crop mode may zoom out and offset the page; identity offset otherwise).
+  const vt = canvas?.viewportTransform;
+  const z = vt ? vt[0] : fitScale() * editor.zoom;
+  const ox = vt ? vt[4] : 0; const oy = vt ? vt[5] : 0;
+  return { x: (clientX - rect.left - ox) / z, y: (clientY - rect.top - oy) / z };
 }
 
 /** Add a free-floating image (from a bin drag) at the drop point. `look` is the
@@ -848,7 +1067,7 @@ watch(() => editor.compareOriginal, (on) => {
 <template>
   <div ref="wrap" class="relative flex-1 flex items-center justify-center overflow-auto bg-pebble-bg"
        @dragover.prevent @drop="onDrop">
-    <div class="shadow-2xl shadow-black/50">
+    <div :class="editor.cropImageId ? '' : 'shadow-2xl shadow-black/50'">
       <canvas ref="el" />
     </div>
     <div v-if="loadingCount > 0" class="absolute top-4 left-1/2 -translate-x-1/2 pa-chip">Rendering…</div>
