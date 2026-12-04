@@ -37,6 +37,9 @@ import { SlideshowPlaylist, recordSlideshow, cancelRecording, slideshowTotalSec,
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { runExport } from '@/engine/exportEngine';
 import type { MusicTrack } from '@shared/ipc.types';
+import { useResizablePanel } from '@/composables/useResizablePanel';
+import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
+import { useUiPref } from '@/composables/useUiPref';
 import { useAddPhoto } from '@/composables/useAddPhoto';
 import { MOD, isTextEntry, isRangeInput } from '@/composables/keyboard';
 
@@ -315,6 +318,10 @@ function pokeChrome() {
 function holdChrome(on: boolean) { chromeHeld = on; pokeChrome(); }
 watch(previewMode, (on) => { if (on) pokeChrome(); else if (chromeTimer) clearTimeout(chromeTimer); });
 
+const rightPanel = useResizablePanel();
+const trayCollapsed = useUiPref<boolean>('albumTrayCollapsed', false);
+function pickTrayTab(v: string) { editor.bottomPanel = v as typeof editor.bottomPanel; trayCollapsed.value = false; }
+
 function onKey(e: KeyboardEvent) {
   // The Erase/restore studio is modal and owns the keyboard (its own undo/Esc/
   // Space) — page shortcuts must not fire underneath it.
@@ -422,16 +429,17 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
         <AlbumCanvas />
 
         <!-- Album-wide tray -->
-        <div class="h-48 shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col">
+        <div :class="['shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48']">
           <div class="flex items-center border-b border-pebble-border shrink-0">
             <span class="pa-section pl-3 pr-1">Album</span>
-            <AppTabs :model-value="editor.bottomPanel ?? 'images'" :tabs="BOTTOM_TABS" class="!border-b-0" @update:model-value="(v) => (editor.bottomPanel = v as typeof editor.bottomPanel)" />
+            <AppTabs :model-value="editor.bottomPanel ?? 'images'" :tabs="BOTTOM_TABS" class="!border-b-0" @update:model-value="pickTrayTab" />
             <button type="button" class="pa-btn !h-7 ml-auto mr-2"
                     title="Re-flow every page with smart layouts (asks first)" @click="regenerateAlbum">
               <AppIcon name="sparkles" :size="14" />Re-generate album
             </button>
+            <AppIconButton class="mr-1.5 shrink-0" size="sm" :icon="trayCollapsed ? 'chevron-up' : 'chevron-down'" :label="trayCollapsed ? 'Show album tray' : 'Hide album tray'" placement="top" @click="trayCollapsed = !trayCollapsed" />
           </div>
-          <div class="flex-1 overflow-hidden">
+          <div v-show="!trayCollapsed" class="flex-1 overflow-hidden">
             <ImageStrip v-if="editor.bottomPanel === 'images'" />
             <ThemePanel v-else-if="editor.bottomPanel === 'themes'" />
           </div>
@@ -439,7 +447,8 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
       </section>
 
       <!-- Right panel: the selection's properties, else the page -->
-      <aside class="w-[304px] shrink-0 bg-pebble-surface border-l border-pebble-border">
+      <aside class="relative shrink-0 bg-pebble-surface border-l border-pebble-border" :style="{ width: rightPanel.width.value + 'px' }">
+        <PanelResizeHandle :panel="rightPanel" />
         <TextPropertiesPanel v-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'text'" />
         <PropertiesPanel v-else-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'image'" />
         <PagePanel v-else v-model:tab="pageTab" />

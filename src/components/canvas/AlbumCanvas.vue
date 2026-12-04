@@ -1000,10 +1000,19 @@ onMounted(() => {
   bindEvents();
   void render();
   window.addEventListener('resize', applyZoom);
+  // Refit when the canvas AREA changes without a window resize (bottom tray
+  // collapsed/expanded, right panel dragged wider/narrower). rAF-coalesced.
+  if (wrap.value && typeof ResizeObserver !== 'undefined') {
+    let raf = 0;
+    resizeObs = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { applyZoom(); canvas?.requestRenderAll(); }); });
+    resizeObs.observe(wrap.value);
+  }
 });
 
+let resizeObs: ResizeObserver | null = null;
 onBeforeUnmount(() => {
   window.removeEventListener('resize', applyZoom);
+  resizeObs?.disconnect(); resizeObs = null;
   canvas?.dispose();
 });
 

@@ -46,6 +46,8 @@ import { defaultEffects } from '@/engine/collageComposer';
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { clearImageCache } from '@/engine/imageLoader';
 import type { AlbumPage, ImageRecord, Orientation, PageImage, PebbleProject } from '@shared/pebble.types';
+import { useResizablePanel } from '@/composables/useResizablePanel';
+import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -60,6 +62,7 @@ const router = useRouter();
 const app = useAppStore();
 const project = useProjectStore();
 const editor = useEditorStore();
+const rightPanel = useResizablePanel();
 const history = useHistoryStore();
 const { adding, addPhotos } = useAddPhoto();
 
@@ -354,7 +357,8 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- Right: per-object properties / layers (reused) -->
-        <aside class="w-[304px] shrink-0 bg-pebble-surface border-l border-pebble-border">
+        <aside class="relative shrink-0 bg-pebble-surface border-l border-pebble-border" :style="{ width: rightPanel.width.value + 'px' }">
+          <PanelResizeHandle :panel="rightPanel" />
           <TextPropertiesPanel v-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'text'" />
           <PropertiesPanel v-else-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'image'" />
           <PagePanel v-else v-model:tab="pageTab" variant="photo" />

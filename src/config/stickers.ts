@@ -159,3 +159,35 @@ export async function loadStickerDims(id: string): Promise<{ w: number; h: numbe
   }
   return { w: s.w, h: s.h };
 }
+
+/**
+ * English names for emoji / glyph stickers, used ONLY by the Design-tab search
+ * (an emoji has no label). Covers the general set and every theme's picks;
+ * keys have the U+FE0F variation selector stripped — look up with `emojiName`.
+ * An unnamed glyph is still found by typing the character itself.
+ */
+const EMOJI_NAMES: Record<string, string> = {
+  '|': 'line bar divider', '§': 'section sign', '—': 'dash line divider', '•': 'dot bullet', '／': 'slash',
+  '■': 'square solid', '▢': 'square outline', '▲': 'triangle solid', '△': 'triangle outline',
+  '◆': 'diamond solid', '♦': 'diamond', '❖': 'diamond ornament', '○': 'circle ring outline',
+  '●': 'circle dot solid', '◦': 'small circle dot', '◷': 'clock time', '✕': 'cross x', '✛': 'plus cross',
+  '★': 'star solid', '⭐': 'star', '✦': 'four point star sparkle', '✶': 'six point star', '✨': 'sparkles glitter',
+  '☀': 'sun sunny summer', '☼': 'sun', '☁': 'cloud sky', '🌙': 'moon crescent night', '🌈': 'rainbow',
+  '⚡': 'lightning bolt', '⛰': 'mountain hiking', '🌊': 'wave sea ocean beach', '☕': 'coffee cup tea',
+  '♛': 'crown queen', '👑': 'crown king queen royal', '✄': 'scissors', '✈': 'airplane plane travel flight',
+  '✉': 'envelope letter mail', '❀': 'flower blossom', '❤': 'red heart love', '🤍': 'white heart love',
+  '💗': 'pink heart love', '💛': 'yellow heart love', '💜': 'purple heart love',
+  '🌰': 'chestnut autumn', '🌱': 'seedling sprout plant', '🌷': 'tulip flower', '🌸': 'cherry blossom flower',
+  '🌹': 'rose flower', '🌻': 'sunflower flower', '🌾': 'wheat harvest', '🌿': 'herb leaves greenery',
+  '🍁': 'maple leaf autumn fall', '🍂': 'fallen leaves autumn fall', '🍃': 'leaves wind greenery',
+  '💐': 'bouquet flowers', '🦋': 'butterfly', '🕊': 'dove peace bird', '🎀': 'ribbon bow',
+  '🎂': 'birthday cake', '🎈': 'balloon party', '🎉': 'party popper celebration confetti', '🎊': 'confetti ball party',
+  '🥂': 'toast champagne glasses cheers', '🎓': 'graduation cap', '🏅': 'medal award', '💍': 'ring wedding engagement',
+  '🎬': 'clapper film movie', '📷': 'camera photo', '📜': 'scroll paper', '🕰': 'mantel clock time',
+  '🗺': 'map travel', '🧭': 'compass travel', '🏡': 'house home garden', '🤗': 'hug hugging smile',
+};
+
+/** English name of an emoji sticker for search ('' when unnamed). */
+export function emojiName(emoji: string): string {
+  return EMOJI_NAMES[emoji.replace(/️/g, '')] ?? '';
+}

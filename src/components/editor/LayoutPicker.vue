@@ -44,7 +44,9 @@ function applyLayout(layoutId: string) {
   <div class="p-3 overflow-auto">
     <div class="pa-section mb-1">Page layout</div>
     <p class="pa-hint mb-2.5">Pick a template — this page's photos are re-flowed into its frames.</p>
-    <div class="grid grid-cols-3 gap-2">
+    <!-- auto-fill so a wider panel shows MORE layouts. Math: content width 304-24 = 280px,
+         gap 8px; 3 cols need 3m+16 <= 280 and 4 cols 4m+24 > 280 => m in (64, 88]; min 84px. -->
+    <div class="grid gap-2" style="grid-template-columns: repeat(auto-fill, minmax(84px, 1fr))">
       <button v-for="l in LAYOUTS" :key="l.id" type="button" @click="applyLayout(l.id)" :title="l.name"
               :class="['pa-tile p-1.5 text-left', project.pages[editor.activePageIndex]?.layoutId === l.id ? 'is-active' : '']">
         <div class="relative aspect-[3/2] bg-pebble-bg rounded-sm mb-1 overflow-hidden">

@@ -37,6 +37,9 @@ import themesJson from '@/config/themes.json';
 import type { ImageRecord, Orientation, PebbleProject } from '@shared/pebble.types';
 import type { CollageSession } from '@shared/ipc.types';
 import type { LayoutTemplate } from '@shared/layout.types';
+import { useResizablePanel } from '@/composables/useResizablePanel';
+import { useUiPref } from '@/composables/useUiPref';
+import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppDropdown from '@/components/ui/AppDropdown.vue';
 import AppColorPicker from '@/components/ui/AppColorPicker.vue';
@@ -59,6 +62,10 @@ const app = useAppStore();
 const c = useCollageStore();
 const project = useProjectStore();
 const editor = useEditorStore();
+const rightPanel = useResizablePanel();
+// Bottom tray collapse — shared with the album editor (per-machine view state).
+const trayCollapsed = useUiPref<boolean>('albumTrayCollapsed', false);
+function pickTrayTab(v: string) { editor.bottomPanel = v as typeof editor.bottomPanel; trayCollapsed.value = false; }
 const history = useHistoryStore();
 
 const layouts = layoutsJson as LayoutTemplate[];
@@ -434,10 +441,14 @@ onBeforeUnmount(() => {
             <span class="flex-1 min-w-0 text-right pa-hint truncate">Drag to move · handles to resize · double-click a photo to crop inside its frame</span>
           </div>
           <AlbumCanvas />
-          <div class="h-48 shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col">
-            <AppTabs :model-value="editor.bottomPanel === 'themes' ? 'themes' : 'images'" :tabs="TRAY_TABS"
-                     @update:model-value="v => editor.bottomPanel = v" />
-            <div class="flex-1 overflow-hidden">
+          <div :class="['shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48']">
+            <div class="flex items-center border-b border-pebble-border shrink-0">
+              <AppTabs :model-value="editor.bottomPanel === 'themes' ? 'themes' : 'images'" :tabs="TRAY_TABS" class="!border-b-0"
+                       @update:model-value="pickTrayTab" />
+              <AppIconButton class="ml-auto mr-1.5 shrink-0" size="sm" :icon="trayCollapsed ? 'chevron-up' : 'chevron-down'"
+                             :label="trayCollapsed ? 'Show album tray' : 'Hide album tray'" placement="top" @click="trayCollapsed = !trayCollapsed" />
+            </div>
+            <div v-show="!trayCollapsed" class="flex-1 overflow-hidden">
               <ImageStrip v-if="editor.bottomPanel === 'images'" />
               <ThemePanel v-else-if="editor.bottomPanel === 'themes'" />
             </div>
@@ -445,7 +456,8 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- Right: per-object properties / page design (reused) -->
-        <aside class="w-[304px] shrink-0 bg-pebble-surface border-l border-pebble-border">
+        <aside class="relative shrink-0 bg-pebble-surface border-l border-pebble-border" :style="{ width: rightPanel.width.value + 'px' }">
+          <PanelResizeHandle :panel="rightPanel" />
           <TextPropertiesPanel v-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'text'" />
           <PropertiesPanel v-else-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'image'" />
           <PagePanel v-else v-model:tab="pageTab" />

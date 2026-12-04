@@ -18,14 +18,26 @@ import AppSegmented from '@/components/ui/AppSegmented.vue';
 import AppTabs from '@/components/ui/AppTabs.vue';
 import { defaultEffects, boxForFit } from '@/engine/collageComposer';
 import { BORDER_FRAME_GROUPS } from '@/engine/borderFrames';
+import { borderFramePreview, FRAME_PREVIEW_ASPECT } from '@/engine/decoPreview';
+import CollapsibleSection from '@/components/ui/CollapsibleSection.vue';
+import HoverPreview from '@/components/ui/HoverPreview.vue';
+import { useCollapseState } from '@/components/ui/useCollapseState';
+import { useHoverPreview } from '@/components/ui/useHoverPreview';
 import { FILTER_PRESETS, buildEffectsFilters } from '@/engine/fabricFilters';
 import { MASKS, maskPathData } from '@/engine/maskShapes';
-import { generatePresetThumbs } from '@/engine/presetThumbs';
+import { generatePresetThumbs, PRESET_THUMB_SOURCE } from '@/engine/presetThumbs';
 import { loadImageDataUrl } from '@/engine/imageLoader';
 import type { MaskId } from '@shared/pebble.types';
 
 const project = useProjectStore();
 const editor = useEditorStore();
+// Frame tab: collapsible Elegant/Classic frame-style groups (open by default,
+// remembered per machine) + a hover/focus preview of each frame style drawn in
+// the photo's current border colour. View-only — no file format change.
+const frameGroups = useCollapseState('frameStyleCollapsed');
+const rootEl = ref<HTMLElement | null>(null);
+const framePreview = useHoverPreview((id) => borderFramePreview(
+  id, img.value?.border?.color || project.theme?.colors.accent || '#B8945A', project.theme?.colors.background || '#FFFFFF'));
 const tab = ref<'transform' | 'adjust' | 'filters' | 'border' | 'shadow' | 'caption'>('transform');
 const TABS = [
   { id: 'transform', label: 'Move', icon: 'move' },
@@ -185,9 +197,10 @@ watch(
   async ([filename, t]) => {
     if (!filename || t !== 'filters' || !project.meta) return;
     try {
-      const small = await loadImageDataUrl(project.meta.sourceFolder, filename, 200);
-      presetThumbs.value = await generatePresetThumbs(filename, small, FILTER_PRESETS.map((p) => p.id));
-    } catch { presetThumbs.value = {}; }
+      const small = await loadImageDataUrl(project.meta.sourceFolder, filename, PRESET_THUMB_SOURCE);
+      const thumbs = await generatePresetThumbs(filename, small, FILTER_PRESETS.map((p) => p.id));
+      if (img.value?.filename === filename) presetThumbs.value = thumbs; // ignore a photo the user already left
+    } catch { if (img.value?.filename === filename) presetThumbs.value = {}; }
   },
   { immediate: true },
 );
@@ -245,7 +258,7 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
 </script>
 
 <template>
-  <div v-if="img" class="flex flex-col h-full">
+  <div v-if="img" ref="rootEl" class="flex flex-col h-full">
     <!-- What is selected -->
     <header class="pl-1.5 pr-3 h-12 shrink-0 border-b border-pebble-border flex items-center gap-1.5">
       <AppIconButton icon="chevron-left" label="Back to page" @click="back" />
@@ -403,7 +416,10 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
             {{ c.label }}
           </button>
         </div>
-        <div class="grid grid-cols-3 gap-1.5">
+        <!-- Auto-fill grids keep today's columns at the default 304px panel (content
+             ≈ 280px: cols = floor((280 + gap) / (min + gap))) and add more when wider.
+             gap 6: 3 cols need min in (65.5, 89.3] → 80px. -->
+        <div class="grid gap-1.5" style="grid-template-columns: repeat(auto-fill, minmax(80px, 1fr))">
           <button v-for="p in visiblePresets" :key="p.id" type="button" @click="setFilter(p.id)"
                   :class="['pa-tile overflow-hidden text-left', img.effects.filter === p.id ? 'is-active' : '']">
             <div class="aspect-square bg-pebble-bg">
@@ -427,7 +443,8 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
       <template v-else-if="tab === 'border'">
         <section class="space-y-1.5">
           <div class="pa-section">Shape mask</div>
-          <div class="grid grid-cols-5 gap-1">
+          <!-- gap 4: 5 cols need min in (43.3, 52.8] → 48px (see the filter grid note). -->
+          <div class="grid gap-1" style="grid-template-columns: repeat(auto-fill, minmax(48px, 1fr))">
             <!-- Previews are drawn from the REAL mask geometry (maskPathData), so every
                  tile has the same weight and shows the shape the photo will get. -->
             <button type="button" @click="setMask(null)" aria-label="No mask"
@@ -478,15 +495,17 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
             <template v-else>
               <div>
                 <div class="pa-label mb-1">Frame style</div>
-                <template v-for="g in BORDER_FRAME_GROUPS" :key="g.name">
-                  <div class="pa-hint mt-1.5 mb-1">{{ g.name }}</div>
-                  <div class="grid grid-cols-3 gap-1.5">
+                <!-- gap 6: 3 cols need min in (65.5, 89.3] → 80px (see the filter grid note). -->
+                <CollapsibleSection v-for="g in BORDER_FRAME_GROUPS" :key="g.name" level="group" :title="g.name" :count="g.frames.length"
+                                    :open="frameGroups.isOpen(g.name)" class="mt-0.5" @toggle="frameGroups.toggle(g.name)">
+                  <div class="grid gap-1.5 pb-1" style="grid-template-columns: repeat(auto-fill, minmax(80px, 1fr))">
                     <button v-for="bf in g.frames" :key="bf.id" type="button" @click="pickFrame(bf.id)"
+                            v-bind="framePreview.bind(bf.id, bf.label)"
                             :class="['pa-tile px-1 py-2 text-2xs leading-tight', img.border.frameId === bf.id ? 'is-active' : '']">
                       {{ bf.label }}
                     </button>
                   </div>
-                </template>
+                </CollapsibleSection>
               </div>
               <AppSlider label="Thickness" :min="6" :max="120" v-model="img.border.width" unit="px" @update:model-value="touch" />
               <AppColorPicker label="Colour" v-model="img.border.color" @update:model-value="touchNow" />
@@ -526,6 +545,9 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
         </section>
       </template>
     </div>
+
+    <!-- Frame-style hover preview (teleported to <body>). -->
+    <HoverPreview :state="framePreview.state" :boundary="rootEl" :aspect="FRAME_PREVIEW_ASPECT" />
   </div>
 </template>
 

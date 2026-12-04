@@ -232,7 +232,9 @@ const { adding, addPhotos } = useAddPhoto();
         <div v-if="notPlaced.length">
           <div class="pa-section !text-pebble-warning mb-1">Not placed ({{ notPlaced.length }})</div>
           <p class="pa-hint mb-2">Assigned to this page but not in the layout. Click one to place it.</p>
-          <div class="grid grid-cols-4 gap-1.5">
+          <!-- auto-fill so a wider panel shows MORE thumbs. Math: content width 304-24 = 280px,
+               gap 6px; 4 cols need 4m+18 <= 280 and 5 cols 5m+24 > 280 => m in (51.2, 65.5]; min 64px. -->
+          <div class="grid gap-1.5" style="grid-template-columns: repeat(auto-fill, minmax(64px, 1fr))">
             <button v-for="pi in notPlaced" :key="pi.id" class="relative rounded overflow-hidden aspect-square ring-1 ring-pebble-warning/50 hover:ring-2 hover:ring-pebble-warning transition-shadow" @click="placeExisting(pi)" :title="pi.filename">
               <img v-if="src(pi)" :src="src(pi)" class="w-full h-full object-cover opacity-80" />
               <div v-else class="w-full h-full bg-pebble-surface-2 animate-pulse" />
