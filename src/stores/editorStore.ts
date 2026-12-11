@@ -33,6 +33,12 @@ export const useEditorStore = defineStore('editor', () => {
   const activePageIndex = ref(0);
   const selectedObjectId = ref<string | null>(null);
   const selectedType = ref<'image' | 'text' | 'decoration' | null>(null);
+  /**
+   * Model ids of EVERY object in the canvas selection (multi-select: shift-click
+   * / marquee). `selectedObjectId` stays the primary (first) one; panels that can
+   * act on many items at once (decoration colour) read this list.
+   */
+  const selectedIds = ref<string[]>([]);
   const zoom = ref(1);
   const tool = ref<ActiveTool>('select');
   const bottomPanel = ref<BottomPanel>('images');
@@ -66,7 +72,8 @@ export const useEditorStore = defineStore('editor', () => {
   function selectObject(id: string | null, type: typeof selectedType.value = 'image'): void {
     selectedObjectId.value = id;
     selectedType.value = id ? type : null;
-    if (!id) { cropMode.value = false; propertiesOpen.value = false; }
+    if (!id) { cropMode.value = false; propertiesOpen.value = false; selectedIds.value = []; }
+    else if (!selectedIds.value.includes(id)) selectedIds.value = [id];
   }
 
   function setPage(index: number): void {
@@ -163,7 +170,7 @@ export const useEditorStore = defineStore('editor', () => {
     liveUpdateRequest, requestLiveUpdate,
     effectsUpdateRequest, requestEffectsUpdate, compareOriginal,
     cutoutRequest, openCutout, closeCutout, setEraseMask, setFilterMask,
-    activePageIndex, selectedObjectId, selectedType, zoom, tool, bottomPanel,
+    activePageIndex, selectedObjectId, selectedType, selectedIds, zoom, tool, bottomPanel,
     cropMode, cropImageId, guides, crossDrag, isAnimatingPageTurn, hasSelection, zoomPercent,
     selectObject, setPage, setZoom, zoomIn, zoomOut, resetZoom, addGuide, clearGuides,
   };

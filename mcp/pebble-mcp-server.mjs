@@ -55,6 +55,28 @@ const LAYOUTS = readJsonSync(path.join(CONFIG_DIR, 'layouts.json'), []);
 const THEMES = readJsonSync(path.join(CONFIG_DIR, 'themes.json'), []);
 const PATTERNS = (readJsonSync(path.join(CONFIG_DIR, 'patterns.json'), { patterns: [] }).patterns) || [];
 const FONTS = (readJsonSync(path.join(CONFIG_DIR, 'fonts.json'), { fonts: [] }).fonts) || [];
+// Decoration art colour (tintable line-art stickers, frames & corners) — shared with the app.
+const ART = readJsonSync(path.join(CONFIG_DIR, 'artColors.json'), { gold: '#B8934F', goldFamily: [], tintableStickers: [], palette: [] });
+const TINTABLE_STICKERS = new Set(ART.tintableStickers || []);
+/** Art colour override from a decoration's params: { color: hex|null, finish }. */
+function artOverride(params) {
+  return { color: RF.normHex(params?.color), finish: params?.finish === 'flat' ? 'flat' : 'foil' };
+}
+/** Parse a `color` tool arg: "theme" / null / "" → null (follow theme); hex → hex; else throws. */
+function parseArtColorArg(v) {
+  if (v === null || v === '' || v === 'theme') return null;
+  if (!RF.normHex(v)) throw new Error(`color must be "theme" or a hex colour like "#b76e79", got "${v}".`);
+  return RF.normHex(v); // stored as canonical #rrggbb lower-case, like the app
+}
+/** Write color/finish args onto a decoration's params (undefined = keep). */
+function applyArtArgs(params, a) {
+  if (a.color !== undefined) { const c = parseArtColorArg(a.color); if (c) params.color = c; else delete params.color; }
+  if (a.finish !== undefined && a.finish !== null) {
+    if (a.finish !== 'foil' && a.finish !== 'flat') throw new Error('finish must be "foil" or "flat".');
+    if (a.finish === 'flat') params.finish = 'flat'; else delete params.finish;
+  }
+  return params;
+}
 const FILTERS = ['none', 'auto_enhance', 'bw', 'noir', 'silver', 'sepia', 'vivid', 'muted', 'warm', 'warm_skin', 'cool', 'faded', 'dramatic', 'portrait_glow', 'lomo', 'chrome', 'fade', 'matte_film', 'cinematic', 'kodachrome', 'technicolor', 'polaroid', 'vintage', 'brownie'];
 /** Shape masks a photo can be clipped to — parsed from src/engine/maskShapes.ts (fallback: the known ten). */
 const MASK_IDS = RF.loadMaskIds();
@@ -396,6 +418,7 @@ const imageEl = (b64, mime, x, y, w, h, par, extra = '') => `<image x="${x}" y="
 /** FRONT layer: stickers (emoji / SVG / custom PNG) then text, as the app stacks them. */
 function buildOverlaySvg(proj, page, scale, W, H) {
   const parts = [];
+  const theme = themeById(proj.meta.theme);
   for (const d of (page.decorations || [])) {
     if (d.type !== 'sticker' || d.visible === false) continue;
     const x = d.position.x * scale; const y = d.position.y * scale;
@@ -411,7 +434,13 @@ function buildOverlaySvg(proj, page, scale, W, H) {
         if (b64) el = imageEl(b64, 'image/png', x, y, sw, sh, 'xMinYMin meet');
       } else if (d.params && d.params.svg) {
         const sf = stickerFile(d.params.svg);
-        const b64 = sf ? assetB64(sf.file) : null;
+        let b64 = sf ? assetB64(sf.file) : null;
+        // Tintable line art: override > theme art colour (colors.decor) > native gold (as the app).
+        if (b64 && sf.mime === 'image/svg+xml' && TINTABLE_STICKERS.has(d.params.svg)) {
+          const o = artOverride(d.params);
+          const color = o.color ?? RF.themeArtColor(theme) ?? (o.finish === 'flat' ? ART.gold : null);
+          if (color) b64 = Buffer.from(RF.recolorGoldSvg(Buffer.from(b64, 'base64').toString('utf-8'), color, o.finish, ART)).toString('base64');
+        }
         if (b64) el = imageEl(b64, sf.mime, x, y, sw, sh, 'xMinYMin meet');
       } else if (d.params && (d.params.emoji || d.params.glyph)) {
         el = `<text x="${x}" y="${y + sw * 0.9}" font-size="${sw}" fill="#000">${esc(d.params.emoji || d.params.glyph)}</text>`;
@@ -520,13 +549,18 @@ async function backgroundArtLayers(proj, page, theme, W, H) {
     }
     if (def?.type !== 'svg_overlay') continue;
     const raw = overlaySource(def); if (!raw) continue;
-    // Colour: decoration override (hex / theme.*) > catalog colour > theme accent; tint:false keeps the art's own colours.
+    // Colour: decoration override (hex / theme.*) > theme art colour (colors.decor) > catalog colour > theme accent;
+    // tint:false keeps the art's own colours, except recolor:"gold" art (gold foil recoloured like the stickers).
     let oc = typeof d.params?.color === 'string' ? d.params.color.trim() : '';
     if (oc.startsWith('theme.')) oc = RF.resolveColor(oc, theme);
-    const color = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(oc) ? oc : (def.color || accent);
+    const over = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(oc) ? oc : null;
+    const decor = RF.themeArtColor(theme);
+    const color = over ?? decor ?? (def.color || accent);
+    const finish = d.params?.finish === 'flat' ? 'flat' : 'foil';
+    const gold = def.tint === false && def.recolor === 'gold' && (over || decor || finish === 'flat') ? (over ?? decor ?? ART.gold) : undefined;
     const pl = RF.overlayPlacements(def, d.params, meta.albumWidth, meta.albumHeight);
     for (const it of pl.items) {
-      const b64 = Buffer.from(RF.overlaySvg(raw, color, { raw: def.tint === false, box: def.fit ? { w: it.w, h: it.h } : undefined })).toString('base64');
+      const b64 = Buffer.from(RF.overlaySvg(raw, color, { raw: def.tint === false, box: def.fit ? { w: it.w, h: it.h } : undefined, finish, gold, art: ART })).toString('base64');
       const x = it.left * (W / meta.albumWidth); const y = it.top * (H / meta.albumHeight);
       const w = it.w * (W / meta.albumWidth); const h = it.h * (H / meta.albumHeight);
       const g = `<g opacity="${it.opacity}" transform="translate(${x} ${y}) rotate(${it.angle})">${imageEl(b64, 'image/svg+xml', -it.ox * (W / meta.albumWidth), -it.oy * (H / meta.albumHeight), w, h, 'none')}</g>`;
@@ -1387,9 +1421,9 @@ tool('list_catalog', 'List valid ids for a catalog. kind: layouts | themes | pat
         });
         return [txt({ basis, hint: 'Put portrait photos in portrait slots and landscape in landscape slots. Use varied layouts — avoid repeating one layout more than twice in the album.', layouts })];
       }
-      case 'themes': return [txt(THEMES.map((t) => ({ id: t.id, name: t.name, accent: t.colors?.accent, fonts: t.fonts, proverbCategory: t.proverbCategory })))];
+      case 'themes': return [txt(THEMES.map((t) => ({ id: t.id, name: t.name, accent: t.colors?.accent, artColor: t.colors?.decor ?? null, fonts: t.fonts, proverbCategory: t.proverbCategory })))];
       case 'patterns': return [txt(PATTERNS.map((p) => ({ id: p.id, label: p.label, type: p.type })))];
-      case 'stickers': return [txt(listStickerIds())];
+      case 'stickers': return [txt({ stickers: listStickerIds(), tintable: listStickerIds().filter((id) => TINTABLE_STICKERS.has(id)), artPalette: ART.palette, note: 'tintable stickers (gold line art) take color: "theme" | hex (add_sticker / update_decoration); others keep their own colours.' })];
       case 'borderFrames': return [txt(BORDER_FRAMES)];
       case 'filters': return [txt(FILTERS)];
       case 'masks': return [txt(MASK_IDS)];
@@ -2520,10 +2554,7 @@ tool('copy_image_style', 'Copy the visual style (border, shadow, effects/filter,
 /** Validate + merge pattern appearance overrides into a decoration's `params` (null clears a key). */
 function applyPatternParams(def, params, a) {
   if (a.opacity !== undefined) { if (a.opacity === null) delete params.opacity; else params.opacity = clamp(Number(a.opacity), 0, 1); }
-  if (a.color !== undefined) {
-    if (a.color === null || a.color === '') delete params.color;
-    else { if (!RF_HEX.test(String(a.color))) throw new Error(`color must be a hex string like "#c9a227", got "${a.color}".`); params.color = String(a.color); }
-  }
+  applyArtArgs(params, { color: a.color, finish: a.finish });
   if (a.scale !== undefined) { if (a.scale === null) delete params.scale; else { const k = Number(a.scale); if (!(k > 0)) throw new Error('scale must be a positive multiplier (1 = catalog size).'); params.scale = k; } }
   if (a.positions !== undefined) {
     if (a.positions === null || (Array.isArray(a.positions) && !a.positions.length)) delete params.positions;
@@ -2541,17 +2572,18 @@ function applyPatternParams(def, params, a) {
 const RF_HEX = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const PATTERN_PARAM_PROPS = {
   opacity: { type: ['number', 'null'], description: 'Pattern opacity override 0..1 (null clears → catalog default).' },
-  color: { type: ['string', 'null'], description: 'Tint colour override, hex like "#c9a227" (null clears → theme accent).' },
+  color: { type: ['string', 'null'], description: 'Art colour: a hex like "#b76e79", or "theme" / null to follow the album theme\'s art colour (clears the override). Tintable art only (frames & corners, gold line-art stickers); gold-foil shading is kept for any colour. Palette: list_catalog stickers → artPalette.' },
+  finish: { type: ['string', 'null'], enum: ['foil', 'flat', null], description: 'Art finish: "foil" (default, shaded metallic) or "flat" (one solid colour).' },
   scale: { type: ['number', 'null'], description: 'Size multiplier on the catalog size/scaleFactor (1 = default, 1.5 = 50% bigger).' },
   positions: { type: ['array', 'null'], items: S.str, description: 'Subset of the pattern\'s positions to draw, e.g. ["top-left","bottom-right"] (corner/band patterns).' },
 };
 tool('add_pattern', 'Add a decorative page pattern (drawn BEHIND the photos). patternId from list_catalog patterns (e.g. bokeh_circles, confetti, floral_corner, scallop_border, triangles_scatter, linen_texture). Optional appearance overrides stored in the decoration\'s `params`: opacity (0..1), color (hex), scale (multiplier), positions (subset array). Returns the decoration id. Adding a pattern that is already on the page updates its params instead of duplicating. Tune later with update_decoration.',
   schema({ ...projProp, ...pageProp, patternId: S.str, ...PATTERN_PARAM_PROPS }, ['project', 'page', 'patternId']),
-  async ({ project, page, patternId, opacity, color, scale, positions }) => edit(project, (proj) => {
+  async ({ project, page, patternId, opacity, color, finish, scale, positions }) => edit(project, (proj) => {
     const def = PATTERNS.find((p) => p.id === patternId);
     if (!def) throw new Error(`Unknown patternId "${patternId}". See list_catalog patterns.`);
     const p = getPage(proj, page);
-    const over = { opacity, color, scale, positions };
+    const over = { opacity, color, finish, scale, positions };
     const existing = (p.decorations || []).find((d) => d.renderer === patternId);
     if (existing) {
       existing.params = applyPatternParams(def, existing.params || {}, over);
@@ -2638,7 +2670,7 @@ tool('add_shape', 'Add a LINE or SHAPE decoration — studio-album cross lines, 
     return [txt(`Added ${a.kind} shape ${geo}${d.params.behind ? ' (behind photos)' : ''} (decoration id ${d.id}). Tune with update_decoration.`)];
   }));
 
-tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (from get_page / add_sticker / add_pattern / add_shape). Shapes: any add_shape field (kind, x1..y2 for lines, x,y,width,height,rotation, color, strokeWidth, dash, gradient, fill, opacity, behind), scale (multiplies the size). Patterns: opacity (0..1), color (hex), scale (multiplier on catalog size), positions (subset) — stored in `params` (null clears an override); x,y,size,rotation do not apply to full-page patterns. Stickers: opacity, x, y (top-left, album px), size (height, album px; width follows aspect), scale (multiplies current size), rotation (degrees clockwise about the top-left).',
+tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (from get_page / add_sticker / add_pattern / add_shape). Shapes: any add_shape field (kind, x1..y2 for lines, x,y,width,height,rotation, color, strokeWidth, dash, gradient, fill, opacity, behind), scale (multiplies the size). Patterns: opacity (0..1), color (hex, or "theme" = follow the theme\'s art colour), finish ("foil" | "flat"), scale (multiplier on catalog size), positions (subset) — stored in `params` (null clears an override); x,y,size,rotation do not apply to full-page patterns. Stickers: opacity, x, y (top-left, album px), size (height, album px; width follows aspect), scale (multiplies current size), rotation (degrees clockwise about the top-left), and for tintable gold line art color (hex | "theme") + finish.',
   schema({ ...projProp, ...pageProp, decorationId: S.str, ...PATTERN_PARAM_PROPS, ...SHAPE_PROPS, color: PATTERN_PARAM_PROPS.color, opacity: PATTERN_PARAM_PROPS.opacity, scale: PATTERN_PARAM_PROPS.scale, size: { ...S.num, description: 'sticker: new height in album px (width keeps its aspect)' }, visible: S.bool }, ['project', 'page', 'decorationId']),
   async (a) => edit(a.project, (proj) => {
     const p = getPage(proj, a.page); const d = (p.decorations || []).find((x) => x.id === a.decorationId);
@@ -2652,7 +2684,9 @@ tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (
       return [txt(`Updated ${d.params.kind} shape ${a.decorationId}: ${Math.round(d.position.width)}×${Math.round(d.position.height)} at (${Math.round(d.position.x)}, ${Math.round(d.position.y)}), rotation ${Math.round(d.position.rotation)}°, params ${JSON.stringify(d.params)}, opacity ${d.opacity}.`)];
     }
     if (d.type === 'sticker') {
-      if (a.color !== undefined || a.positions !== undefined) throw new Error('color/positions apply to patterns, not stickers.');
+      if (a.positions !== undefined) throw new Error('positions apply to patterns, not stickers.');
+      if ((a.color !== undefined || (a.finish !== undefined && a.finish !== null)) && !TINTABLE_STICKERS.has(d.params?.svg)) throw new Error('This sticker keeps its own colours — color/finish only apply to tintable gold line-art stickers (list_catalog stickers → tintable).');
+      if (a.color !== undefined || a.finish !== undefined) d.params = applyArtArgs(d.params || {}, a);
       const pos = d.position;
       if (a.opacity !== undefined) d.opacity = clamp(Number(a.opacity ?? 1), 0, 1);
       if (a.size !== undefined) { const k = Number(a.size) / (pos.height || 1); pos.width = Math.round(pos.width * k); pos.height = Math.round(Number(a.size)); }
@@ -2660,7 +2694,7 @@ tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (
       if (a.x !== undefined) pos.x = a.x;
       if (a.y !== undefined) pos.y = a.y;
       if (a.rotation !== undefined) pos.rotation = a.rotation;
-      return [txt(`Updated sticker ${a.decorationId}: ${Math.round(pos.width)}×${Math.round(pos.height)} at (${Math.round(pos.x)}, ${Math.round(pos.y)}), rotation ${pos.rotation}, opacity ${d.opacity}.`)];
+      return [txt(`Updated sticker ${a.decorationId}: ${Math.round(pos.width)}×${Math.round(pos.height)} at (${Math.round(pos.x)}, ${Math.round(pos.y)}), rotation ${pos.rotation}, opacity ${d.opacity}${d.params?.color ? `, colour ${d.params.color}` : TINTABLE_STICKERS.has(d.params?.svg) ? ', colour: theme' : ''}${d.params?.finish === 'flat' ? ' (flat)' : ''}.`)];
     }
     const def = PATTERNS.find((x) => x.id === d.renderer);
     if (!def) throw new Error(`Decoration "${a.decorationId}" is not a pattern or sticker.`);
@@ -2682,9 +2716,9 @@ async function resolveCustomSticker(file) {
   return full;
 }
 
-tool('add_sticker', 'Add a sticker (in FRONT of the photos). Provide svg (an SVG sticker id from list_catalog stickers — placed at its true aspect ratio), OR emoji (a unicode glyph), OR file (a CUSTOM cutout sticker from list_custom_stickers, by name or path). x,y are album px (default centre); size is the height in album px.',
-  schema({ ...projProp, ...pageProp, svg: S.str, emoji: S.str, file: { ...S.str, description: 'Custom sticker name/path from list_custom_stickers' }, x: S.num, y: S.num, size: S.num }, ['project', 'page']),
-  async ({ project, page, svg, emoji, file, x, y, size }) => {
+tool('add_sticker', 'Add a sticker (in FRONT of the photos). Provide svg (an SVG sticker id from list_catalog stickers — placed at its true aspect ratio), OR emoji (a unicode glyph), OR file (a CUSTOM cutout sticker from list_custom_stickers, by name or path). x,y are album px (default centre); size is the height in album px. Tintable gold line-art stickers (list_catalog stickers → tintable) follow the theme\'s art colour by default; pass color (hex, or "theme") and/or finish ("foil" | "flat") to set it.',
+  schema({ ...projProp, ...pageProp, svg: S.str, emoji: S.str, file: { ...S.str, description: 'Custom sticker name/path from list_custom_stickers' }, x: S.num, y: S.num, size: S.num, color: PATTERN_PARAM_PROPS.color, finish: PATTERN_PARAM_PROPS.finish }, ['project', 'page']),
+  async ({ project, page, svg, emoji, file, x, y, size, color, finish }) => {
     const custom = file ? await resolveCustomSticker(file) : null;
     let cw = 100; let ch = 100;
     if (custom) { const meta = await sharp(custom).metadata(); cw = meta.width || 100; ch = meta.height || 100; }
@@ -2699,6 +2733,10 @@ tool('add_sticker', 'Add a sticker (in FRONT of the photos). Provide svg (an SVG
       } else { w = size || Math.round(m.albumHeight * 0.12); h = w; }
       const px = x ?? (m.albumWidth / 2 - w / 2); const py = y ?? (m.albumHeight / 2 - h / 2);
       const params = custom ? { file: custom } : svg ? { svg } : { emoji };
+      if (color !== undefined || (finish !== undefined && finish !== null)) {
+        if (!svg || !TINTABLE_STICKERS.has(svg)) throw new Error('color/finish only apply to tintable gold line-art stickers (list_catalog stickers → tintable).');
+        applyArtArgs(params, { color, finish });
+      }
       const id = randomUUID();
       p.decorations.push({ id, type: 'sticker', params, position: { x: px, y: py, width: w, height: h, rotation: 0 }, opacity: 1, blendMode: 'normal', zIndex: 400, visible: true, locked: false });
       return [txt(`Added ${custom ? `custom sticker ${path.basename(custom)}` : svg ? `sticker ${svg}` : `emoji ${emoji}`} at (${Math.round(px)}, ${Math.round(py)}), ${w}×${h} px (decoration id ${id}). Adjust with update_decoration.`)];

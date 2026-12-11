@@ -1,0 +1,29 @@
+{
+  "_doc": "Decoration art colour (stickers + frames & corners). Shared by the app (src/config/artColor.ts) and the MCP previews (mcp/render-fidelity.mjs). gold = the native gold the line-art stickers are drawn in (choosing it renders them byte-identical). goldFamily = every hex used by that gold foil art; only these are recoloured (pearls, greenery, cream fills keep their colours). tintableStickers = single-colour line-art stickers that can be recoloured. palette = the predefined swatches offered in the editor.",
+  "gold": "#B8934F",
+  "goldFamily": [
+    "#7A5C2A", "#8C6A32", "#9F7A3F", "#A07C3F", "#B08D57", "#B8934F", "#C9A563", "#C9A96E",
+    "#E3CD94", "#E8D39B", "#F4E6C0", "#F5E7C1", "#F6E7BC", "#F6E9C6", "#F7E8BE", "#F7EBC8"
+  ],
+  "tintableStickers": [
+    "arch_frame_line", "butterfly_line", "candle_taper", "chalice_host", "cross_fine", "cross_floral",
+    "dove_line", "flourish_divider", "gold_leaf_sprig", "hairline_divider_dot", "hearts_linked",
+    "ihs_monogram", "laurel_wreath", "lily_stem", "name_cartouche", "pearl_strand", "rosary_drop",
+    "rose_stem_line", "script_underline", "sparkle_cluster", "sparkle_gold", "wheat_grapes",
+    "sketch_bouquet", "sketch_church", "sketch_communion_cake", "sketch_floral_arch",
+    "sketch_praying_hands", "sketch_rose_corner", "sketch_sisters"
+  ],
+  "palette": [
+    { "id": "gold", "label": "Gold", "hex": "#B8934F" },
+    { "id": "champagne", "label": "Champagne", "hex": "#D2B98E" },
+    { "id": "rose_gold", "label": "Rose gold", "hex": "#B76E79" },
+    { "id": "copper", "label": "Copper", "hex": "#B5713A" },
+    { "id": "silver", "label": "Silver", "hex": "#A9ACB3" },
+    { "id": "ivory", "label": "Ivory", "hex": "#F4EDE0" },
+    { "id": "black", "label": "Black", "hex": "#1E1E1E" },
+    { "id": "navy", "label": "Navy", "hex": "#22325A" },
+    { "id": "sage", "label": "Sage", "hex": "#7F9373" },
+    { "id": "blush", "label": "Blush", "hex": "#D79CA4" },
+    { "id": "burgundy", "label": "Burgundy", "hex": "#7A2C3B" }
+  ]
+}

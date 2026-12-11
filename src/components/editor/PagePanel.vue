@@ -43,6 +43,8 @@ import LayoutPicker from '@/components/editor/LayoutPicker.vue';
 import DecorationPanel from '@/components/editor/DecorationPanel.vue';
 import ProverbPanel from '@/components/editor/ProverbPanel.vue';
 import ShapePropertiesPanel from '@/components/editor/ShapePropertiesPanel.vue';
+import StickerPropertiesPanel from '@/components/editor/StickerPropertiesPanel.vue';
+import { isTintableDecoration } from '@/engine/artTint';
 
 const project = useProjectStore();
 const editor = useEditorStore();
@@ -50,6 +52,12 @@ const page = computed(() => project.pages[editor.activePageIndex]);
 /** A selected line / shape decoration shows its properties in this panel. */
 const selectedShape = computed(() => (editor.propertiesOpen && editor.selectedType === 'decoration' && editor.selectedObjectId
   ? page.value?.decorations.find((d) => d.id === editor.selectedObjectId && d.type === 'shape') ?? null : null));
+/** Selected tintable line-art sticker(s) (multi-selection included) → colour panel. */
+const selectedArt = computed(() => {
+  if (!editor.propertiesOpen || editor.selectedType !== 'decoration' || !page.value) return [];
+  const ids = new Set([editor.selectedObjectId, ...editor.selectedIds]);
+  return page.value.decorations.filter((d) => ids.has(d.id) && d.type === 'sticker' && isTintableDecoration(d));
+});
 
 type PageTab = 'layers' | 'layout' | 'design' | 'proverb' | 'settings';
 const props = withDefaults(defineProps<{ variant?: 'album' | 'photo'; tab?: PageTab }>(), { variant: 'album' });
@@ -196,6 +204,7 @@ const { adding, addPhotos } = useAddPhoto();
 
 <template>
   <ShapePropertiesPanel v-if="page && selectedShape" />
+  <StickerPropertiesPanel v-else-if="page && selectedArt.length" :decos="selectedArt" />
   <div v-else-if="page" class="flex flex-col h-full">
     <!-- What you are looking at -->
     <div class="px-3 h-12 flex flex-col justify-center border-b border-pebble-border shrink-0">

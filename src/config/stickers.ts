@@ -2,13 +2,17 @@
  * stickers.ts — SVG sticker registry, loaded from real files.
  *
  * Decorative SVG stickers live in `assets/sticker/*.svg` and are inlined at
- * build time (Vite `?raw`), exactly like the overlays. Unlike overlays, stickers
- * are full-colour standalone art and are NOT theme-tinted.
+ * build time (Vite `?raw`), exactly like the overlays. Most stickers are
+ * full-colour art and are never recoloured; the single-colour gold LINE ART
+ * (`tintable`, listed in artColors.json) follows the theme's art colour or a
+ * per-sticker colour — see config/artColor.ts (`stickerDataUrl(id, tint)`).
  *
  * IMPORTANT — non-square stickers: a sticker may be any shape. Its intrinsic
  * width/height are read from the `<svg width="…" height="…">` attributes so the
  * editor can place it at the correct aspect ratio and never stretch it.
  */
+
+import { TINTABLE_STICKERS, recolorGoldSvg, type ArtFinish } from './artColor';
 
 const RAW = import.meta.glob('../../assets/sticker/*.svg', {
   query: '?raw',
@@ -46,7 +50,12 @@ export interface SvgSticker {
   raster?: boolean;
   /** Picker group (see STICKER_CATEGORIES). */
   category: StickerCategory;
+  /** Gold line art that can be recoloured (theme art colour / manual colour). */
+  tintable?: boolean;
 }
+
+/** A colour to paint a tintable sticker in (see config/artColor.ts `stickerTint`). */
+export interface StickerTint { color: string; finish?: ArtFinish }
 
 /** Picker groups, in display order. Any sticker not listed below is "Everyday". */
 export const STICKER_CATEGORIES = [
@@ -107,7 +116,7 @@ export const SVG_STICKERS: SvgSticker[] = [
   ...Object.entries(RAW).map(([path, svg]) => {
     const id = path.split('/').pop()!.replace(/\.svg$/i, '');
     const { w, h } = dimsOf(svg);
-    return { id, label: labelOf(id), w, h, svg, category: categoryOf(id) } as SvgSticker;
+    return { id, label: labelOf(id), w, h, svg, category: categoryOf(id), tintable: TINTABLE_STICKERS.has(id) } as SvgSticker;
   }),
   ...[...RASTER_LOADERS.keys()].map((id) => ({ id, label: labelOf(id), w: 100, h: 100, svg: '', raster: true, category: categoryOf(id) } as SvgSticker)),
 ]
@@ -125,20 +134,40 @@ export function getSticker(id: string): SvgSticker | undefined {
   return BY_ID.get(id);
 }
 
-/** A data URL for a sticker (for <img> previews and Fabric image loading). */
-export function stickerDataUrl(id: string): string | null {
+/** True when the sticker is gold line art that can be recoloured. */
+export function isTintableSticker(id: unknown): boolean {
+  return typeof id === 'string' && !!BY_ID.get(id)?.tintable;
+}
+
+/** Recoloured data URLs, keyed `id|color|finish` (small LRU-ish cap). */
+const tintCache = new Map<string, string>();
+
+/**
+ * A data URL for a sticker (for <img> previews and Fabric image loading).
+ * `tint` recolours a TINTABLE sticker's gold foil (ignored for full-colour art).
+ */
+export function stickerDataUrl(id: string, tint?: StickerTint): string | null {
   const s = BY_ID.get(id);
   if (!s || s.raster) return null; // raster stickers: use stickerUrl()
+  if (tint && s.tintable) {
+    const key = `${id}|${tint.color.toLowerCase()}|${tint.finish ?? 'foil'}`;
+    const hit = tintCache.get(key);
+    if (hit) return hit;
+    const url = `data:image/svg+xml;utf8,${encodeURIComponent(recolorGoldSvg(s.svg.trim(), tint.color, tint.finish))}`;
+    if (tintCache.size > 400) tintCache.delete(tintCache.keys().next().value as string);
+    tintCache.set(key, url);
+    return url;
+  }
   return `data:image/svg+xml;utf8,${encodeURIComponent(s.svg.trim())}`;
 }
 
 const rasterCache = new Map<string, Promise<string>>();
 
-/** Data URL for any catalog sticker, SVG or PNG (null when the id is unknown). */
-export async function stickerUrl(id: string): Promise<string | null> {
+/** Data URL for any catalog sticker, SVG or PNG (null when the id is unknown). `tint`: see stickerDataUrl. */
+export async function stickerUrl(id: string, tint?: StickerTint): Promise<string | null> {
   const s = BY_ID.get(id);
   if (!s) return null;
-  if (!s.raster) return stickerDataUrl(id);
+  if (!s.raster) return stickerDataUrl(id, tint);
   const load = RASTER_LOADERS.get(id);
   if (!load) return null;
   if (!rasterCache.has(id)) rasterCache.set(id, load());

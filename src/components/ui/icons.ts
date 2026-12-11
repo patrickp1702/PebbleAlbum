@@ -127,6 +127,9 @@ export const ICONS = {
   layers: 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5',
   layout: `${rect(3, 3, 18, 18, 2)}M3 9h18M9 21V9`,
   grid: `${rect(3, 3, 7, 7, 1)}${rect(14, 3, 7, 7, 1)}${rect(14, 14, 7, 7, 1)}${rect(3, 14, 7, 7, 1)}`,
+  // Drag aids (Lucide grid-3x3 / magnet).
+  'grid-lines': `${rect(3, 3, 18, 18, 2)}M3 9h18M3 15h18M9 3v18M15 3v18`,
+  magnet: 'm6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15M5 8l4 4M12 15l4 4',
   collage: `${rect(3, 3, 8, 11, 1)}${rect(14, 3, 7, 6, 1)}${rect(14, 12, 7, 9, 1)}${rect(3, 17, 8, 4, 1)}`,
 } as const;
 

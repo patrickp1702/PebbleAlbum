@@ -33,6 +33,12 @@ interface PatternDef {
   /** Default tint colour for this overlay (e.g. gold foil) instead of the theme accent. */
   color?: string;
   /**
+   * `"gold"`: a `tint: false` overlay drawn in the fixed gold-foil palette whose
+   * gold is recoloured (theme art colour / per-decoration colour) like the
+   * line-art stickers — see config/artColor.ts.
+   */
+  recolor?: 'gold';
+  /**
    * The SVG is authored for its placement box (`{{W}}`/`{{H}}` tokens, short
    * side = 1000 units) so it is drawn at the true aspect ratio, never stretched.
    * Fit overlays use their catalog opacity verbatim (no legacy opacity caps).

@@ -19,6 +19,12 @@ export interface ThemeColors {
   border: string;
   text: string;
   textMuted: string;
+  /**
+   * Optional colour for decoration ART (tintable line-art stickers, frames &
+   * corners) when no per-decoration colour is set. Absent = the art keeps its
+   * own default (native gold / catalog colour / accent) — see config/artColor.ts.
+   */
+  decor?: string;
 }
 
 export interface ThemeBorderDefaults {

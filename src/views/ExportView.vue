@@ -8,6 +8,7 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useProjectStore } from '@/stores/projectStore';
 import { useAppStore } from '@/stores/appStore';
+import { useEditorStore } from '@/stores/editorStore';
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { runExport, runPrintChecklist, ExportRequest, ExportFormat } from '@/engine/exportEngine';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -20,6 +21,7 @@ import AppIconButton from '@/components/ui/AppIconButton.vue';
 const router = useRouter();
 const project = useProjectStore();
 const app = useAppStore();
+const editor = useEditorStore();
 
 const req = reactive<ExportRequest>({
   format: 'pdf', quality: 95, includeBleedMarks: false, includePageNumbers: false,
@@ -49,7 +51,7 @@ async function doExport() {
   busy.value = true;
   try {
     const result = await runExport(
-      project.project, req, 0,
+      project.project, req, Math.min(editor.activePageIndex, project.pages.length - 1), // 'Current page' = the page open in the editor
       (page, scale) => renderPageStatic(page, project.meta!, project.theme!,
         (f) => window.pebble.readImageBase64(`${project.meta!.sourceFolder}/${f}`),
         scale),

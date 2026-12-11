@@ -535,12 +535,59 @@ function mixHex(color, toward, k) {
   if (!a || !b) return color;
   return `#${a.map((v, i) => Math.round(v + (b[i] - v) * k).toString(16).padStart(2, '0')).join('')}`;
 }
-/** Port of overlays.ts overlaySvg: colour tokens ({{C}} {{C2}} {{CD}} {{CL}}) + fit-box tokens ({{W}} {{H}} with one op). */
-export function overlaySvg(raw, color, { raw: keepColours = false, box } = {}) {
+// ============================================================================
+// Decoration art colour — port of src/config/artColor.ts (same maths). `art` is
+// the parsed src/config/artColors.json ({ gold, goldFamily, tintableStickers }).
+// ============================================================================
+function toHsl(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = ((n >> 16) & 255) / 255; const g = ((n >> 8) & 255) / 255; const b = (n & 255) / 255;
+  const max = Math.max(r, g, b); const min = Math.min(r, g, b); const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min; const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [(h / 6) * 360, s, l];
+}
+function fromHsl([h, s, l]) {
+  const hue = (((h % 360) + 360) % 360) / 360;
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s; const p = 2 * l - q;
+  const ch = (t0) => { let t = t0; if (t < 0) t += 1; if (t > 1) t -= 1; if (t < 1 / 6) return p + (q - p) * 6 * t; if (t < 1 / 2) return q; if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6; return p; };
+  const rgb = s === 0 ? [l, l, l] : [ch(hue + 1 / 3), ch(hue), ch(hue - 1 / 3)];
+  return `#${rgb.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+/** #rgb / #rrggbb → lower-case #rrggbb, else null. */
+export function normHex(c) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(c ?? '').trim());
+  if (!m) return null;
+  const h = m[1].toLowerCase();
+  return `#${h.length === 3 ? h.split('').map((x) => x + x).join('') : h}`;
+}
+/** Recolour an SVG's gold foil (only `art.goldFamily` colours) to `target`; native gold + foil = unchanged. */
+export function recolorGoldSvg(svg, target, finish, art) {
+  const t = normHex(target); const ref = normHex(art?.gold || '#B8934F');
+  if (!t || (finish !== 'flat' && t === ref)) return svg;
+  const fam = new Set((art?.goldFamily || []).map((c) => c.toLowerCase()));
+  const R = toHsl(ref); const T = toHsl(t); const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  return svg.replace(/#[0-9a-f]{6}\b/gi, (m) => {
+    const k = m.toLowerCase();
+    if (!fam.has(k)) return m;
+    if (finish === 'flat') return t;
+    const G = toHsl(k); const dl = G[2] - R[2];
+    const l = dl >= 0 ? T[2] + dl * ((1 - T[2]) / (1 - R[2])) : T[2] + dl * (T[2] / R[2]);
+    return fromHsl([T[0] + (G[0] - R[0]), R[1] > 0 ? clamp01(T[1] * (G[1] / R[1])) : T[1], clamp01(l)]);
+  });
+}
+/** Theme art colour (`colors.decor`) or null. */
+export function themeArtColor(theme) { return normHex(theme?.colors?.decor); }
+
+/** Port of overlays.ts overlaySvg: colour tokens ({{C}} {{C2}} {{CD}} {{CL}}) + fit-box tokens ({{W}} {{H}} with one op).
+ *  `finish: 'flat'` → CD/CL = C; `gold` (+ `art`) recolours a raw (`recolor: "gold"`) overlay's gold foil. */
+export function overlaySvg(raw, color, { raw: keepColours = false, box, finish, gold, art } = {}) {
   let out = raw;
+  const flat = finish === 'flat';
   if (!keepColours) {
-    out = out.replace(/\{\{CD\}\}/g, mixHex(color, '#000000', 0.28)).replace(/\{\{CL\}\}/g, mixHex(color, '#ffffff', 0.5)).replace(/\{\{C2\}\}/g, color).replace(/\{\{C\}\}/g, color);
-  }
+    out = out.replace(/\{\{CD\}\}/g, flat ? color : mixHex(color, '#000000', 0.28)).replace(/\{\{CL\}\}/g, flat ? color : mixHex(color, '#ffffff', 0.5)).replace(/\{\{C2\}\}/g, color).replace(/\{\{C\}\}/g, color);
+  } else if (gold) out = recolorGoldSvg(out, gold, finish, art);
   if (box && box.w > 0 && box.h > 0) {
     const m = Math.min(box.w, box.h); const Wd = (1000 * box.w) / m; const Hd = (1000 * box.h) / m;
     out = out.replace(/\{\{([WH])(?:([-+*/])(\d+(?:\.\d+)?))?\}\}/g, (_x, kk, op, n) => {

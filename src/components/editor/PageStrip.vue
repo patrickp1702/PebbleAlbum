@@ -92,6 +92,21 @@ watch(
     });
   },
 );
+// A theme change recolours every page (backgrounds + un-overridden decoration art).
+watch(() => project.meta?.theme, (n, o) => { if (o !== undefined && n !== o) project.pages.forEach((_, i) => enqueue(i)); });
+// Decoration art colour on ANY page (e.g. "Whole album", or its undo while
+// another page is open): re-thumbnail just the pages whose colours changed.
+const artSig = (p: AlbumPage) => p.decorations.map((d) => `${String(d.params?.color ?? '')}/${String(d.params?.finish ?? '')}`).join('|');
+watch(
+  () => project.pages.map((p) => `${p.id}\n${artSig(p)}`),
+  (now, before) => {
+    const prev = new Map((before ?? []).map((k) => [k.slice(0, k.indexOf('\n')), k]));
+    now.forEach((k, i) => {
+      const old = prev.get(k.slice(0, k.indexOf('\n')));
+      if (old !== undefined && old !== k && i !== editor.activePageIndex) enqueue(i);
+    });
+  },
+);
 // Whenever the set of pages changes — add/delete/reorder and especially
 // Re-generate (which assigns brand-new page ids) — render any page that is
 // missing a thumbnail. Without this, regenerated pages stay blank white until

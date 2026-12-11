@@ -40,6 +40,7 @@ import type { MusicTrack } from '@shared/ipc.types';
 import { useResizablePanel } from '@/composables/useResizablePanel';
 import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import { useUiPref } from '@/composables/useUiPref';
+import { useCanvasGuides } from '@/composables/useCanvasGuides';
 import { useAddPhoto } from '@/composables/useAddPhoto';
 import { usePageImageActions } from '@/composables/usePageImageActions';
 import { movePayloadFromDrop, isPageImageDrag } from '@/engine/dragMove';
@@ -342,6 +343,7 @@ watch(previewMode, (on) => { if (on) pokeChrome(); else if (chromeTimer) clearTi
 
 const rightPanel = useResizablePanel();
 const trayCollapsed = useUiPref<boolean>('albumTrayCollapsed', false);
+const { gridOnDrag, smartGuides } = useCanvasGuides();
 function pickTrayTab(v: string) { editor.bottomPanel = v as typeof editor.bottomPanel; trayCollapsed.value = false; }
 
 // --- Tray as a drop zone when the Images strip itself isn't showing ----------
@@ -441,6 +443,13 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
         <span class="w-11 text-center text-xs tabular-nums text-pebble-text" title="Zoom">{{ editor.zoomPercent }}%</span>
         <AppIconButton icon="zoom-in" label="Zoom in" @click="editor.zoomIn()" />
         <AppIconButton icon="maximize" label="Fit page to window" :shortcut="`${MOD}0`" @click="editor.resetZoom()" />
+      </div>
+
+      <div class="w-px h-5 bg-pebble-border mx-1.5" />
+      <!-- Drag aids (persisted per machine; both on by default). -->
+      <div class="flex items-center">
+        <AppIconButton icon="grid-lines" toggle :active="gridOnDrag" :label="gridOnDrag ? 'Grid while dragging: on' : 'Grid while dragging: off'" @click="gridOnDrag = !gridOnDrag" />
+        <AppIconButton icon="magnet" toggle :active="smartGuides" :label="smartGuides ? `Smart guides & snapping: on (hold ${MOD.replace(/\+$/, '')} to place freely)` : 'Smart guides & snapping: off'" @click="smartGuides = !smartGuides" />
       </div>
 
       <div class="flex-1" />

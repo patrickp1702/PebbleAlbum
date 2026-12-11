@@ -176,18 +176,27 @@ All tools take `project` (the project name or .pebble path). Page tools take
   `add_sticker {file: "<name>"}`.
 
 ## Decorations
-- `add_pattern {project, page, patternId, opacity?, color?, scale?, positions?}` (behind
-  photos) — returns the decoration id. Optional overrides are stored in the decoration's
-  `params`: `opacity` 0..1, `color` hex (tints SVG art / procedural colour), `scale`
-  multiplier on the catalog size/`scaleFactor`, `positions` subset of the pattern's
-  positions (e.g. `["top-left","bottom-right"]`). Adding a pattern already on the page
-  updates its params instead of duplicating.
-- `add_sticker {project, page, svg?|emoji?|file?, x?, y?, size?}` (in front) — returns
-  the decoration id.
-- `update_decoration {project, page, decorationId, opacity?, color?, scale?, positions?,
-  x?, y?, size?, rotation?, visible?}` — tune a pattern (opacity/color/scale/positions;
-  `null` clears an override) or a sticker (opacity, x/y top-left, `size` = height px,
-  `scale` multiplier, rotation°). Shapes: any `add_shape` field.
+- `add_pattern {project, page, patternId, opacity?, color?, finish?, scale?, positions?}`
+  (behind photos) — returns the decoration id. Optional overrides are stored in the
+  decoration's `params`: `opacity` 0..1, `color` hex or `"theme"` (tints SVG art /
+  procedural colour; `"theme"`/`null` = follow the theme's art colour), `finish`
+  `"foil"` (default, shaded) | `"flat"`, `scale` multiplier on the catalog
+  size/`scaleFactor`, `positions` subset of the pattern's positions (e.g.
+  `["top-left","bottom-right"]`). Adding a pattern already on the page updates its params
+  instead of duplicating.
+- `add_sticker {project, page, svg?|emoji?|file?, x?, y?, size?, color?, finish?}` (in
+  front) — returns the decoration id. `color`/`finish` only for **tintable** gold line-art
+  stickers (`list_catalog stickers` → `tintable`, plus `artPalette` swatches).
+- `update_decoration {project, page, decorationId, opacity?, color?, finish?, scale?,
+  positions?, x?, y?, size?, rotation?, visible?}` — tune a pattern
+  (opacity/color/finish/scale/positions; `null` clears an override) or a sticker (opacity,
+  x/y top-left, `size` = height px, `scale` multiplier, rotation°; tintable line art also
+  `color` hex | `"theme"` and `finish`). Shapes: any `add_shape` field.
+- **Art colour** (stickers + frames & corners): override `params.color` > the theme's art
+  colour (`list_catalog themes` → `artColor`; gold themes have none, so art keeps its
+  native gold) > the art's own default. Gold-foil shading is kept for any colour (derived
+  dark/light shades); `finish:"flat"` = one solid colour. Full-colour stickers and emoji
+  are never recoloured. Previews (`render_page`) honour all of it.
 - `add_shape {project, page, kind, …}` — **lines & shapes** (studio cross lines):
   `line {x1,y1,x2,y2, strokeWidth, color, dash:"dashed"|"dotted"|[on,off], opacity}` ·
   `band {x,y,width,height,rotation | x1,y1,x2,y2 + strokeWidth as thickness, color or

@@ -17,6 +17,7 @@ import { buildCurvedTextGroup } from './curvedText';
 import { getThemeFilterCSS } from './themeEngine';
 import { overlayDataUrl, overlayImageUrl } from '@/config/overlays';
 import { stickerUrl } from '@/config/stickers';
+import { ART_GOLD, stickerTint, themeArtColor, type ArtFinish } from '@/config/artColor';
 import { borderFrameArt, getBorderFrame } from './borderFrames';
 import { blendThroughMask } from './maskBlend';
 import { ensureFontsLoaded } from './fontLoader';
@@ -682,13 +683,15 @@ const OVERLAY_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right
  * (contract shared with the MCP `add_pattern` tool). Every key is optional;
  * missing / invalid keys fall back to the catalog (patterns.json) behaviour.
  *   opacity   — 0..1, replaces the catalog opacity
- *   color     — hex (or a `theme.*` token): replaces the accent / catalog tint
- *               colour (ignored by `tint: false` overlays, which keep their own colours)
+ *   color     — hex (or a `theme.*` token): replaces the theme art colour / catalog
+ *               tint / accent (ignored by `tint: false` overlays, which keep their own
+ *               colours — except `recolor: "gold"` art, whose gold foil is recoloured)
+ *   finish    — 'flat' paints the art in one solid colour (default: shaded foil)
  *   scale     — multiplier on the catalog `scaleFactor` (corners) / band height (top/bottom)
  *   positions — subset of top-left|top-right|bottom-left|bottom-right|top|bottom,
  *               replaces the catalog positions (only for positioned overlays)
  */
-export interface OverlayOverrides { opacity?: number; color?: string; scale?: number; positions?: string[] }
+export interface OverlayOverrides { opacity?: number; color?: string; scale?: number; positions?: string[]; finish?: ArtFinish }
 export function overlayOverrides(params: Record<string, unknown> | undefined, theme: Theme): OverlayOverrides {
   const p = params ?? {};
   const o: OverlayOverrides = {};
@@ -699,6 +702,7 @@ export function overlayOverrides(params: Record<string, unknown> | undefined, th
     else if (c.startsWith('theme.')) o.color = resolveColor(c, theme);
   }
   if (typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale > 0) o.scale = Math.min(5, p.scale);
+  if (p.finish === 'flat') o.finish = 'flat';
   if (Array.isArray(p.positions)) {
     const v = [...new Set(p.positions.filter((x): x is string => typeof x === 'string' && OVERLAY_POSITIONS.includes(x)))];
     if (v.length) o.positions = v;
@@ -708,10 +712,18 @@ export function overlayOverrides(params: Record<string, unknown> | undefined, th
 
 type OverlayDef = NonNullable<ReturnType<typeof getPattern>>;
 
-/** Data URL for an svg_overlay, honouring tint / catalog colour / colour override and fit boxes. */
+/**
+ * Data URL for an svg_overlay, honouring the colour chain (decoration override >
+ * theme art colour `colors.decor` > catalog colour > theme accent), the finish,
+ * `recolor: "gold"` art and fit boxes.
+ */
 function overlayUrlFor(def: OverlayDef, theme: Theme, ov: OverlayOverrides, box: { w: number; h: number }): string | null {
-  const color = ov.color ?? def.color ?? resolveColor('theme.accent', theme);
-  return overlayDataUrl(def.id, color, { raw: def.tint === false, box: def.fit ? box : undefined });
+  const decor = themeArtColor(theme);
+  const color = ov.color ?? decor ?? def.color ?? resolveColor('theme.accent', theme);
+  const raw = def.tint === false;
+  // Fixed-gold art: recolour only when something asks for a colour / flat finish.
+  const gold = raw && def.recolor === 'gold' && (ov.color || decor || ov.finish === 'flat') ? (ov.color ?? decor ?? ART_GOLD) : undefined;
+  return overlayDataUrl(def.id, color, { raw, box: def.fit ? box : undefined, finish: ov.finish, gold });
 }
 
 /**
@@ -866,8 +878,10 @@ export function buildStickerObject(d: StickerDeco): Textbox {
  * (`params.svg = '<id>'`) it is loaded as an image and scaled UNIFORMLY to fit
  * its box — so a non-square sticker keeps its true aspect ratio and never
  * stretches. Otherwise it falls back to the emoji/glyph text sticker.
+ * Tintable line art is painted in its colour (override > theme art colour >
+ * native gold) — pass the album `theme` so un-overridden art follows it.
  */
-export async function buildStickerObjectAsync(d: StickerDeco): Promise<FabricImage | Textbox> {
+export async function buildStickerObjectAsync(d: StickerDeco, theme?: Theme | null): Promise<FabricImage | Textbox> {
   // Custom (cutout) sticker: an absolute PNG path from the My Stickers library.
   const file = typeof d.params.file === 'string' ? d.params.file : undefined;
   if (file) {
@@ -887,7 +901,7 @@ export async function buildStickerObjectAsync(d: StickerDeco): Promise<FabricIma
   }
   const svgId = typeof d.params.svg === 'string' ? d.params.svg : undefined;
   if (svgId) {
-    const url = await stickerUrl(svgId);
+    const url = await stickerUrl(svgId, stickerTint(d.params, theme));
     if (url) {
       const img = await FabricImage.fromURL(url);
       const iw = img.width || 1; const ih = img.height || 1;
@@ -1027,7 +1041,7 @@ export async function renderPageStatic(
   for (const d of page.decorations) {
     if (d.visible && d.type === 'sticker') {
       // eslint-disable-next-line no-await-in-loop
-      canvas.add(await buildStickerObjectAsync(d));
+      canvas.add(await buildStickerObjectAsync(d, theme));
     }
   }
 

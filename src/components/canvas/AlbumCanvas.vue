@@ -24,7 +24,7 @@
  * thumbnail = assign there as "Not placed"; on the Images tray = back to Unused.
  * Esc cancels. One undo step each.
  */
-import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue';
+import { ref, shallowRef, onMounted, onBeforeUnmount, watch, computed } from 'vue';
 import { ActiveSelection, Canvas, FabricImage, Point, Polygon, Rect, Textbox, util } from 'fabric';
 import { v4 as uuid } from 'uuid';
 import { useProjectStore } from '@/stores/projectStore';
@@ -47,6 +47,8 @@ import { usePageImageActions } from '@/composables/usePageImageActions';
 import { useAppStore } from '@/stores/appStore';
 import type { PageImage, Decoration } from '@shared/pebble.types';
 import type { FabricObject } from 'fabric';
+import { computeSnap, type Box, type GuideLine } from '@/engine/snapGuides';
+import { useCanvasGuides } from '@/composables/useCanvasGuides';
 
 const project = useProjectStore();
 const editor = useEditorStore();
@@ -260,7 +262,7 @@ async function render() {
   for (const d of page.value.decorations) {
     if (d.visible && d.type === 'sticker') {
       // eslint-disable-next-line no-await-in-loop
-      const s = await buildStickerObjectAsync(d);
+      const s = await buildStickerObjectAsync(d, project.theme);
       if (stale()) return done();
       s.set({ selectable: !page.value.locked });
       objs.push(s);
@@ -295,6 +297,7 @@ async function render() {
 
   if (stale()) return done();
   // --- Synchronous swap: old page stays on screen until this exact moment. ---
+  hideGuides(); // never leave drag guides behind on a rebuild / page switch
   suppressSel = true;
   canvas.clear();
   canvas.backgroundColor = bgColor;
@@ -304,7 +307,13 @@ async function render() {
   applyZoom();
   // Re-apply the previous selection so editing (which rebuilds the canvas) keeps
   // the same object selected and the properties panel stays open.
-  if (keepId) {
+  // A multi-selection (e.g. several stickers being recoloured) is restored whole.
+  const keepMany = !dropSelect && editor.selectedIds.length > 1
+    ? editor.selectedIds.map((id) => fabricById(id) as unknown as FabricObject | undefined).filter((o): o is FabricObject => !!o && o.selectable)
+    : [];
+  if (keepMany.length > 1) {
+    canvas.setActiveObject(new ActiveSelection(keepMany, { canvas }));
+  } else if (keepId) {
     const o = fabricById(keepId) as unknown as object | undefined;
     if (o) canvas.setActiveObject(o as never);
     if (dropSelect && pendingSelectId === dropSelect) {
@@ -1046,6 +1055,100 @@ function fitFrameTo(frame: unknown, x: number, y: number, w: number, h: number, 
   fo.setCoords(); fo.dirty = true;
 }
 
+// ---- Drag aids: grid + smart guides / snapping ---------------------------------
+// Drawn on an SVG overlay above the canvas (never Fabric objects → never saved,
+// exported or thumbnailed). Snap targets are collected once per gesture.
+const { gridOnDrag, smartGuides } = useCanvasGuides();
+/** Screen px within which an edge / centre snaps (independent of zoom). */
+const SNAP_PX = 6;
+type GuideState = { grid: boolean; lines: GuideLine[]; vpt: number[]; w: number; h: number };
+const guides = shallowRef<GuideState | null>(null);
+let snapTargets: Box[] | null = null;
+
+function hideGuides() {
+  snapTargets = null;
+  if (guides.value) guides.value = null;
+}
+
+/**
+ * Boxes (album px, axis-aligned — rotation included) of every item the moving
+ * one can align to: framed photos by their CELL (frame handle, not the photo
+ * inside), free photos, stickers, shapes and text. Locked items are targets too.
+ */
+function collectSnapTargets(moving: Set<string>): Box[] {
+  const pick = new Map<string, FabricObject>();
+  for (const o of canvas?.getObjects() ?? []) {
+    const tag = o as unknown as { pebbleId?: string; pebbleType?: string; pebbleGhost?: boolean };
+    if (!tag.pebbleId || moving.has(tag.pebbleId) || tag.pebbleGhost || !o.visible) continue;
+    const ty = tag.pebbleType;
+    if (ty !== 'frame' && ty !== 'image' && ty !== 'decoration' && ty !== 'text') continue;
+    if (ty === 'image' && objMap.get(tag.pebbleId)?.handle) continue; // framed: its cell is the item
+    pick.set(tag.pebbleId, o);
+  }
+  return [...pick.values()].map((o) => { const b = o.getBoundingRect(); return { left: b.left, top: b.top, width: b.width, height: b.height }; });
+}
+
+/**
+ * During a move: show the grid, snap to aligned edges / centres / equal gaps and
+ * report the guide lines. Off in crop mode and off the canvas (cross-page drag
+ * over the page strip / tray / chrome); ⌘ / Ctrl held = place freely (no snap).
+ */
+function dragAids(target: FabricObject, ev: MouseEvent | undefined) {
+  if (!canvas || !project.meta) return;
+  const t = target as unknown as { pebbleGhost?: boolean };
+  if (editor.cropImageId || t.pebbleGhost || (!gridOnDrag.value && !smartGuides.value)) { hideGuides(); return; }
+  const xd = editor.crossDrag;
+  if (xd && (xd.switched || xd.hoverPage !== null || xd.overTray)) { hideGuides(); return; }
+  const r = wrap.value?.getBoundingClientRect();
+  if (ev && r && (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom)) { hideGuides(); return; }
+  const vpt = canvas.viewportTransform;
+  let lines: GuideLine[] = [];
+  if (smartGuides.value) {
+    if (!snapTargets) {
+      const members = isActiveSelection(target) ? target.getObjects() : [target];
+      snapTargets = collectSnapTargets(new Set(members.map((m) => (m as unknown as { pebbleId?: string }).pebbleId).filter((x): x is string => !!x)));
+    }
+    target.setCoords();
+    const b = target.getBoundingRect();
+    const free = !!ev && (ev.metaKey || ev.ctrlKey);
+    const res = computeSnap({ left: b.left, top: b.top, width: b.width, height: b.height }, snapTargets,
+      { width: project.meta.albumWidth, height: project.meta.albumHeight, margin: project.meta.safeMargin || 0 },
+      SNAP_PX / (vpt[0] || 1), !free);
+    if (res.dx || res.dy) { target.set({ left: target.left + res.dx, top: target.top + res.dy }); target.setCoords(); }
+    lines = res.lines;
+  }
+  guides.value = { grid: gridOnDrag.value, lines, vpt: [...vpt], w: canvas.getWidth(), h: canvas.getHeight() };
+}
+
+/** Overlay geometry in screen px (crisp 1px lines on half pixels). */
+const guideView = computed(() => {
+  const g = guides.value; const m = project.meta;
+  if (!g || !m) return null;
+  const z = g.vpt[0]; const ox = g.vpt[4]; const oy = g.vpt[5];
+  const X = (x: number) => Math.round(x * z + ox) + 0.5; const Y = (y: number) => Math.round(y * z + oy) + 0.5;
+  type L = { x1: number; y1: number; x2: number; y2: number; cls: string };
+  const out: L[] = [];
+  const W = m.albumWidth; const H = m.albumHeight;
+  if (g.grid) {
+    // 12-column reference grid; thirds (4, 8) and the centre (6) stand out.
+    for (let i = 1; i < 12; i += 1) {
+      const cls = i === 6 ? 'g-center' : i % 4 === 0 ? 'g-third' : 'g-fine';
+      out.push({ x1: X((W * i) / 12), y1: Y(0), x2: X((W * i) / 12), y2: Y(H), cls });
+      out.push({ x1: X(0), y1: Y((H * i) / 12), x2: X(W), y2: Y((H * i) / 12), cls });
+    }
+  }
+  const k = 5; // equal-gap end ticks (screen px)
+  for (const l of g.lines) {
+    const cls = l.kind === 'gap' ? 'g-gap' : 'g-smart';
+    if (l.axis === 'v') out.push({ x1: X(l.pos), y1: Y(l.from), x2: X(l.pos), y2: Y(l.to), cls });
+    else out.push({ x1: X(l.from), y1: Y(l.pos), x2: X(l.to), y2: Y(l.pos), cls });
+    if (l.kind !== 'gap') continue;
+    if (l.axis === 'h') out.push({ x1: X(l.from), y1: Y(l.pos) - k, x2: X(l.from), y2: Y(l.pos) + k, cls }, { x1: X(l.to), y1: Y(l.pos) - k, x2: X(l.to), y2: Y(l.pos) + k, cls });
+    else out.push({ x1: X(l.pos) - k, y1: Y(l.from), x2: X(l.pos) + k, y2: Y(l.from), cls }, { x1: X(l.pos) - k, y1: Y(l.to), x2: X(l.pos) + k, y2: Y(l.to), cls });
+  }
+  return { w: g.w, h: g.h, lines: out };
+});
+
 function bindEvents() {
   if (!canvas) return;
   const selGuard = () => suppressSel || performance.now() < ignoreSelUntil;
@@ -1057,6 +1160,8 @@ function bindEvents() {
     // multi-selection) starts the cross-page drag tracking on its first move.
     if (!editor.crossDrag && e.target && !isActiveSelection(e.target)) beginCrossDrag(e.target as never);
     else if (e.target && isActiveSelection(e.target) && !multiDragArmed) armMultiDrag();
+    // Grid + smart guides; snapping moves the target BEFORE its dependents follow.
+    if (e.target) dragAids(e.target, e.e as MouseEvent);
     live(e.target);
   });
   // "Why won't it move?" — a drag that starts on a locked photo, the page
@@ -1071,9 +1176,10 @@ function bindEvents() {
     pickTry = { cx: ev.clientX, cy: ev.clientY, x: sp.x, y: sp.y };
   });
   canvas.on('object:scaling', (e) => live(e.target));
-  canvas.on('object:rotating', (e) => live(e.target));
+  canvas.on('object:rotating', (e) => { hideGuides(); live(e.target); });
   canvas.on('mouse:up', (e) => {
     setSwapHighlight(null); // never leave a stale swap highlight
+    hideGuides();
     const tr = pickTry; pickTry = null;
     const ev = e.e as MouseEvent;
     if (!tr || Math.hypot(ev.clientX - tr.cx, ev.clientY - tr.cy) < 12 || canvas?.getActiveObject()) return;
@@ -1084,6 +1190,7 @@ function bindEvents() {
     }
   });
   canvas.on('selection:cleared', () => {
+    hideGuides();
     if (suppressSel) return;
     editor.selectObject(null);
     // Leaving an object also exits crop mode.
@@ -1111,6 +1218,9 @@ function syncSelection(obj: unknown) {
     const type = o.pebbleType === 'text' ? 'text' : o.pebbleType === 'decoration' ? 'decoration' : 'image';
     editor.selectObject(o.pebbleId, type);
     editor.propertiesOpen = true;
+    // Every member of a multi-selection (for panels that act on many items).
+    const ids = (canvas?.getActiveObjects() ?? []).map((m) => (m as unknown as { pebbleId?: string }).pebbleId).filter((x): x is string => !!x);
+    editor.selectedIds = [...new Set([o.pebbleId, ...ids])];
   } else editor.selectObject(null);
 }
 
@@ -1287,6 +1397,7 @@ function abortFabricDrag() {
     c._currentTransform = null;
   }
   setSwapHighlight(null);
+  hideGuides();
 }
 
 type XdHit = { stripIdx: number | null; overTray: boolean; overCanvas: boolean };
@@ -1514,6 +1625,7 @@ onMounted(() => {
 
 let resizeObs: ResizeObserver | null = null;
 onBeforeUnmount(() => {
+  hideGuides();
   if (editor.crossDrag) endCrossDrag();
   window.removeEventListener('resize', applyZoom);
   window.removeEventListener('keydown', onDecoDeleteKey, true);
@@ -1585,8 +1697,13 @@ watch(() => editor.compareOriginal, (on) => {
 <template>
   <div ref="wrap" class="relative flex-1 flex items-center justify-center overflow-auto bg-pebble-bg"
        @dragover.prevent @drop="onDrop">
-    <div :class="editor.cropImageId ? '' : 'shadow-2xl shadow-black/50'">
+    <div :class="['relative', editor.cropImageId ? '' : 'shadow-2xl shadow-black/50']">
       <canvas ref="el" />
+      <!-- Drag aids (grid + smart guides): screen-space overlay, never part of the page. -->
+      <svg v-show="guideView" class="pa-drag-guides absolute left-0 top-0 pointer-events-none z-10" data-drag-guides
+           :width="guideView?.w ?? 0" :height="guideView?.h ?? 0" aria-hidden="true">
+        <line v-for="(l, i) in guideView?.lines ?? []" :key="i" :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2" :class="l.cls" />
+      </svg>
     </div>
     <div v-if="loadingCount > 0" class="absolute top-4 left-1/2 -translate-x-1/2 pa-chip">Rendering…</div>
     <div v-if="!page" class="text-pebble-text-dim">No page selected</div>
@@ -1607,3 +1724,14 @@ watch(() => editor.compareOriginal, (on) => {
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+/* Drag aids. Light grid for orientation; smart guides in a vivid magenta that
+   reads on light and dark photos alike (with a soft white halo). */
+.pa-drag-guides line { shape-rendering: crispEdges; }
+.pa-drag-guides .g-fine { stroke: rgba(43, 102, 246, 0.18); stroke-width: 1; }
+.pa-drag-guides .g-third { stroke: rgba(43, 102, 246, 0.42); stroke-width: 1; }
+.pa-drag-guides .g-center { stroke: rgba(43, 102, 246, 0.85); stroke-width: 1; stroke-dasharray: 6 4; }
+.pa-drag-guides .g-smart { stroke: #ff2d87; stroke-width: 1; filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.9)); }
+.pa-drag-guides .g-gap { stroke: #ff2d87; stroke-width: 1; }
+</style>

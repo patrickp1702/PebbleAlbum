@@ -21,6 +21,11 @@
  *  - name-only tiles (page patterns, frames & corners) show a rendered
  *    preview card on hover / keyboard focus instead of permanent thumbnails;
  *  - grids auto-fill, so a wider panel shows more items per row.
+ *
+ * Art colour: tintable line-art sticker thumbnails preview in the album's
+ * current art colour (theme `colors.decor`); frames & corners already on the
+ * page list a colour dot that opens the same compact colour row as a selected
+ * sticker (theme / palette / custom, undoable).
  */
 import { computed, ref, onMounted, reactive, watch, nextTick } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
@@ -38,6 +43,9 @@ import CollapsibleSection from '@/components/ui/CollapsibleSection.vue';
 import HoverPreview from '@/components/ui/HoverPreview.vue';
 import { useCollapseState } from '@/components/ui/useCollapseState';
 import { useHoverPreview } from '@/components/ui/useHoverPreview';
+import ArtColorRow from '@/components/editor/ArtColorRow.vue';
+import { themeArtColor } from '@/config/artColor';
+import { currentArtColor, isTintableDecoration } from '@/engine/artTint';
 
 const project = useProjectStore();
 const editor = useEditorStore();
@@ -60,7 +68,12 @@ const rasterThumbs = reactive<Record<string, string>>({});
 async function loadRasterThumbs() {
   for (const s of SVG_STICKERS) if (s.raster) { const u = await stickerUrl(s.id); if (u) rasterThumbs[s.id] = u; }
 }
-function thumbOf(s: SvgSticker): string { return s.raster ? (rasterThumbs[s.id] ?? '') : (stickerDataUrl(s.id) ?? ''); }
+/** Picker thumbnail — line art shows in the album's current art colour. */
+const artColor = computed(() => themeArtColor(project.theme));
+function thumbOf(s: SvgSticker): string {
+  if (s.raster) return rasterThumbs[s.id] ?? '';
+  return stickerDataUrl(s.id, s.tintable && artColor.value ? { color: artColor.value } : undefined) ?? '';
+}
 onMounted(() => { void loadCustomStickers(); void loadRasterThumbs(); });
 
 function addCustomSticker(s: CustomSticker) {
@@ -223,6 +236,14 @@ const overlayGroupsView = computed(() => overlayGroups
   .map((g) => ({ name: g.name, id: `grp:overlay:${g.name}`, items: g.items.filter((p) => matches(p.label, p.id.replace(/_/g, ' '), g.name, 'frames corners')) }))
   .filter((g) => g.items.length > 0));
 const overlayCount = computed(() => overlayGroupsView.value.reduce((n, g) => n + g.items.length, 0));
+
+/** Tintable frames & corners already on this page (each gets a colour dot). */
+const activeArtOverlays = computed(() => (project.pages[editor.activePageIndex]?.decorations ?? [])
+  .filter((d) => d.type !== 'sticker' && isTintableDecoration(d)));
+const overlayLabel = (id?: string) => overlays.find((p) => p.id === id)?.label ?? id ?? '';
+const overlayDot = (d: (typeof activeArtOverlays.value)[number]) => currentArtColor(d, project.theme);
+/** Which on-page overlay has its colour row open (one at a time). */
+const colorOpenId = ref<string | null>(null);
 const nothingFound = computed(() => searching.value && !stickerCount.value && !customView.value.length
   && !emojiView.value.length && !drawableView.value.length && !overlayCount.value && !shapeView.value.length);
 
@@ -325,6 +346,23 @@ const albumAspect = computed(() => (project.meta ? project.meta.albumWidth / Mat
       </CollapsibleSection>
 
       <CollapsibleSection v-if="overlayCount" title="Frames & corners" :count="overlayCount" :open="isOpen('sec:overlays')" @toggle="toggle('sec:overlays')">
+        <!-- On this page: colour per tintable frame / corner (compact; opens on demand). -->
+        <div v-if="activeArtOverlays.length && !searching" class="mb-2 space-y-1">
+          <div class="flex flex-wrap gap-1">
+            <button v-for="d in activeArtOverlays" :key="d.id" type="button" :aria-expanded="colorOpenId === d.id"
+                    :title="`Colour of ${overlayLabel(d.renderer)}`"
+                    :class="['pa-chip !h-6 gap-1.5 !pl-1', colorOpenId === d.id ? 'ring-1 ring-pebble-accent' : '']"
+                    @click="colorOpenId = colorOpenId === d.id ? null : d.id">
+              <span class="h-3.5 w-3.5 rounded-full border border-black/20" :style="{ background: overlayDot(d).color }" />
+              <span class="truncate max-w-[9rem]">{{ overlayLabel(d.renderer) }}</span>
+            </button>
+          </div>
+          <template v-for="d in activeArtOverlays" :key="'c' + d.id">
+            <div v-if="colorOpenId === d.id" class="rounded-md border border-pebble-border p-2">
+              <ArtColorRow :decos="[d]" />
+            </div>
+          </template>
+        </div>
         <CollapsibleSection v-for="g in overlayGroupsView" :key="g.id" level="group" :title="g.name" :count="g.items.length"
                             :open="isOpen(g.id)" class="mb-1" @toggle="toggle(g.id)">
           <div class="grid gap-1.5 pb-1.5" style="grid-template-columns: repeat(auto-fill, minmax(80px, 1fr))">

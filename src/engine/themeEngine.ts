@@ -30,7 +30,9 @@ export function mergeTheme(base: Theme, override: Partial<Theme>): Theme {
     ...override,
     id: 'custom',
     name: override.name ?? 'Custom',
-    colors: { ...base.colors, ...(override.colors ?? {}) },
+    // A custom theme's art colour is its own (never the baseline's charcoal):
+    // no `decor` → the art keeps its native gold / catalog colour.
+    colors: { ...base.colors, ...(override.colors ?? {}), decor: override.colors?.decor },
     fonts: { ...base.fonts, ...(override.fonts ?? {}) },
     border: { ...base.border, ...(override.border ?? {}) },
   };

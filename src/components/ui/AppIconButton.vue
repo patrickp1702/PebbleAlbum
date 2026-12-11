@@ -20,12 +20,14 @@ withDefaults(defineProps<{
   disabledHint?: string;
   size?: 'sm' | 'md';
   placement?: 'top' | 'bottom';
+  /** On/off toggle: always expose aria-pressed (true/false) to screen readers. */
+  toggle?: boolean;
 }>(), { active: false, disabled: false, size: 'md', placement: 'bottom' });
 </script>
 
 <template>
   <AppTooltip :text="disabled && disabledHint ? disabledHint : label" :shortcut="disabled ? undefined : shortcut" :placement="placement">
-    <button type="button" :aria-label="label" :aria-pressed="active || undefined" :disabled="disabled"
+    <button type="button" :aria-label="label" :aria-pressed="toggle ? active : (active || undefined)" :disabled="disabled"
             :class="['pa-iconbtn', size === 'sm' ? '!h-7 !w-7' : '', active ? '!bg-pebble-accent/20 !text-pebble-accent-soft' : '']">
       <AppIcon :name="icon" :size="size === 'sm' ? 15 : 17" />
     </button>

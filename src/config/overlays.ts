@@ -19,6 +19,8 @@
  * `assets/overlays/floral_corner.svg`).
  */
 
+import { recolorGoldSvg, type ArtFinish } from './artColor';
+
 // Eagerly inline every overlay SVG as a raw string, keyed by file path.
 const RAW = import.meta.glob('../../assets/overlays/*.svg', {
   query: '?raw',
@@ -65,6 +67,13 @@ export interface OverlayFill {
   box?: { w: number; h: number };
   /** Keep the SVG's own colours (no `{{C…}}` substitution). */
   raw?: boolean;
+  /** 'flat': `{{CD}}` / `{{CL}}` = `{{C}}` (one solid colour instead of foil shading). */
+  finish?: ArtFinish;
+  /**
+   * For `raw` overlays drawn in the fixed gold palette (patterns.json
+   * `recolor: "gold"`): recolour their gold foil to this colour (see artColor.ts).
+   */
+  gold?: string;
 }
 
 /** Substitute the colour + geometry tokens of an overlay SVG. */
@@ -72,12 +81,15 @@ export function overlaySvg(id: string, color: string, opts: OverlayFill = {}): s
   const svg = OVERLAY_SVGS[id];
   if (!svg) return null;
   let out = svg;
+  const flat = opts.finish === 'flat';
   if (!opts.raw) {
     out = out
-      .replace(/\{\{CD\}\}/g, mixHex(color, '#000000', 0.28))
-      .replace(/\{\{CL\}\}/g, mixHex(color, '#ffffff', 0.5))
+      .replace(/\{\{CD\}\}/g, flat ? color : mixHex(color, '#000000', 0.28))
+      .replace(/\{\{CL\}\}/g, flat ? color : mixHex(color, '#ffffff', 0.5))
       .replace(/\{\{C2\}\}/g, opts.color2 ?? color)
       .replace(/\{\{C\}\}/g, color);
+  } else if (opts.gold) {
+    out = recolorGoldSvg(out, opts.gold, opts.finish);
   }
   if (opts.box && opts.box.w > 0 && opts.box.h > 0) {
     const m = Math.min(opts.box.w, opts.box.h);
