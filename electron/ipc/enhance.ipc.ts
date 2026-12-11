@@ -17,10 +17,6 @@
  *    command line), remove, refresh tools. Env values never go to the renderer.
  *  • enhance:providerSample — one REAL edit of a tiny built-in test image (the
  *    user clicks "Try sample edit"; no photo of theirs is sent).
- *  • enhance:try / enhance:composite — run ONE enhance_generate / enhance_composite
- *    from the studio without the agent, by starting Pebble's own MCP server
- *    (Electron as Node) and calling the tool, so the attempt is written exactly
- *    as the agent's would be. The renderer then merge-reloads the project.
  *
  * The two .mjs modules are imported by relative path WITHOUT the extension on
  * purpose: TypeScript maps an explicit `.mjs` specifier only to a `.d.mts`, so
@@ -39,11 +35,10 @@ import { testProvider, generateImage } from '../../mcp/enhance/providers';
 import {
   readServers, upsertServer, setServerTools, removeServer, serverSummary, parseServerInput, suggestServer, getServer,
 } from '../../mcp/enhance/mcpServers';
-import { listMcpTools, presetForTool, withMcpClient } from '../../mcp/enhance/mcpClient';
-import { pebbleMcpLaunch } from './ai.ipc';
+import { listMcpTools, presetForTool } from '../../mcp/enhance/mcpClient';
 import sharp from 'sharp';
 import type {
-  AiProviderConfig, AiProviderStatus, AiProviderTestResult, EnhanceTryResult, McpServerList, McpServerSummary,
+  AiProviderConfig, AiProviderStatus, AiProviderTestResult, McpServerList, McpServerSummary,
   McpServerSuggestion, McpToolPreset,
 } from '../../src/types/ipc.types';
 import type { PebbleProject } from '../../src/types/pebble.types';
@@ -96,32 +91,6 @@ async function sampleImage(): Promise<Buffer> {
     <path d="M0 190 Q80 120 160 180 T320 165 V240 H0 Z" fill="#6aa84f"/><path d="M0 215 Q110 170 220 210 T320 205 V240 H0 Z" fill="#38761d"/>
   </svg>`;
   return sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toBuffer();
-}
-
-type ToolBlock = { type?: string; text?: string; data?: string; mimeType?: string };
-/** Call one tool of Pebble's own MCP server (spawned with Electron as Node). */
-async function callPebbleTool(name: string, args: Record<string, unknown>, timeoutMs: number): Promise<{ text: string; json: Record<string, unknown> | null; image?: Buffer; isError: boolean }> {
-  const { serverPath, env } = pebbleMcpLaunch();
-  return withMcpClient({ name: 'pebble-album', command: process.execPath, args: [serverPath], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } }, async (c) => {
-    const r = await c.callTool(name, args, timeoutMs);
-    const blocks = (r.content || []) as ToolBlock[];
-    const text = blocks.filter((b) => b.type === 'text').map((b) => b.text || '').join('\n').trim();
-    let json: Record<string, unknown> | null = null;
-    for (const b of blocks) {
-      if (b.type !== 'text' || !b.text?.trim().startsWith('{')) continue;
-      try { json = JSON.parse(b.text); break; } catch { /* not JSON */ }
-    }
-    const img = blocks.find((b) => b.type === 'image' && b.data);
-    return { text, json, image: img?.data ? Buffer.from(img.data, 'base64') : undefined, isError: !!r.isError };
-  });
-}
-
-/** How long one in-app generate may take: the provider's own budget + face checks. */
-async function generateBudgetMs(): Promise<number> {
-  let cfg: AiProviderConfig | null = null;
-  try { cfg = await readProviderConfig(pebbleRoot()); } catch { cfg = null; }
-  const providerSec = cfg?.provider === 'mcp' ? (cfg.mcp?.timeoutSec ?? 300) : 180;
-  return (providerSec + 90) * 1000;
 }
 
 export function registerEnhanceIpc(): void {
@@ -223,32 +192,5 @@ export function registerEnhanceIpc(): void {
       return { ok: false, message: (e as Error).message || String(e), latencyMs: Date.now() - t0 };
     }
   });
-
-  // ── In-app runs (no agent): the Pebble MCP server's own enhance tools ─────
-  ipcMain.handle('enhance:try', async (_e, projectPath: string, filename: string, prompt: string): Promise<EnhanceTryResult> => {
-    const t0 = Date.now();
-    try {
-      if (!String(prompt || '').trim()) return { ok: false, message: 'Write a scene first — it is the prompt for the edit.' };
-      const q = await callPebbleTool('enhance_set_queue', { project: projectPath, add: [filename] }, 60_000);
-      if (q.isError) return { ok: false, message: q.text || 'Could not queue the photo.' };
-      const r = await callPebbleTool('enhance_generate', { project: projectPath, filename, prompt }, await generateBudgetMs());
-      if (r.isError) return { ok: false, message: r.text.replace(/^Error:\s*/, '') || 'Generation failed.', elapsedMs: Date.now() - t0 };
-      const attempt = Number(r.json?.attempt) || undefined;
-      const hint = typeof r.json?.verdictHint === 'string' ? r.json.verdictHint : '';
-      return { ok: true, message: `Attempt${attempt ? ` ${attempt}` : ''} ready.${hint ? ` ${hint}` : ''}`, attempt, previewDataUrl: r.image ? await previewUrl(r.image) : undefined, elapsedMs: Date.now() - t0 };
-    } catch (e) {
-      return { ok: false, message: (e as Error).message || String(e), elapsedMs: Date.now() - t0 };
-    }
-  });
-
-  ipcMain.handle('enhance:composite', async (_e, projectPath: string, filename: string, variant?: number): Promise<EnhanceTryResult> => {
-    const t0 = Date.now();
-    try {
-      const r = await callPebbleTool('enhance_composite', { project: projectPath, filename, ...(variant ? { variant } : {}) }, 180_000);
-      if (r.isError) return { ok: false, message: r.text.replace(/^Error:\s*/, '') || 'Composite failed.', elapsedMs: Date.now() - t0 };
-      return { ok: true, message: 'Final saved — the original face was blended back onto the attempt.', previewDataUrl: r.image ? await previewUrl(r.image) : undefined, elapsedMs: Date.now() - t0 };
-    } catch (e) {
-      return { ok: false, message: (e as Error).message || String(e), elapsedMs: Date.now() - t0 };
-    }
-  });
 }
+

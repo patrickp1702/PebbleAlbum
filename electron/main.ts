@@ -18,6 +18,7 @@ import { registerCutoutIpc } from './ipc/cutout.ipc';
 import { registerMusicIpc } from './ipc/music.ipc';
 import { registerFolderDupIpc } from './ipc/folderdup.ipc';
 import { registerEnhanceIpc } from './ipc/enhance.ipc';
+import { registerEnhanceJobIpc } from './ipc/enhanceJobs';
 
 const __dirnameLocal = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
@@ -105,6 +106,7 @@ app.whenReady().then(() => {
   registerMusicIpc();
   registerFolderDupIpc();
   registerEnhanceIpc();
+  registerEnhanceJobIpc();
   createWindow();
 
   app.on('activate', () => {

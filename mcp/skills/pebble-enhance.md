@@ -15,7 +15,7 @@ never see it.
 
 ## Privacy & cost (why previews are small)
 - `enhance_generate` sends the photo (upright, long side ≤ 2048 px) **only** to the
-  configured provider. Outputs go only to disk (`<album>/enhanced/<stem>/`).
+  configured provider. Outputs go only to disk: variants to `<album>/ai-generated/<stem>__aiNN.png`, finals to `<album>/ai-edited/<stem>__editNN.jpg` (the same folders the studio's in-app Generate and Image Editor use).
 - You only ever get **≤ 640 px JPEG previews** and ≤ 320 px face crops. Do not ask
   for full-size images; judge from the preview + metrics.
 - Every `enhance_generate` is a paid API call. Respect `maxAttempts`.
@@ -61,7 +61,7 @@ never see it.
    - face misplaced / doubled features → the pose differs too much: generate again.
    Re-running composite overwrites `final.jpg` (no new generation cost).
 7. Finish: `enhance_get_queue` and report done / failed (+ reasons). Tell the user
-   to reload the project — finals are registered album photos under `enhanced/`.
+   to reload the project — finals are registered album photos under `ai-edited/`.
 
 ## Tools
 - `enhance_provider_status {}` — configured?, provider, model, keyHint, supportsMask.

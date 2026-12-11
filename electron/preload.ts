@@ -81,8 +81,19 @@ const api: PebbleApi = {
   suggestMcpServer: () => ipcRenderer.invoke('enhance:mcpSuggest'),
   mcpToolPreset: (tool) => ipcRenderer.invoke('enhance:mcpPreset', tool),
   sampleAiProvider: (cfg) => ipcRenderer.invoke('enhance:providerSample', cfg),
-  enhanceTry: (projectPath, filename, prompt) => ipcRenderer.invoke('enhance:try', projectPath, filename, prompt),
-  enhanceComposite: (projectPath, filename, variant) => ipcRenderer.invoke('enhance:composite', projectPath, filename, variant),
+  enhanceJobStart: (req) => ipcRenderer.invoke('enhance:jobStart', req),
+  enhanceJobState: () => ipcRenderer.invoke('enhance:jobState'),
+  enhanceJobControl: (action) => ipcRenderer.invoke('enhance:jobControl', action),
+  enhanceJobDismiss: () => ipcRenderer.invoke('enhance:jobDismiss'),
+  onEnhanceJob: (cb) => {
+    const h = (_e: unknown, s: Parameters<typeof cb>[0]) => cb(s);
+    ipcRenderer.on('enhance:job', h);
+    return () => { ipcRenderer.removeListener('enhance:job', h); };
+  },
+  enhanceResults: (folder) => ipcRenderer.invoke('enhance:results', folder),
+  enhanceTrashResult: (folder, abs) => ipcRenderer.invoke('enhance:trashResult', folder, abs),
+  enhanceSaveEdited: (folder, sourceRel, dataUrl, meta) => ipcRenderer.invoke('enhance:saveEdited', folder, sourceRel, dataUrl, meta),
+  enhanceRecords: (folder, rels) => ipcRenderer.invoke('enhance:records', folder, rels),
   findProjectForFolder: (folder) => ipcRenderer.invoke('enhance:findProjectForFolder', folder),
 
   // Cutout Studio + custom stickers

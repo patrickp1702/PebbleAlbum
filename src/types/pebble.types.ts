@@ -90,9 +90,11 @@ export interface EnhanceItem {
   filename: string;
   status: EnhanceStatus;
   attempts: EnhanceAttempt[];
-  /** `enhanced/<stem>/final.jpg` once composited (also registered in imageRegistry). */
+  /** `ai-edited/<stem>__editNN.jpg` once composited by the agent (also registered in imageRegistry). */
   resultPath?: string;
   note?: string;
+  /** This photo's own prompt for the studio's Generate ('' / absent = the shared scenePrompt). */
+  prompt?: string;
   updatedAt: string;
 }
 
@@ -105,6 +107,10 @@ export interface EnhanceConfig {
   keepFace: boolean;
   /** Generation cap per photo (default 3). */
   maxAttempts: number;
+  /** Studio Generate: results per photo (1–4, default 1). */
+  variations?: number;
+  /** Studio Generate: append identityText to every prompt (default true). */
+  useIdentity?: boolean;
   items: EnhanceItem[];
 }
 

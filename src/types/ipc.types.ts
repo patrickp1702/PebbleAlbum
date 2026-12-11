@@ -177,10 +177,22 @@ export interface PebbleApi {
   mcpToolPreset: (tool: string) => Promise<McpToolPreset | null>;
   /** One real edit of a tiny built-in test image with the given (unsaved) config. */
   sampleAiProvider: (cfg: AiProviderConfig) => Promise<AiProviderTestResult>;
-  /** Run ONE enhance_generate (the saved provider) on a photo of a saved project, without the agent. */
-  enhanceTry: (projectPath: string, filename: string, prompt: string) => Promise<EnhanceTryResult>;
-  /** Run enhance_composite (original face back onto the attempt) for a photo, without the agent. */
-  enhanceComposite: (projectPath: string, filename: string, variant?: number) => Promise<EnhanceTryResult>;
+  // AI Enhance — in-app batch generation (electron/ipc/enhanceJobs.ts)
+  enhanceJobStart: (req: EnhanceJobRequest) => Promise<EnhanceJobState>;
+  enhanceJobState: () => Promise<EnhanceJobState | null>;
+  enhanceJobControl: (action: 'pause' | 'resume' | 'stop') => Promise<EnhanceJobState | null>;
+  /** Forget a finished run (the progress strip goes away). */
+  enhanceJobDismiss: () => Promise<null>;
+  /** Live progress of the running job. Returns an unsubscribe function. */
+  onEnhanceJob: (cb: (s: EnhanceJobState) => void) => () => void;
+  /** Every file in <folder>/ai-generated and <folder>/ai-edited. */
+  enhanceResults: (folder: string) => Promise<EnhanceResultFile[]>;
+  /** Move a result file to the Trash. */
+  enhanceTrashResult: (folder: string, absolutePath: string) => Promise<void>;
+  /** Image Editor output → <folder>/ai-edited/<stem>__editNN.<png|jpg>. */
+  enhanceSaveEdited: (folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number }) => Promise<EnhanceResultFile>;
+  /** ImageRecords for files of a folder (relative paths). */
+  enhanceRecords: (folder: string, rels: string[]) => Promise<ImageRecordLite[]>;
   /** Pick a folder and return a project for it: the saved .pebble whose
    *  sourceFolder matches, or null when none exists (the view then creates one). */
   findProjectForFolder: (folder: string) => Promise<string | null>;
@@ -327,8 +339,56 @@ export interface AiProviderTestResult {
   previewDataUrl?: string;
 }
 
-/** Result of running ONE enhance_generate from the studio (no agent). */
-export interface EnhanceTryResult { ok: boolean; message: string; previewDataUrl?: string; attempt?: number; elapsedMs?: number }
+/** An ImageRecord whose relativePath always uses "/" (for in-memory editor projects). */
+export type ImageRecordLite = import('./pebble.types').ImageRecord;
+
+/** A file in <folder>/ai-generated or <folder>/ai-edited (mcp/enhance/aiFiles.mjs). */
+export interface EnhanceResultFile {
+  kind: 'ai' | 'edit';
+  file: string;
+  /** e.g. "ai-generated/IMG_1__ai02.png" (relative to the photo folder). */
+  relativePath: string;
+  absolutePath: string;
+  stem: string;
+  n: number;
+  /** Source photo (relative path), from the sidecar. */
+  source?: string;
+  prompt?: string;
+  provider?: string;
+  /** Edited files: which result they were made from. */
+  from?: string;
+  createdAt?: string;
+  mtimeMs: number;
+}
+
+export interface EnhanceJobRequest {
+  folder: string;
+  /** Photos (relative paths) with the prompt for each. */
+  items: { filename: string; prompt: string }[];
+  /** Results per photo (1–8). */
+  variations: number;
+  /** Appended to every prompt when non-empty (the "keep identity" paragraph). */
+  identityText?: string;
+}
+export type EnhanceJobTaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+export interface EnhanceJobTask { filename: string; prompt: string; status: EnhanceJobTaskStatus; outputs: string[]; errors: string[]; startedAt?: string; endedAt?: string }
+export interface EnhanceJobState {
+  id: string;
+  folder: string;
+  state: 'running' | 'paused' | 'stopping' | 'done' | 'stopped' | 'failed';
+  variations: number;
+  identityText: string;
+  /** Generations planned / finished / failed. */
+  total: number;
+  done: number;
+  failed: number;
+  provider: string;
+  current: { filename: string; variation: number; message: string; startedAt: string } | null;
+  error: string | null;
+  tasks: EnhanceJobTask[];
+  startedAt: string;
+  endedAt: string | null;
+}
 
 /** A slideshow music track (bundled default or user library). */
 export interface MusicTrack { path: string; name: string; source: 'bundled' | 'library' }

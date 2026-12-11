@@ -46,7 +46,7 @@ import { generateAlbum, DEFAULT_GENERATOR_CONFIG } from '@/engine/albumGenerator
 import type { EnhanceConfig, EnhanceItem, EnhanceStatus, ImageRecord, PebbleProject } from '@shared/pebble.types';
 import type {
   AiApiProviderKind, AiProviderConfig, AiProviderStatus, AiProviderTestResult, McpConnectInfo, McpProviderSettings,
-  McpServerSuggestion, McpServerSummary, McpToolSchemaProp,
+  McpServerSuggestion, McpServerSummary, McpToolSchemaProp, EnhanceJobState, EnhanceResultFile,
 } from '@shared/ipc.types';
 import type { RecentProject } from '@shared/editor.types';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -55,6 +55,8 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppModal from '@/components/ui/AppModal.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
+import CollapsibleSection from '@/components/ui/CollapsibleSection.vue';
+import EnhanceCompare from '@/components/enhance/EnhanceCompare.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -67,8 +69,15 @@ const history = useHistoryStore();
 /** Verbatim identity paragraph — the default of `enhance.identityText`. */
 const DEFAULT_IDENTITY_TEXT = 'Use the exact person/people from the attached photo as the identity reference. Preserve their face with full accuracy — facial features, face shape, jawline, nose, eyes, eyebrows, lips, and their natural expression exactly as in the reference. Keep the original skin tone, complexion, and any distinguishing marks unchanged. Maintain the original hairstyle\'s length, color, and texture realistically. Keep body proportions true to the reference. Keep the same head direction, gaze and camera angle. Do not beautify, slim, smooth, age, de-age, reshape, or otherwise reinterpret the identity in any way. The person must remain instantly recognizable as the same individual. Only the scene, wardrobe, lighting, and setting described may change — the identity must not.';
 const MAX_ATTEMPTS_LIMIT = 6;
-/** Where the agent writes results; these files are never offered for queueing. */
-const ENHANCED_DIR = 'enhanced/';
+/** Result folders (mcp/enhance/aiFiles.mjs; `enhanced/` = legacy) — never offered for queueing. */
+const RESULT_ROOTS = ['ai-generated/', 'ai-edited/', 'enhanced/'];
+const isResultPath = (rel: string) => RESULT_ROOTS.some((r) => rel.startsWith(r));
+/** = stemOf() in mcp/enhance/aiFiles.mjs: `trip/IMG_1.jpg` → `trip_IMG_1`. */
+function stemOf(rel: string): string {
+  const noExt = rel.replace(/\.[^./\\]+$/, '');
+  const st = noExt.split(/[\\/]+/).filter(Boolean).join('_').replace(/[^A-Za-z0-9._\- ]+/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100);
+  return st || 'photo';
+}
 
 /**
  * Form defaults per provider (placeholders / prefill only). A renderer-side copy of
@@ -191,7 +200,7 @@ async function openFolder() {
 const enh = computed<EnhanceConfig | null>(() => project.project?.enhance ?? null);
 const itemsByName = computed(() => new Map((enh.value?.items ?? []).map((i) => [i.filename, i])));
 /** Queue candidates: every registry photo except the agent's own outputs. */
-const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !r.relativePath.startsWith(ENHANCED_DIR)));
+const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !isResultPath(r.relativePath)));
 const show = ref<'all' | 'queued'>('all');
 const shown = computed(() => (show.value === 'queued' ? photos.value.filter((r) => itemsByName.value.has(r.relativePath)) : photos.value));
 const queuedCount = computed(() => enh.value?.items.length ?? 0);
@@ -206,6 +215,8 @@ function ensureEnhance(): EnhanceConfig {
   if (!p.enhance) p.enhance = defaultEnhance(); // created lazily; persisted on the first edit
   return p.enhance;
 }
+const variations = computed(() => Math.min(4, Math.max(1, enh.value?.variations ?? 1)));
+const useIdentity = computed(() => enh.value?.useIdentity !== false);
 
 async function enterStudio() {
   if (!project.project) return;
@@ -216,19 +227,24 @@ async function enterStudio() {
   } else if (project.dirty) {
     try { await project.save(); } catch { /* merge-save below retries */ }
   }
+  const fresh = !project.project.enhance; // first time in the studio for this folder
   ensureEnhance();
   resetLocal();
   phase.value = 'studio';
+  // A folder opened for the first time starts with every photo selected.
+  if (fresh && photos.value.length) addToQueue(photos.value.map((r) => r.relativePath));
+  void loadResults();
+  void attachJob();
   void persist(false); // show what the agent already did (merge only — writes nothing without local edits)
   void loadProviderForm();
   void loadMcpInfo();
 }
 
 // ── Local edit tracking + merge-save (see header) ───────────────────────────
-type SettingKey = 'scenePrompt' | 'identityText' | 'keepFace' | 'maxAttempts';
-const local = { settings: new Set<SettingKey>(), adds: new Set<string>(), removes: new Set<string>() };
-function resetLocal() { local.settings.clear(); local.adds.clear(); local.removes.clear(); }
-const hasLocalEdits = () => local.settings.size > 0 || local.adds.size > 0 || local.removes.size > 0;
+type SettingKey = 'scenePrompt' | 'identityText' | 'keepFace' | 'maxAttempts' | 'variations' | 'useIdentity';
+const local = { settings: new Set<SettingKey>(), adds: new Set<string>(), removes: new Set<string>(), prompts: new Map<string, string>() };
+function resetLocal() { local.settings.clear(); local.adds.clear(); local.removes.clear(); local.prompts.clear(); }
+const hasLocalEdits = () => local.settings.size > 0 || local.adds.size > 0 || local.removes.size > 0 || local.prompts.size > 0;
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let persisting = false;
@@ -251,12 +267,16 @@ function applyDisk(disk: PebbleProject) {
   if (!local.settings.has('identityText')) mem.identityText = d.identityText;
   if (!local.settings.has('keepFace')) mem.keepFace = d.keepFace;
   if (!local.settings.has('maxAttempts')) mem.maxAttempts = d.maxAttempts;
+  if (!local.settings.has('variations')) mem.variations = d.variations;
+  if (!local.settings.has('useIdentity')) mem.useIdentity = d.useIdentity;
   // Queue: the agent's item records win; membership = disk ± what the user changed here.
   const diskBy = new Map(d.items.map((i) => [i.filename, i]));
   const memBy = new Map(mem.items.map((i) => [i.filename, i]));
   const names = d.items.map((i) => i.filename).filter((n) => !local.removes.has(n));
   for (const n of local.adds) if (!diskBy.has(n)) names.push(n);
   mem.items = names.map((n) => diskBy.get(n) ?? memBy.get(n)).filter((i): i is EnhanceItem => !!i);
+  // Per-photo prompts typed here win over the disk copy.
+  for (const [n, pr] of local.prompts) { const it = mem.items.find((i) => i.filename === n); if (it) it.prompt = pr; }
   // Finals are registered by the agent; pages only change if someone else edited them.
   p.imageRegistry = disk.imageRegistry ?? p.imageRegistry;
   if (JSON.stringify(disk.pages ?? []) !== JSON.stringify(p.pages)) { p.pages = disk.pages ?? []; history.clear(); editor.requestRender(); }
@@ -345,7 +365,7 @@ function removeFromQueue(names: string[]) {
 function confirmDrop(items: EnhanceItem[]): boolean {
   const withWork = items.filter((i) => i.attempts.length || i.resultPath).length;
   // eslint-disable-next-line no-alert
-  return !withWork || window.confirm(`Remove ${withWork} photo${withWork === 1 ? '' : 's'} with generated results from the queue? Their files in "enhanced/" stay on disk.`);
+  return !withWork || window.confirm(`Unselect ${withWork} photo${withWork === 1 ? '' : 's'} that your agent has worked on? Their attempt history is dropped from the project; the files stay on disk.`);
 }
 function toggle(rec: ImageRecord) {
   const it = itemsByName.value.get(rec.relativePath);
@@ -398,25 +418,6 @@ function onIntersect(entries: IntersectionObserverEntry[]) {
   pumpThumbs();
 }
 
-/** Final thumbnails for `done` items and the latest attempt of `review` items
- *  (few — loaded eagerly, re-read after reloads). */
-const latestAttempt = (it: EnhanceItem) => it.attempts[it.attempts.length - 1];
-watch([() => (enh.value?.items ?? []).map((i) => `${i.status}|${i.resultPath ?? ''}|${i.attempts.length}`).join(','), finalNonce], async () => {
-  const nonce = finalNonce.value;
-  for (const it of enh.value?.items ?? []) {
-    const a = it.status === 'review' ? latestAttempt(it) : undefined;
-    const rel = it.status === 'done' ? it.resultPath : a?.path;
-    if (!rel) continue;
-    const key = it.status === 'done' ? `${it.filename}#${nonce}` : `${it.filename}#a${a!.n}#${nonce}`;
-    if (finals[key] !== undefined) continue;
-    finals[key] = '';
-    // eslint-disable-next-line no-await-in-loop
-    try { finals[key] = await thumbUrl(absOf(rel), 160); } catch { /* missing file → no thumb */ }
-  }
-}, { immediate: true });
-const finalThumb = (it: EnhanceItem) => finals[`${it.filename}#${finalNonce.value}`] || '';
-const attemptThumb = (it: EnhanceItem) => { const a = latestAttempt(it); return a ? finals[`${it.filename}#a${a.n}#${finalNonce.value}`] || '' : ''; };
-function revealFinal(it: EnhanceItem) { if (it.resultPath) void window.pebble.revealInExplorer(absOf(it.resultPath)); }
 
 // ── Image API (provider card) ───────────────────────────────────────────────
 const form = reactive<{ provider: AiApiProviderKind; apiKey: string; model: string; baseUrl: string; size: string; quality: string }>({
@@ -667,36 +668,6 @@ const savedLabel = computed(() => {
 });
 const savedIsMcp = computed(() => providerStatus.value?.provider === 'mcp');
 
-// ── In-app try (one enhance_generate / enhance_composite without the agent) ──
-const trying = reactive<Record<string, 'generate' | 'composite'>>({});
-async function tryPhoto(rec: ImageRecord) {
-  const rel = rec.relativePath;
-  if (trying[rel]) return;
-  if (!providerStatus.value?.configured) { app.toast('Save an Image API (or MCP tool) first.', 'info', 3500); return; }
-  const prompt = (enh.value?.scenePrompt ?? '').trim();
-  if (!prompt) { app.toast('Write the Scene first — it is the prompt for the edit.', 'info', 3500); return; }
-  if (!project.savePath) return;
-  trying[rel] = 'generate';
-  try {
-    await persist(true); // the server edits the same file — flush the queue/settings first
-    const r = await window.pebble.enhanceTry(project.savePath, rel, prompt);
-    await persist(false);
-    app.toast(r.ok ? `${rec.filename}: ${r.message}` : `${rec.filename}: ${r.message}`, r.ok ? 'success' : 'error', r.ok ? 5000 : 8000);
-  } catch (e) { app.toast(errText(e), 'error', 6000); }
-  finally { delete trying[rel]; }
-}
-async function useAttempt(it: EnhanceItem) {
-  if (trying[it.filename] || !project.savePath) return;
-  const last = it.attempts[it.attempts.length - 1];
-  trying[it.filename] = 'composite';
-  try {
-    await persist(true);
-    const r = await window.pebble.enhanceComposite(project.savePath, it.filename, last?.n);
-    await persist(false);
-    app.toast(r.message, r.ok ? 'success' : 'error', r.ok ? 3500 : 8000);
-  } catch (e) { app.toast(errText(e), 'error', 6000); }
-  finally { delete trying[it.filename]; }
-}
 async function clearProvider() {
   confirmClear.value = false;
   try {
@@ -705,6 +676,152 @@ async function clearProvider() {
     form.apiKey = ''; testResult.value = null;
     app.toast('Image API settings removed.', 'info', 2000);
   } catch (e) { app.toast(errText(e), 'error', 5000); }
+}
+
+// ── Results (the ai-generated / ai-edited folders are the record) ───────────
+const results = ref<EnhanceResultFile[]>([]);
+const folder = computed(() => project.meta?.sourceFolder ?? '');
+/** Photo relativePath → its versions (sidecar source, else the file-name stem). */
+const versionsBy = computed(() => {
+  const byStem = new Map(photos.value.map((r) => [stemOf(r.relativePath), r.relativePath]));
+  const m = new Map<string, EnhanceResultFile[]>();
+  for (const f of results.value) {
+    const src = f.source && photos.value.some((r) => r.relativePath === f.source) ? f.source : byStem.get(f.stem);
+    if (!src) continue;
+    const list = m.get(src) ?? [];
+    list.push(f); m.set(src, list);
+  }
+  return m;
+});
+const versionCount = computed(() => results.value.length);
+let resultsTimer: ReturnType<typeof setTimeout> | null = null;
+async function loadResults() {
+  if (!folder.value) return;
+  try { results.value = await window.pebble.enhanceResults(folder.value); } catch { results.value = []; }
+}
+/** Debounced: many progress events → one folder scan. */
+function scheduleResults(ms = 400) { if (resultsTimer) clearTimeout(resultsTimer); resultsTimer = setTimeout(() => { resultsTimer = null; void loadResults(); }, ms); }
+const resultThumbs = reactive<Record<string, string>>({});
+function resultThumb(f: EnhanceResultFile): string {
+  const key = `${f.absolutePath}@${f.mtimeMs}`;
+  if (resultThumbs[key] === undefined) {
+    resultThumbs[key] = '';
+    void thumbUrl(f.absolutePath, 160).then((u) => { resultThumbs[key] = u; }, () => {});
+  }
+  return resultThumbs[key];
+}
+/** The newest few versions of a photo for its tile (edits first, then AI, newest first). */
+function tileVersions(rel: string): EnhanceResultFile[] {
+  const list = versionsBy.value.get(rel) ?? [];
+  return [...list].sort((a, b) => (a.kind === b.kind ? b.mtimeMs - a.mtimeMs : a.kind === 'edit' ? -1 : 1)).slice(0, 3);
+}
+
+// ── Generate (in-app batch job, main process) ───────────────────────────────
+const job = ref<EnhanceJobState | null>(null);
+/** The job only belongs to this studio when it runs on this folder. */
+const myJob = computed(() => (job.value && folder.value && job.value.folder.replace(/\/+$/, '') === folder.value.replace(/\/+$/, '') ? job.value : null));
+const jobActive = computed(() => !!job.value && ['running', 'paused', 'stopping'].includes(job.value.state));
+const taskBy = computed(() => new Map((myJob.value?.tasks ?? []).map((t) => [t.filename, t])));
+const starting = ref(false);
+let offJob: (() => void) | null = null;
+let lastDone = -1;
+function onJobEvent(st: EnhanceJobState) {
+  job.value = st;
+  const n = st.done + st.failed;
+  if (n !== lastDone) { lastDone = n; scheduleResults(); }
+  if (['done', 'stopped', 'failed'].includes(st.state)) scheduleResults(100);
+}
+async function attachJob() {
+  try { job.value = await window.pebble.enhanceJobState(); } catch { job.value = null; }
+}
+function promptFor(rel: string): string {
+  return (itemsByName.value.get(rel)?.prompt ?? '').trim() || (enh.value?.scenePrompt ?? '').trim();
+}
+const queuedReady = computed(() => (enh.value?.items ?? []).filter((i) => promptFor(i.filename)));
+const generateBlocker = computed(() => {
+  if (!providerStatus.value?.configured) return 'Save an Image API or MCP tool first (below).';
+  if (!queuedReady.value.length) return queuedCount.value ? 'Write a prompt (or give the selected photos their own).' : 'Select the photos to generate.';
+  if (jobActive.value) return 'A run is in progress.';
+  return '';
+});
+async function startJob(rels: string[], v: number) {
+  if (starting.value || !folder.value) return;
+  const items = rels.map((r) => ({ filename: r, prompt: promptFor(r) })).filter((i) => i.prompt);
+  if (!items.length) { app.toast('Write a prompt first.', 'info', 3000); return; }
+  const total = items.length * v;
+  // eslint-disable-next-line no-alert
+  if (total > 8 && !window.confirm(`Generate ${total} images (${items.length} photo${items.length === 1 ? '' : 's'} × ${v}) with ${savedLabel.value}?${savedIsMcp.value && /gemini/i.test(providerStatus.value?.mcpTool ?? '') ? '\n\nEach one adds a chat to your Gemini history.' : ''}`)) return;
+  starting.value = true;
+  try {
+    await persist(false); // keep prompts/selection on disk before a long run
+    job.value = await window.pebble.enhanceJobStart({ folder: folder.value, items, variations: v, identityText: useIdentity.value ? (enh.value?.identityText ?? '') : '' });
+    lastDone = 0;
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
+  finally { starting.value = false; }
+}
+function generateAll() { void startJob(queuedReady.value.map((i) => i.filename), variations.value); }
+async function jobControl(a: 'pause' | 'resume' | 'stop') { try { job.value = await window.pebble.enhanceJobControl(a); } catch (e) { app.toast(errText(e), 'error'); } }
+async function dismissJob() { await window.pebble.enhanceJobDismiss(); job.value = null; }
+const jobPct = computed(() => (myJob.value && myJob.value.total ? Math.round(((myJob.value.done + myJob.value.failed) / myJob.value.total) * 100) : 0));
+const jobFailures = computed(() => (myJob.value?.tasks ?? []).filter((t) => t.errors.length));
+const showFailures = ref(false);
+function tileStatus(rel: string): { label: string; cls: string; spin?: boolean } | null {
+  const t = taskBy.value.get(rel);
+  if (t && myJob.value) {
+    if (t.status === 'running') {
+      const v = myJob.value.current?.filename === rel ? myJob.value.current.variation : t.outputs.length + 1;
+      return { label: myJob.value.variations > 1 ? `Generating ${v}/${myJob.value.variations}` : 'Generating…', cls: 'bg-pebble-accent text-white', spin: true };
+    }
+    if (t.status === 'queued' && jobActive.value) return { label: 'Queued', cls: 'bg-black/60 text-white' };
+    if (t.status === 'failed') return { label: 'Failed', cls: 'bg-pebble-danger text-white' };
+  }
+  const n = versionsBy.value.get(rel)?.length ?? 0;
+  if (n) return { label: `${n} version${n === 1 ? '' : 's'}`, cls: 'bg-black/60 text-white' };
+  return null;
+}
+
+// ── Per-photo prompt ───────────────────────────────────────────────────────
+function setPhotoPrompt(rel: string, text: string) {
+  if (!itemsByName.value.has(rel)) addToQueue([rel]); // a photo given a prompt is meant to be generated
+  const it = itemsByName.value.get(rel) ?? ensureEnhance().items.find((i) => i.filename === rel);
+  if (!it) return;
+  it.prompt = text;
+  local.prompts.set(rel, text);
+  edited();
+}
+
+// ── Side panel disclosure ──────────────────────────────────────────────────
+const showIdentity = ref(false);
+/** Image API card: open until a provider is saved, then folded to its one-line summary. */
+const apiOpen = ref(true);
+watch(() => providerStatus.value?.configured, (c, before) => { if (c && before === undefined) apiOpen.value = false; });
+const agentOpen = ref(false);
+function revealResults() { if (folder.value) void window.pebble.revealInExplorer(`${folder.value}/${results.value.some((r) => r.kind === 'ai') ? 'ai-generated' : 'ai-edited'}`); }
+function window_reveal(p: string) { void window.pebble.revealInExplorer(p); }
+
+// ── Compare window ─────────────────────────────────────────────────────────
+const compareRel = ref<string | null>(null);
+const compareMin = ref(false);
+const compareInitial = ref<string | null>(null);
+const comparePhoto = computed(() => photos.value.find((r) => r.relativePath === compareRel.value) ?? null);
+function openCompare(rel: string, initial: string | null = null) { compareRel.value = rel; compareInitial.value = initial; compareMin.value = false; }
+function closeCompare() { compareRel.value = null; compareMin.value = false; }
+const compareBusy = computed(() => {
+  const st = compareRel.value ? tileStatus(compareRel.value) : null;
+  return st?.spin ? `${st.label}${myJob.value?.current?.message ? ` — ${myJob.value.current.message}` : ''}` : null;
+});
+async function trashVersion(f: EnhanceResultFile) {
+  // eslint-disable-next-line no-alert
+  if (!window.confirm(`Move ${f.file} to the Trash?`)) return;
+  try { await window.pebble.enhanceTrashResult(folder.value, f.absolutePath); await loadResults(); app.toast(`${f.file} moved to the Trash.`, 'info', 2500); }
+  catch (e) { app.toast(errText(e), 'error', 5000); }
+}
+/** Image Editor (Pixart) with the AI version as the base and the original on top. */
+async function openEditor(f: EnhanceResultFile | null) {
+  const photo = comparePhoto.value;
+  if (!photo) return;
+  await persist(false);
+  void router.push({ path: '/pixart', query: { folder: folder.value, source: photo.relativePath, ...(f ? { base: f.relativePath } : {}) } });
 }
 
 // ── Agent hand-off (MCP config + the Enhance prompt) ────────────────────────
@@ -762,10 +879,19 @@ function backToStart() { void refreshSaved(); phase.value = 'start'; }
 
 onMounted(async () => {
   io = new IntersectionObserver(onIntersect, { rootMargin: '300px' });
-  if (route.query.from === 'editor' && hasRealProject.value) { await enterStudio(); return; }
+  offJob = window.pebble.onEnhanceJob(onJobEvent);
+  if ((route.query.from === 'editor' || route.query.from === 'pixart') && hasRealProject.value) {
+    await enterStudio();
+    // Back from the Image Editor: reopen the compare window on that photo (showing what was saved).
+    const photo = typeof route.query.photo === 'string' ? route.query.photo : '';
+    if (photo) openCompare(photo, typeof route.query.show === 'string' ? route.query.show : null);
+    return;
+  }
   await refreshSaved();
 });
 onBeforeUnmount(() => {
+  offJob?.(); offJob = null;
+  if (resultsTimer) clearTimeout(resultsTimer);
   io?.disconnect(); io = null;
   if (phase.value === 'studio' && project.dirty) void persist(false);
 });
@@ -784,11 +910,11 @@ onBeforeUnmount(() => {
       <section class="flex-1 overflow-auto">
         <div class="mx-auto w-full max-w-[1100px] px-10 py-8">
           <AppEmptyState icon="sparkles" title="Pick the photos to enhance"
-                         text="Your AI agent re-imagines the scene, wardrobe and lighting through your own image API — then the app puts each person's real face back, skin tone matched.">
+                         text="Generate AI versions of your photos with your image API or MCP tool (e.g. Gemini), in bulk — then compare, blend and finish them in the Image Editor.">
             <AppButton size="lg" icon="folder" :disabled="opening" @click="openFolder">{{ opening ? 'Opening…' : 'Open a folder…' }}</AppButton>
             <template #hint>
               A folder that already has an album reuses it; otherwise a project is created and saved for it.
-              Results are written to an <code>enhanced/</code> folder next to your photos.
+              Results go to <code>ai-generated/</code> and your edits to <code>ai-edited/</code>, inside the photo folder.
             </template>
           </AppEmptyState>
 
@@ -835,69 +961,50 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="flex-1 flex min-h-0">
-        <!-- Left: photo grid (checkbox = queued) -->
+        <!-- Left: photo grid (checkbox = selected for Generate · click = compare) -->
         <section class="flex-1 flex flex-col min-w-0">
           <div class="h-10 shrink-0 flex items-center gap-2 px-3 bg-pebble-surface border-b border-pebble-border">
             <span class="pa-section mr-1">Photos</span>
-            <div class="w-44"><AppSegmented v-model="show" :options="[{ value: 'all', label: `All ${photos.length}` }, { value: 'queued', label: `Queued ${queuedCount}` }]" /></div>
+            <div class="w-48"><AppSegmented v-model="show" :options="[{ value: 'all', label: `All ${photos.length}` }, { value: 'queued', label: `Selected ${queuedCount}` }]" /></div>
             <button type="button" class="pa-btn !h-7" @click="selectAll">Select all</button>
             <button type="button" class="pa-btn !h-7" :disabled="!queuedCount" @click="selectNone">None</button>
-            <span class="flex-1 min-w-0 text-right pa-hint truncate">
-              <template v-if="queuedCount">{{ counts.done ?? 0 }} done · {{ counts.review ?? 0 }} in review · {{ counts.failed ?? 0 }} failed · {{ counts.pending ?? 0 }} pending</template>
-              <template v-else>Tick the photos you want the agent to enhance</template>
-            </span>
+            <span class="flex-1 min-w-0 text-right pa-hint truncate">Tick = generate · click a photo to compare its versions · {{ versionCount }} file{{ versionCount === 1 ? '' : 's' }} in ai-generated / ai-edited</span>
+            <AppIconButton icon="folder" size="sm" label="Show the ai-generated folder" :disabled="!versionCount" @click="revealResults" />
+            <AppIconButton icon="rotate-cw" size="sm" label="Rescan the result folders" @click="loadResults" />
           </div>
 
           <div class="flex-1 overflow-auto p-3">
             <AppEmptyState v-if="!shown.length" :icon="show === 'queued' ? 'check-circle' : 'images'"
-                           :title="show === 'queued' ? 'Nothing queued yet' : 'No photos in this project'"
-                           :text="show === 'queued' ? 'Switch to All and tick the photos to enhance.' : 'Add photos to the folder, then reopen it here.'" />
-            <div v-else class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(150px, 1fr))">
+                           :title="show === 'queued' ? 'Nothing selected' : 'No photos in this project'"
+                           :text="show === 'queued' ? 'Switch to All and tick the photos to generate.' : 'Add photos to the folder, then reopen it here.'" />
+            <div v-else class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(160px, 1fr))">
               <div v-for="rec in shown" :key="rec.relativePath" :ref="(el) => tileRef(el, rec.relativePath)"
                    class="group relative rounded-lg bg-pebble-surface border overflow-hidden transition-colors"
-                   :class="itemsByName.has(rec.relativePath) ? 'border-pebble-accent ring-1 ring-pebble-accent' : 'border-pebble-border hover:border-pebble-border-strong'">
-                <!-- In-app try: one AI edit with the Scene prompt (no agent) -->
-                <button type="button" class="absolute top-1.5 right-1.5 z-10 h-6 rounded px-1.5 flex items-center gap-1 text-2xs font-medium bg-black/60 text-white hover:bg-pebble-accent transition-opacity disabled:cursor-wait"
-                        :class="trying[rec.relativePath] ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
-                        :disabled="!!trying[rec.relativePath]"
-                        :title="trying[rec.relativePath] ? 'Working…' : `Try one AI edit of this photo with the Scene prompt, via ${savedLabel || 'the saved Image API'}`"
-                        @click.stop="tryPhoto(rec)">
-                  <AppIcon :name="trying[rec.relativePath] ? 'rotate-cw' : 'sparkles'" :size="12" :class="trying[rec.relativePath] ? 'animate-spin' : ''" />
-                  {{ trying[rec.relativePath] === 'generate' ? 'Generating…' : trying[rec.relativePath] === 'composite' ? 'Blending…' : 'Try' }}
-                </button>
-                <button type="button" class="relative block w-full aspect-square bg-pebble-hover"
-                        :title="`${rec.relativePath} — click to ${itemsByName.has(rec.relativePath) ? 'remove from' : 'add to'} the queue`"
-                        @click="toggle(rec)">
+                   :class="[itemsByName.has(rec.relativePath) ? 'border-pebble-accent ring-1 ring-pebble-accent' : 'border-pebble-border hover:border-pebble-border-strong',
+                            compareRel === rec.relativePath ? 'outline outline-2 outline-offset-2 outline-pebble-accent-soft' : '']">
+                <button type="button" class="relative block w-full aspect-square bg-pebble-hover cursor-zoom-in"
+                        :title="`${rec.relativePath} — click to compare with its AI versions`" @click="openCompare(rec.relativePath)">
                   <img v-if="thumbs[rec.relativePath]" :src="thumbs[rec.relativePath]" class="w-full h-full object-cover" alt="" draggable="false" />
                   <AppIcon v-else name="image" :size="24" :stroke="1.5" class="absolute inset-0 m-auto text-pebble-text-off" />
-                  <span class="absolute top-1.5 left-1.5 h-5 w-5 rounded grid place-items-center bg-black/55">
-                    <input type="checkbox" :checked="itemsByName.has(rec.relativePath)" tabindex="-1" class="pointer-events-none" aria-hidden="true" />
+                  <span v-if="tileStatus(rec.relativePath)" class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded text-2xs font-medium flex items-center gap-1 backdrop-blur-sm"
+                        :class="tileStatus(rec.relativePath)!.cls">
+                    <AppIcon v-if="tileStatus(rec.relativePath)!.spin" name="rotate-cw" :size="11" class="animate-spin" />{{ tileStatus(rec.relativePath)!.label }}
                   </span>
-                  <span v-if="itemsByName.get(rec.relativePath)" class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded text-2xs font-medium backdrop-blur-sm"
-                        :class="STATUS_STYLE[itemsByName.get(rec.relativePath)!.status].cls">
-                    {{ STATUS_STYLE[itemsByName.get(rec.relativePath)!.status].label }}<template v-if="itemsByName.get(rec.relativePath)!.attempts.length"> · {{ itemsByName.get(rec.relativePath)!.attempts.length }}</template>
-                  </span>
+                  <span v-if="itemsByName.get(rec.relativePath)?.prompt" class="absolute top-1.5 right-1.5 h-5 px-1 rounded bg-black/60 text-white grid place-items-center"
+                        :title="`Own prompt: ${itemsByName.get(rec.relativePath)!.prompt}`"><AppIcon name="pencil" :size="11" /></span>
                 </button>
-                <div class="px-2 py-1.5">
-                  <div class="text-2xs truncate text-pebble-text-dim" :title="rec.relativePath">{{ rec.filename }}</div>
-                  <div v-if="itemsByName.get(rec.relativePath)?.note" class="pa-hint truncate" :title="itemsByName.get(rec.relativePath)!.note">{{ itemsByName.get(rec.relativePath)!.note }}</div>
-                  <!-- Done: the composited final + Show in folder -->
-                  <div v-if="itemsByName.get(rec.relativePath)?.status === 'done' && itemsByName.get(rec.relativePath)!.resultPath" class="mt-1.5 flex items-center gap-1.5">
-                    <div class="h-10 w-10 shrink-0 rounded overflow-hidden bg-pebble-hover border border-pebble-border">
-                      <img v-if="finalThumb(itemsByName.get(rec.relativePath)!)" :src="finalThumb(itemsByName.get(rec.relativePath)!)" class="w-full h-full object-cover" alt="Final" />
-                    </div>
-                    <span class="flex-1 min-w-0 text-2xs text-pebble-success truncate" :title="itemsByName.get(rec.relativePath)!.resultPath">final</span>
-                    <AppIconButton icon="folder" size="sm" label="Show in folder" placement="top" @click="revealFinal(itemsByName.get(rec.relativePath)!)" />
-                  </div>
-                  <!-- Review: the latest attempt + Use it (blend the original face back) -->
-                  <div v-else-if="itemsByName.get(rec.relativePath)?.status === 'review' && itemsByName.get(rec.relativePath)!.attempts.length" class="mt-1.5 flex items-center gap-1.5">
-                    <div class="h-10 w-10 shrink-0 rounded overflow-hidden bg-pebble-hover border border-pebble-border">
-                      <img v-if="attemptThumb(itemsByName.get(rec.relativePath)!)" :src="attemptThumb(itemsByName.get(rec.relativePath)!)" class="w-full h-full object-cover" alt="Latest attempt" />
-                    </div>
-                    <span class="flex-1 min-w-0 text-2xs text-pebble-warning truncate" :title="latestAttempt(itemsByName.get(rec.relativePath)!)?.path">attempt {{ latestAttempt(itemsByName.get(rec.relativePath)!)?.n }}</span>
-                    <button type="button" class="pa-btn !h-6 !px-1.5 !text-2xs" :disabled="!!trying[rec.relativePath]"
-                            title="Blend the ORIGINAL face back onto this attempt and save the final" @click="useAttempt(itemsByName.get(rec.relativePath)!)">Use it</button>
-                  </div>
+                <button type="button" class="absolute top-1.5 left-1.5 h-6 w-6 rounded grid place-items-center bg-black/55 hover:bg-black/75"
+                        :title="itemsByName.has(rec.relativePath) ? 'Selected for Generate — click to unselect' : 'Select for Generate'" @click.stop="toggle(rec)">
+                  <input type="checkbox" :checked="itemsByName.has(rec.relativePath)" tabindex="-1" class="pointer-events-none" aria-hidden="true" />
+                </button>
+                <div class="px-2 py-1.5 flex items-center gap-1 min-h-[34px]">
+                  <span class="flex-1 min-w-0 text-2xs truncate text-pebble-text-dim" :title="rec.relativePath">{{ rec.filename }}</span>
+                  <button v-for="f in tileVersions(rec.relativePath)" :key="f.relativePath" type="button"
+                          class="h-6 w-6 shrink-0 rounded overflow-hidden border bg-pebble-hover"
+                          :class="f.kind === 'edit' ? 'border-pebble-success' : 'border-pebble-border'"
+                          :title="`${f.file}${f.prompt ? ` — ${f.prompt}` : ''}`" @click="openCompare(rec.relativePath, f.relativePath)">
+                    <img v-if="resultThumb(f)" :src="resultThumb(f)" class="w-full h-full object-cover" alt="" draggable="false" />
+                  </button>
                 </div>
               </div>
             </div>
@@ -907,40 +1014,82 @@ onBeforeUnmount(() => {
         <!-- Right: Scene · Identity · Image API · steps -->
         <aside class="w-[400px] shrink-0 bg-pebble-surface border-l border-pebble-border overflow-y-auto">
           <div class="p-4 space-y-5">
-            <!-- (1) Scene -->
+            <!-- (1) Prompt -->
             <section class="space-y-2">
-              <div class="pa-section">Scene</div>
+              <div class="pa-section">Prompt</div>
               <textarea class="pa-input w-full min-h-[84px] resize-y" :value="enh.scenePrompt"
-                        placeholder="e.g. a studio portrait in a navy suit, soft window light, warm grey backdrop"
+                        placeholder="e.g. a studio portrait in a navy suit, soft window light — or: repaint as a watercolour"
                         @input="setSetting('scenePrompt', ($event.target as HTMLTextAreaElement).value)" />
-              <p class="pa-hint">What should change: setting, wardrobe, lighting, mood. The agent adapts it to each photo.</p>
-            </section>
-
-            <!-- (2) Identity -->
-            <section class="space-y-2">
-              <div class="flex items-center">
-                <span class="pa-section">Identity</span>
-                <button type="button" class="ml-auto text-2xs text-pebble-accent-soft hover:underline disabled:opacity-40 disabled:no-underline"
+              <p class="pa-hint">For every selected photo without its own prompt. Click a photo to give it its own.</p>
+              <div class="flex items-center gap-3 text-xs">
+                <label class="flex items-center gap-1.5" title="How many AI versions to make of each photo">
+                  <span class="text-pebble-text-dim">Versions</span>
+                  <select class="pa-input !h-7 !py-0 w-14 text-xs" :value="variations" @change="setSetting('variations', Number(($event.target as HTMLSelectElement).value))">
+                    <option v-for="n in 4" :key="n" :value="n">{{ n }}</option>
+                  </select>
+                </label>
+                <label class="flex items-center gap-1.5 cursor-pointer" title="Append the identity paragraph to every prompt (for photos of people)">
+                  <input type="checkbox" :checked="useIdentity" @change="setSetting('useIdentity', ($event.target as HTMLInputElement).checked)" />Keep identity
+                </label>
+                <button type="button" class="ml-auto flex items-center gap-0.5 text-2xs text-pebble-text-dim hover:text-pebble-text" @click="showIdentity = !showIdentity">
+                  <AppIcon :name="showIdentity ? 'chevron-down' : 'chevron-right'" :size="12" />Identity text
+                </button>
+              </div>
+              <div v-if="showIdentity" class="space-y-1">
+                <textarea class="pa-input w-full min-h-[110px] resize-y text-xs leading-relaxed" :value="enh.identityText" :disabled="!useIdentity"
+                          @input="setSetting('identityText', ($event.target as HTMLTextAreaElement).value)" />
+                <button type="button" class="text-2xs text-pebble-accent-soft hover:underline disabled:opacity-40 disabled:no-underline"
                         :disabled="identityIsDefault" @click="setSetting('identityText', DEFAULT_IDENTITY_TEXT)">Reset to default</button>
               </div>
-              <textarea class="pa-input w-full min-h-[120px] resize-y text-xs leading-relaxed" :value="enh.identityText"
-                        @input="setSetting('identityText', ($event.target as HTMLTextAreaElement).value)" />
-              <label class="flex items-start gap-2 text-xs cursor-pointer">
-                <input type="checkbox" class="mt-0.5" :checked="enh.keepFace" @change="setSetting('keepFace', ($event.target as HTMLInputElement).checked)" />
-                <span>Keep the face pixels during generation (inpainting) when the provider supports it</span>
-              </label>
-              <label class="flex items-center gap-2 text-xs">
-                <span class="pa-label">Max attempts per photo</span>
-                <input type="number" min="1" :max="MAX_ATTEMPTS_LIMIT" step="1" class="pa-input w-16 !py-1 tabular-nums" :value="enh.maxAttempts" @change="onMaxAttempts" />
-              </label>
+            </section>
+
+            <!-- (2) Generate -->
+            <section class="space-y-2 rounded-lg border border-pebble-border bg-pebble-surface-2 p-3">
+              <template v-if="myJob && jobActive">
+                <div class="flex items-center gap-2 text-xs">
+                  <AppIcon name="rotate-cw" :size="14" :class="myJob.state === 'running' ? 'animate-spin text-pebble-accent-soft' : 'text-pebble-text-dim'" />
+                  <span class="font-medium">{{ myJob.state === 'paused' ? 'Paused' : myJob.state === 'stopping' ? 'Stopping after this one…' : 'Generating' }} {{ myJob.done + myJob.failed }} / {{ myJob.total }}</span>
+                  <span v-if="myJob.failed" class="text-pebble-danger">· {{ myJob.failed }} failed</span>
+                  <div class="flex-1" />
+                  <AppIconButton v-if="myJob.state === 'running'" icon="pause" size="sm" label="Pause after the current image" @click="jobControl('pause')" />
+                  <AppIconButton v-else-if="myJob.state === 'paused'" icon="play" size="sm" label="Resume" @click="jobControl('resume')" />
+                  <AppIconButton icon="x" size="sm" label="Stop after the current image" :disabled="myJob.state === 'stopping'" @click="jobControl('stop')" />
+                </div>
+                <div class="h-1.5 rounded-full bg-pebble-hover overflow-hidden"><div class="h-full bg-pebble-accent transition-all" :style="{ width: jobPct + '%' }" /></div>
+                <p v-if="myJob.current" class="pa-hint truncate" :title="myJob.current.message">{{ myJob.current.filename }}<template v-if="myJob.variations > 1"> ({{ myJob.current.variation }}/{{ myJob.variations }})</template> — {{ myJob.current.message }}</p>
+                <p class="pa-hint">Keeps running if you leave this screen. {{ myJob.provider }}</p>
+              </template>
+              <template v-else>
+                <AppButton class="w-full" icon="sparkles" :disabled="!!generateBlocker || starting" :title="generateBlocker" @click="generateAll">
+                  {{ starting ? 'Starting…' : `Generate ${queuedReady.length} photo${queuedReady.length === 1 ? '' : 's'}${variations > 1 ? ` × ${variations}` : ''}` }}
+                </AppButton>
+                <p class="pa-hint">{{ generateBlocker || `Saved to ai-generated/ as name__ai01.png… via ${savedLabel}` }}</p>
+                <div v-if="myJob" class="flex items-center gap-1.5 text-xs border-t border-pebble-border pt-2">
+                  <AppIcon :name="myJob.failed || myJob.state === 'failed' ? 'alert' : 'check-circle'" :size="14" :class="myJob.failed || myJob.state === 'failed' ? 'text-pebble-warning' : 'text-pebble-success'" />
+                  <span class="flex-1 min-w-0 truncate" :title="myJob.error ?? ''">
+                    <template v-if="myJob.state === 'failed' && myJob.error">{{ myJob.error }}</template>
+                    <template v-else>Last run: {{ myJob.done }} created<template v-if="myJob.failed">, {{ myJob.failed }} failed</template><template v-if="myJob.state === 'stopped'"> (stopped)</template></template>
+                  </span>
+                  <button v-if="jobFailures.length" type="button" class="text-2xs text-pebble-accent-soft hover:underline" @click="showFailures = !showFailures">{{ showFailures ? 'Hide' : 'Why?' }}</button>
+                  <AppIconButton icon="x" size="sm" label="Dismiss" @click="dismissJob" />
+                </div>
+                <ul v-if="showFailures && jobFailures.length" class="space-y-1 max-h-40 overflow-auto">
+                  <li v-for="t in jobFailures" :key="t.filename" class="text-2xs"><b>{{ t.filename }}</b>: <span class="text-pebble-text-dim">{{ t.errors[t.errors.length - 1] }}</span></li>
+                </ul>
+                <p v-if="jobActive && !myJob" class="pa-hint text-pebble-warning">A run is in progress for another folder.</p>
+              </template>
             </section>
 
             <!-- (3) Image API: an API key provider, or an MCP server's image tool -->
             <section class="space-y-2">
               <div class="flex items-center gap-2">
-                <span class="pa-section">Image API</span>
-                <div class="ml-auto w-44"><AppSegmented v-model="providerTab" :options="providerTabs" /></div>
+                <button type="button" class="flex items-center gap-1 min-w-0 pa-section hover:text-pebble-text" :aria-expanded="apiOpen" @click="apiOpen = !apiOpen">
+                  <AppIcon name="chevron-right" :size="13" :stroke="2.25" :class="['transition-transform text-pebble-text-dim', apiOpen ? 'rotate-90' : '']" />Image API
+                </button>
+                <span v-if="!apiOpen" class="min-w-0 truncate text-2xs text-pebble-text-dim" :title="savedLabel">{{ savedLabel || 'not set up' }}</span>
+                <div v-if="apiOpen" class="ml-auto w-44"><AppSegmented v-model="providerTab" :options="providerTabs" /></div>
               </div>
+              <div v-if="apiOpen" class="space-y-2">
               <template v-if="providerTab === 'api'">
               <label class="block space-y-1">
                 <span class="pa-label">Provider</span>
@@ -1108,11 +1257,24 @@ onBeforeUnmount(() => {
                 <span v-if="savedIsMcp">Photos go to <b>{{ providerStatus?.mcpTool }}</b> on {{ providerStatus?.mcpServer }} when the agent runs enhance_generate or you press Try on a photo.<template v-if="/gemini/i.test(providerStatus?.mcpTool ?? '')"> Each edit adds a chat to your Gemini history.</template></span>
                 <span v-else>Queued photos are uploaded to this provider when the agent runs enhance_generate or you press Try on a photo. Nothing is sent until then.</span>
               </p>
+              </div>
             </section>
 
             <!-- Hand-off: 1-2-3 -->
-            <section class="space-y-3 border-t border-pebble-border pt-4">
-              <div class="pa-section">Run it with your agent</div>
+            <section class="space-y-3 border-t border-pebble-border pt-3">
+              <button type="button" class="flex items-center gap-1 pa-section hover:text-pebble-text" :aria-expanded="agentOpen" @click="agentOpen = !agentOpen">
+                <AppIcon name="chevron-right" :size="13" :stroke="2.25" :class="['transition-transform text-pebble-text-dim', agentOpen ? 'rotate-90' : '']" />Run it with your agent
+                <span class="font-normal normal-case tracking-normal text-pebble-text-off">· pose checks + face composite</span>
+              </button>
+              <template v-if="agentOpen">
+              <label class="flex items-start gap-2 text-xs cursor-pointer">
+                <input type="checkbox" class="mt-0.5" :checked="enh.keepFace" @change="setSetting('keepFace', ($event.target as HTMLInputElement).checked)" />
+                <span>Keep the face pixels during generation (inpainting) when the provider supports it</span>
+              </label>
+              <label class="flex items-center gap-2 text-xs">
+                <span class="pa-label">Max attempts per photo</span>
+                <input type="number" min="1" :max="MAX_ATTEMPTS_LIMIT" step="1" class="pa-input w-16 !py-1 tabular-nums" :value="enh.maxAttempts" @change="onMaxAttempts" />
+              </label>
               <div class="flex items-start gap-2">
                 <span class="pa-kbd shrink-0">1</span>
                 <div class="flex-1 min-w-0 text-xs">
@@ -1141,14 +1303,33 @@ onBeforeUnmount(() => {
                     <span class="flex-1">Paste it into your agent</span>
                     <AppButton size="sm" variant="ghost" icon="rotate-cw" :disabled="syncing" @click="reloadResults">Reload results</AppButton>
                   </div>
-                  <p class="pa-hint mt-1">The agent works on the saved project file. Reload to see its results; finals land in <code>enhanced/</code> and are added to the album's photos.</p>
+                  <p class="pa-hint mt-1">The agent works on the saved project file and writes to the same <code>ai-generated/</code> and <code>ai-edited/</code> folders. Reload to see its results.</p>
                 </div>
               </div>
+              </template>
             </section>
           </div>
         </aside>
       </div>
     </template>
+
+    <!-- Compare window (floating) + its minimized chip -->
+    <EnhanceCompare v-if="comparePhoto && !compareMin" :key="comparePhoto.relativePath" :photo="comparePhoto"
+                    :versions="versionsBy.get(comparePhoto.relativePath) ?? []" :initial="compareInitial"
+                    :prompt="itemsByName.get(comparePhoto.relativePath)?.prompt ?? ''" :shared-prompt="enh?.scenePrompt ?? ''"
+                    :busy="compareBusy" :job-running="jobActive"
+                    @close="closeCompare" @minimize="compareMin = true"
+                    @set-prompt="(t) => setPhotoPrompt(comparePhoto!.relativePath, t)"
+                    @regenerate="(v) => startJob([comparePhoto!.relativePath], v)"
+                    @trash="trashVersion" @open-editor="openEditor" @reveal="(p) => window_reveal(p)" />
+    <div v-if="comparePhoto && compareMin" class="fixed bottom-3 right-3 z-40 flex items-center gap-1 rounded-full border border-pebble-border-strong bg-pebble-surface-2 pl-3 pr-1 py-1 shadow-xl">
+      <AppIcon name="compare" :size="14" class="text-pebble-accent-soft" />
+      <button type="button" class="text-xs font-medium max-w-[14rem] truncate hover:underline" title="Restore the compare window" @click="compareMin = false">{{ comparePhoto.filename }}</button>
+      <span v-if="compareBusy" class="text-2xs text-pebble-accent-soft flex items-center gap-1"><AppIcon name="rotate-cw" :size="11" class="animate-spin" /></span>
+      <span class="text-2xs text-pebble-text-dim">{{ versionsBy.get(comparePhoto.relativePath)?.length ?? 0 }} versions</span>
+      <AppIconButton icon="maximize" size="sm" label="Restore" @click="compareMin = false" />
+      <AppIconButton icon="x" size="sm" label="Close" @click="closeCompare" />
+    </div>
 
     <AppModal :open="confirmClear" title="Remove the image API settings?" width="420px" @update:open="(v) => { if (!v) confirmClear = false; }">
       <p class="text-sm">This deletes <span class="font-mono text-xs break-all">{{ providerStatus?.file }}</span>, including the API key. The agent can't generate images until you save new settings.</p>

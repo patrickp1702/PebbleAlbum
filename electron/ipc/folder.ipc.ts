@@ -29,7 +29,9 @@ async function collectImages(folder: string, root = folder): Promise<string[]> {
   for (const e of entries) {
     // Skip the thumbnail cache and the cull bin (so moved duplicates never re-appear).
     // (.pebble_masks holds erase masks — never album photos.)
-    if (e.name.startsWith('.pebble_cache') || e.name === '.pebble_masks' || e.name === 'duplicate') continue;
+    // ai-generated/ holds AI Enhance variations (many per photo) and .pebble_work the
+    // Image Editor's helper layers — neither are album photos.
+    if (e.name.startsWith('.pebble_cache') || e.name === '.pebble_masks' || e.name === '.pebble_work' || e.name === 'duplicate' || e.name === 'ai-generated') continue;
     const full = path.join(folder, e.name);
     if (e.isDirectory()) out.push(...await collectImages(full, root));
     else if (IMAGE_EXT.has(path.extname(e.name).toLowerCase())) out.push(full);
@@ -38,7 +40,7 @@ async function collectImages(folder: string, root = folder): Promise<string[]> {
 }
 
 /** Build one ImageRecord (dimensions, thumbnail, labels) for a file in the album folder. */
-async function buildImageRecord(folderPath: string, abs: string): Promise<ImageRecord> {
+export async function buildImageRecord(folderPath: string, abs: string): Promise<ImageRecord> {
   const [stat, meta] = await Promise.all([fs.stat(abs), sharp(abs).metadata()]);
   const thumb = await generateThumbnail(abs, 320).catch(() => '');
   const rel = path.relative(folderPath, abs);

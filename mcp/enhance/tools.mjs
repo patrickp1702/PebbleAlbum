@@ -8,9 +8,11 @@
  * Loop the agent runs per queued photo: enhance_generate (full-res → the user's
  * provider; agent gets a ≤ 640 px preview + face metrics) → judge → retry
  * (≤ maxAttempts) → enhance_composite (ORIGINAL face aligned + tone-matched onto
- * the variant → enhanced/<stem>/final.jpg, registered in imageRegistry).
+ * the variant → ai-edited/<stem>__editNN.jpg, registered in imageRegistry).
+ * Variants are written to ai-generated/<stem>__aiNN.png — the same folders and names
+ * as the studio's in-app Generate (mcp/enhance/aiFiles.mjs).
  *
- * SANDBOX: every write goes to <sourceFolder>/enhanced/<stem>/ and is validated
+ * SANDBOX: every write goes to <sourceFolder>/ai-generated|ai-edited/ and is validated
  * with safeImagePath (containment + symlink check). The API key is read from
  * <PEBBLE_HOME>/ai-provider.json and never returned or logged.
  */
@@ -21,6 +23,7 @@ import { readProviderConfig, providerStatus, PROVIDER_DEFAULTS } from './provide
 import { generateImage, providerSupportsMask } from './providers.mjs';
 import { detectFace, compareMetrics } from './face.mjs';
 import { compositeFace, keepFaceMaskPng } from './composite.mjs';
+import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar } from './aiFiles.mjs';
 
 export const DEFAULT_IDENTITY_TEXT = "Use the exact person/people from the attached photo as the identity reference. Preserve their face with full accuracy — facial features, face shape, jawline, nose, eyes, eyebrows, lips, and their natural expression exactly as in the reference. Keep the original skin tone, complexion, and any distinguishing marks unchanged. Maintain the original hairstyle's length, color, and texture realistically. Keep body proportions true to the reference. Keep the same head direction, gaze and camera angle. Do not beautify, slim, smooth, age, de-age, reshape, or otherwise reinterpret the identity in any way. The person must remain instantly recognizable as the same individual. Only the scene, wardrobe, lighting, and setting described may change — the identity must not.";
 export const POSE_LOCK = 'Keep the same head direction, gaze and framing as the input photo.';
@@ -68,47 +71,31 @@ export function ensureEnhance(proj) {
   return e;
 }
 
-function sanitizeStem(name) {
-  const s = String(name).replace(/\.[^./\\]+$/, '').replace(/[^A-Za-z0-9._\- ]+/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80);
-  return s || 'photo';
-}
 
-/** Relative dir (`enhanced/<stem>[-n]`) owned by this item; stable once it has outputs. */
-async function itemDir(ctx, proj, item) {
-  const known = item.attempts?.[0]?.path || item.resultPath;
-  if (known) return path.posix.dirname(known);
-  const stem = sanitizeStem(path.basename(item.filename));
-  const used = new Set();
-  for (const it of proj.enhance.items) {
-    if (it === item) continue;
-    const p = it.attempts?.[0]?.path || it.resultPath;
-    if (p) used.add(path.posix.dirname(p));
-  }
-  for (let i = 1; i < 1000; i += 1) {
-    const rel = `${ENHANCED_DIR}/${i === 1 ? stem : `${stem}-${i}`}`;
-    if (used.has(rel)) continue;
-    // Skip a folder left on disk by an earlier (removed) queue entry — never overwrite its files.
-    // eslint-disable-next-line no-await-in-loop
-    const exists = await fs.access(ctx.safeImagePath(proj, rel)).then(() => true, () => false);
-    if (exists) continue;
-    return rel;
-  }
-  throw new Error('Could not allocate an output folder under enhanced/.');
+/** Resolve + create an output folder strictly inside <sourceFolder>/ai-generated|ai-edited/. */
+/** Output roots (ENHANCED_DIR = legacy: earlier attempts may still live there). */
+const OUT_ROOTS = [GEN_DIR, EDIT_DIR, ENHANCED_DIR];
+function checkOut(rel) {
+  if (!OUT_ROOTS.includes(String(rel).split('/')[0])) throw new Error(`Refused: enhance outputs must stay under ${GEN_DIR}/ or ${EDIT_DIR}/.`);
 }
-
-/** Resolve + create an output folder strictly inside <sourceFolder>/enhanced/. */
 async function ensureOutDir(ctx, proj, rel) {
-  if (!rel.startsWith(`${ENHANCED_DIR}/`)) throw new Error('Refused: enhance outputs must stay under enhanced/.');
-  const encFull = ctx.safeImagePath(proj, ENHANCED_DIR);
-  await fs.mkdir(encFull, { recursive: true });
-  ctx.safeImagePath(proj, ENHANCED_DIR); // re-check after creation (symlink escape)
+  checkOut(rel);
+  const top = String(rel).split('/')[0];
+  await fs.mkdir(ctx.safeImagePath(proj, top), { recursive: true });
+  ctx.safeImagePath(proj, top); // re-check after creation (symlink escape)
   const full = ctx.safeImagePath(proj, rel);
   await fs.mkdir(full, { recursive: true });
   return ctx.safeImagePath(proj, rel);
 }
 function outFile(ctx, proj, rel) {
-  if (!rel.startsWith(`${ENHANCED_DIR}/`)) throw new Error('Refused: enhance outputs must stay under enhanced/.');
+  checkOut(rel);
   return ctx.safeImagePath(proj, rel);
+}
+/** Reserve `<root>/<stem>__<kind>NN.<ext>` inside the sandbox → project-relative path. */
+async function reserveOut(ctx, proj, root, item, kind, ext) {
+  const dirAbs = await ensureOutDir(ctx, proj, root);
+  const { file } = await reserveName(dirAbs, stemOf(item.filename), kind, ext);
+  return { rel: `${root}/${file}`, abs: outFile(ctx, proj, `${root}/${file}`), file, dirAbs };
 }
 
 function findItem(proj, filename) {
@@ -243,7 +230,7 @@ export function registerEnhanceTools(ctx) {
       return [txt({ ok: true, scenePrompt: e.scenePrompt, identityTextIsDefault: e.identityText === DEFAULT_IDENTITY_TEXT, keepFace: e.keepFace, maxAttempts: e.maxAttempts })];
     }));
 
-  tool('enhance_set_queue', 'AI Enhance: add / remove photos from the Enhance queue (same as ticking photos in the studio). Filenames are registry relativePaths (list_images). Removing keeps files already written under enhanced/.',
+  tool('enhance_set_queue', 'AI Enhance: add / remove photos from the Enhance queue (same as ticking photos in the studio). Filenames are registry relativePaths (list_images). Removing keeps files already written under ai-generated/ and ai-edited/.',
     schema({ ...projProp, add: { type: 'array', items: S.str }, remove: { type: 'array', items: S.str } }, ['project']),
     async ({ project, add, remove }) => edit(project, (proj) => {
       const e = proj.enhance; const added = []; const already = []; const removed = []; const missing = [];
@@ -273,7 +260,7 @@ export function registerEnhanceTools(ctx) {
       return [txt({ ok: true, filename: it.filename, status: it.status, note: it.note })];
     }));
 
-  tool('enhance_generate', 'AI Enhance: generate ONE scene variant of a queued photo with the user\'s configured image API. The full-res photo (≤ 2048 px) goes only to that provider; you get back a ≤ 640 px preview + face metrics (yawDiff/pitchDiff/rollDiff in °, similarity 0..1) and a verdictHint. Writes enhanced/<stem>/attempt-<n>.png, status → review. Enforces maxAttempts. The identity text is appended when the provider cannot keep the face via a mask (or keepFace is false); a pose-lock line is always appended.',
+  tool('enhance_generate', 'AI Enhance: generate ONE scene variant of a queued photo with the user\'s configured image API. The full-res photo (≤ 2048 px) goes only to that provider; you get back a ≤ 640 px preview + face metrics (yawDiff/pitchDiff/rollDiff in °, similarity 0..1) and a verdictHint. Writes ai-generated/<stem>__aiNN.png, status → review. Enforces maxAttempts. The identity text is appended when the provider cannot keep the face via a mask (or keepFace is false); a pose-lock line is always appended.',
     schema({ ...projProp, ...fileProp, prompt: { ...S.str, description: 'Scene/wardrobe/lighting for THIS photo (+ identity rules).' }, keepFace: S.bool, size: { ...S.str, description: 'Provider size, e.g. auto | 1024x1536 (default: provider setting).' }, quality: { ...S.str, description: 'Provider quality, e.g. high (default: provider setting).' } }, ['project', 'filename', 'prompt']),
     async ({ project, filename, prompt, keepFace, size, quality }) => {
       if (!String(prompt || '').trim()) throw new Error('A prompt is required.');
@@ -287,9 +274,8 @@ export function registerEnhanceTools(ctx) {
       const { cfg, error } = await readProvider(PEBBLE_HOME);
       if (!cfg) throw new Error(error || 'No image provider configured. Ask the user to set one up in the app: AI Enhance studio → Image API → Save.');
       const src = sourcePathOf(ctx, proj, item);
-      const dirRel = await itemDir(ctx, proj, item);
       const n = item.attempts.reduce((mx, a) => Math.max(mx, a.n || 0), 0) + 1;
-      const relOut = `${dirRel}/attempt-${n}.png`;
+      let relOut = '';
 
       // Upright, ≤ 2048 px copy to send. Dims from the resize info (EXIF-rotated).
       const sendMime = cfg.provider === 'gemini' || cfg.provider === 'mcp' ? 'image/jpeg' : 'image/png';
@@ -318,10 +304,12 @@ export function registerEnhanceTools(ctx) {
       try {
         gen = await generateImage(cfg, { image: sendBuf, mime: sendMime, mask, prompt: fullPrompt, size: size || cfg.size, quality: quality || cfg.quality }, { home: PEBBLE_HOME, onStatus: (m) => log?.(`enhance_generate: ${m}`) });
         genMs = Date.now() - t0;
-        await ensureOutDir(ctx, proj, dirRel);
-        const outAbs = outFile(ctx, proj, relOut);
         png = /png/i.test(gen.mime || '') ? gen.buffer : await sharp(gen.buffer).png().toBuffer();
-        await fs.writeFile(outAbs, png);
+        const out = await reserveOut(ctx, proj, GEN_DIR, item, 'ai', 'png');
+        relOut = out.rel;
+        const outAbs = out.abs;
+        try { await fs.writeFile(outAbs, png); } catch (werr) { await fs.unlink(outAbs).catch(() => {}); throw werr; }
+        await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, prompt: String(prompt).trim(), provider: cfg.provider, model: gen.model || cfg.model, agent: true, createdAt: nowIso() }; }).catch(() => {});
         meta = await sharp(png).metadata();
         const varDet = await detectFace(outAbs);
         metrics = compareMetrics(srcDet, varDet);
@@ -374,7 +362,7 @@ export function registerEnhanceTools(ctx) {
       return [txt({ variant: label, path: rel, metrics, verdictHint: verdictHint(metrics) }), imageContent(img.toString('base64'))];
     });
 
-  tool('enhance_composite', 'AI Enhance: put the ORIGINAL face back onto a variant — 5-point alignment, feathered landmark mask, Lab skin-tone match — and write enhanced/<stem>/final.jpg (registered as an album photo). Marks the attempt accepted and the photo done. Returns metrics + a ≤ 640 px preview + a ≤ 320 px blend face crop. Tune: feather 0..0.5 (fade width, fraction of face width, default 0.12), toneMatch 0..1 (0.85), expand 0.8..1.5 (mask scale, 1.05), maskTop 0..0.8 (forehead above the brows, fraction of face height, 0.35).',
+  tool('enhance_composite', 'AI Enhance: put the ORIGINAL face back onto a variant — 5-point alignment, feathered landmark mask, Lab skin-tone match — and write ai-edited/<stem>__editNN.jpg (registered as an album photo). Marks the attempt accepted and the photo done. Returns metrics + a ≤ 640 px preview + a ≤ 320 px blend face crop. Tune: feather 0..0.5 (fade width, fraction of face width, default 0.12), toneMatch 0..1 (0.85), expand 0.8..1.5 (mask scale, 1.05), maskTop 0..0.8 (forehead above the brows, fraction of face height, 0.35).',
     schema({ ...projProp, ...fileProp, ...variantProp, feather: S.num, toneMatch: S.num, expand: S.num, maskTop: S.num }, ['project', 'filename']),
     async ({ project, filename, variant, feather, toneMatch, expand, maskTop }) => {
       const t0 = Date.now();
@@ -393,11 +381,11 @@ export function registerEnhanceTools(ctx) {
         expand: clampN(toNum(expand), 0.8, 1.5, 1.05), maskTop: clampN(toNum(maskTop), 0, 0.8, 0.35),
       };
       const res = await compositeFace({ sourcePath: src, sourceFace: { landmarks: sd.face.landmarks, width: sd.width, height: sd.height }, variantPath: vAbs, variantFace: { landmarks: vd.face.landmarks }, ...opts });
-      const dirRel = path.posix.dirname(att.path);
-      await ensureOutDir(ctx, proj, dirRel);
-      const relFinal = `${dirRel}/final.jpg`;
-      const finalAbs = outFile(ctx, proj, relFinal);
-      await fs.writeFile(finalAbs, res.buffer);
+      const out = await reserveOut(ctx, proj, EDIT_DIR, item, 'edit', 'jpg');
+      const relFinal = out.rel;
+      const finalAbs = out.abs;
+      try { await fs.writeFile(finalAbs, res.buffer); } catch (werr) { await fs.unlink(finalAbs).catch(() => {}); throw werr; }
+      await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, from: att.path, kind: 'face-composite', agent: true, createdAt: nowIso() }; }).catch(() => {});
 
       const fresh = await loadProject(project);
       ensureEnhance(fresh.proj);

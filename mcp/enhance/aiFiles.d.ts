@@ -1,0 +1,11 @@
+import type { EnhanceResultFile } from '../../src/types/ipc.types';
+export const GEN_DIR: string;
+export const EDIT_DIR: string;
+export const SIDECAR: string;
+export function stemOf(relPath: string): string;
+export function parseResultName(file: string): { stem: string; kind: 'ai' | 'edit'; n: number } | null;
+export function isResultPath(relPath: string): boolean;
+export function readSidecar(dirAbs: string): Promise<{ files: Record<string, Record<string, unknown>> }>;
+export function updateSidecar(dirAbs: string, fn: (files: Record<string, unknown>) => void): Promise<void>;
+export function reserveName(dirAbs: string, stem: string, kind: 'ai' | 'edit', ext: string): Promise<{ abs: string; file: string; n: number }>;
+export function listResults(folder: string): Promise<EnhanceResultFile[]>;
