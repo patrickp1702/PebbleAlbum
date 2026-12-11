@@ -41,6 +41,9 @@ import { useResizablePanel } from '@/composables/useResizablePanel';
 import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import { useUiPref } from '@/composables/useUiPref';
 import { useAddPhoto } from '@/composables/useAddPhoto';
+import { usePageImageActions } from '@/composables/usePageImageActions';
+import { movePayloadFromDrop, isPageImageDrag } from '@/engine/dragMove';
+import { runImagesTransaction } from '@/engine/pageImageMoves';
 import { MOD, isTextEntry, isRangeInput } from '@/composables/keyboard';
 
 const router = useRouter();
@@ -220,6 +223,7 @@ const BOTTOM_TABS = [
 // --- Insert bar (above the canvas) -------------------------------------------
 /** Add photo: the ONE shared implementation (also used by PagePanel / Pixart). */
 const { adding, addPhotos } = useAddPhoto();
+const pageImageActions = usePageImageActions();
 const activePage = computed(() => project.pages[editor.activePageIndex]);
 /** The page panel's active tab is owned here so the insert bar can open one. */
 const pageTab = ref<'layers' | 'layout' | 'design' | 'proverb' | 'settings'>('layers');
@@ -277,16 +281,21 @@ function deleteSelected() {
   if (!page) return;
   const img = page.images.find((i) => i.id === id);
   if (img) {
-    if (img.free) {
-      // Free-floating photos are removed entirely.
-      page.images = page.images.filter((i) => i.id !== id);
-      if (project.project) project.syncUsage(project.project);
-      app.toast('Removed image', 'info', 1200);
-    } else {
-      // Slot images move to "Not placed" so they stay assigned to the page.
-      img.visible = false;
-      app.toast('Moved to “Not placed”. Re-add it from the right panel anytime.', 'info', 2500);
-    }
+    // ONE undo step (restores the page's photos exactly).
+    const free = !!img.free;
+    runImagesTransaction(project, history, {
+      pageIds: [page.id], description: free ? 'Remove photo' : 'Photo to Not placed',
+      onApplied: () => editor.requestRender(),
+      mutate: () => {
+        // Free-floating photos are removed entirely; slot images move to "Not
+        // placed" so they stay assigned to the page.
+        if (free) page.images = page.images.filter((i) => i.id !== id);
+        else img.visible = false;
+        return true;
+      },
+    });
+    if (free) app.toast('Removed image', 'info', 1200);
+    else app.toast('Moved to “Not placed”. Re-add it from the right panel anytime (Shift+Delete sends a photo straight to Unused).', 'info', 3000);
   } else {
     const decoIdx = page.decorations.findIndex((d) => d.id === id);
     if (decoIdx >= 0) page.decorations.splice(decoIdx, 1);
@@ -298,6 +307,19 @@ function deleteSelected() {
   project.markDirty();
   editor.selectObject(null);
   editor.requestRender();
+}
+
+/**
+ * Shift+Delete on a selected photo: take it OFF the page entirely, back to the
+ * Images tray's "Unused" (undoable) — Delete alone keeps a slot photo assigned
+ * to the page as "Not placed". Anything else selected: same as Delete.
+ */
+function removeSelectedToUnused() {
+  const id = editor.selectedObjectId;
+  const page = project.pages[editor.activePageIndex];
+  if (!id || !page) return;
+  if (!page.images.some((i) => i.id === id)) { deleteSelected(); return; }
+  pageImageActions.sendToUnused(page.id, id);
 }
 
 // --- Preview chrome auto-hide (presentation only) ----------------------------
@@ -322,6 +344,40 @@ const rightPanel = useResizablePanel();
 const trayCollapsed = useUiPref<boolean>('albumTrayCollapsed', false);
 function pickTrayTab(v: string) { editor.bottomPanel = v as typeof editor.bottomPanel; trayCollapsed.value = false; }
 
+// --- Tray as a drop zone when the Images strip itself isn't showing ----------
+// (collapsed, or on the Themes tab). The Images strip has its own drop overlay;
+// this covers the bar: highlight, dwell-to-expand, and drop → Unused.
+const TRAY_DWELL_MS = 450;
+const stripTrayVisible = computed(() => !trayCollapsed.value && editor.bottomPanel === 'images');
+const trayHtmlHover = ref(false);
+const trayDropActive = computed(() => trayHtmlHover.value || !!editor.crossDrag?.overTray);
+let trayDwell: ReturnType<typeof setTimeout> | null = null;
+watch(trayDropActive, (on) => {
+  if (trayDwell) { clearTimeout(trayDwell); trayDwell = null; }
+  if (on && !stripTrayVisible.value) {
+    trayDwell = setTimeout(() => { trayDwell = null; if (trayDropActive.value) { editor.bottomPanel = 'images'; trayCollapsed.value = false; } }, TRAY_DWELL_MS);
+  }
+});
+function onTrayBarDragOver(e: DragEvent) {
+  if (stripTrayVisible.value || !isPageImageDrag(e)) return; // the strip handles its own drops
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  trayHtmlHover.value = true;
+}
+function onTrayBarDragLeave(e: DragEvent) {
+  const to = e.relatedTarget as Node | null;
+  if (!to || !(e.currentTarget as HTMLElement).contains(to)) trayHtmlHover.value = false;
+}
+function onTrayBarDrop(e: DragEvent) {
+  trayHtmlHover.value = false;
+  if (e.defaultPrevented) return; // already handled by the Images strip
+  const move = movePayloadFromDrop(e);
+  if (!move?.fromImageId) return;
+  e.preventDefault();
+  const pageId = move.fromPageId ?? project.findImage(move.fromImageId)?.page.id;
+  if (pageId) pageImageActions.sendToUnused(pageId, move.fromImageId);
+}
+
 function onKey(e: KeyboardEvent) {
   // The Erase/restore studio is modal and owns the keyboard (its own undo/Esc/
   // Space) — page shortcuts must not fire underneath it.
@@ -340,7 +396,7 @@ function onKey(e: KeyboardEvent) {
   else if (meta && e.key === 's') { e.preventDefault(); void saveAndAnnounce(); }
   else if (meta && e.key === '0') { e.preventDefault(); editor.resetZoom(); }
   else if (meta && e.key === '1') { e.preventDefault(); editor.setZoom(1); }
-  else if (e.key === 'Delete' || e.key === 'Backspace') { if (editor.hasSelection && !previewMode.value) { e.preventDefault(); deleteSelected(); } }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { if (editor.hasSelection && !previewMode.value) { e.preventDefault(); if (e.shiftKey) removeSelectedToUnused(); else deleteSelected(); } }
   else if (e.key === 'ArrowRight') {
     // In preview, arrow keys drive the animated page turn (not an instant jump).
     if (previewMode.value) turnScene.value?.next();
@@ -428,8 +484,18 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
 
         <AlbumCanvas />
 
-        <!-- Album-wide tray -->
-        <div :class="['shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48']">
+        <!-- Album-wide tray. The WHOLE tray (incl. its header bar, so also when
+             collapsed or on Themes) is a drop zone for page photos → Unused;
+             hovering it while collapsed expands it after a short dwell. -->
+        <div :class="['relative shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48',
+                      trayDropActive && !stripTrayVisible ? 'ring-2 ring-inset ring-pebble-accent bg-pebble-accent/10' : '']"
+             data-tray-drop
+             @dragover="onTrayBarDragOver" @dragleave="onTrayBarDragLeave" @drop="onTrayBarDrop">
+          <!-- (A canvas drag already labels its ghost; this chip is for HTML5 drags.) -->
+          <div v-if="trayHtmlHover && !stripTrayVisible"
+               class="absolute right-24 top-1/2 -translate-y-1/2 z-10 pointer-events-none inline-flex items-center gap-1.5 px-2 h-6 rounded-md bg-pebble-accent text-white text-2xs font-medium">
+            <AppIcon name="arrow-down" :size="13" />Drop: back to Unused
+          </div>
           <div class="flex items-center border-b border-pebble-border shrink-0">
             <span class="pa-section pl-3 pr-1">Album</span>
             <AppTabs :model-value="editor.bottomPanel ?? 'images'" :tabs="BOTTOM_TABS" class="!border-b-0" @update:model-value="pickTrayTab" />
@@ -560,6 +626,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutopl
         <dt>Save</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">Ctrl/⌘</kbd><kbd class="pa-kbd">S</kbd></dd>
         <dt>Previous / next page</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">←</kbd><kbd class="pa-kbd">→</kbd></dd>
         <dt>Remove selected</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">Delete</kbd></dd>
+        <dt>Remove photo to Unused</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">Shift</kbd><kbd class="pa-kbd">Delete</kbd></dd>
         <dt>Deselect / exit preview</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">Esc</kbd></dd>
         <dt>Fit page to window</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">Ctrl/⌘</kbd><kbd class="pa-kbd">0</kbd></dd>
         <dt>Zoom to 100%</dt><dd class="flex gap-1 justify-end"><kbd class="pa-kbd">Ctrl/⌘</kbd><kbd class="pa-kbd">1</kbd></dd>

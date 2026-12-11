@@ -334,10 +334,10 @@ function buildClip(p: PageImage): typeof clip {
     // aligns the path's BOUNDING BOX to the rect, so shapes whose bbox is inset
     // — star, hexagon… — are NOT at a plain translate(rect.x, rect.y).)
     const rect = displayRectOf(p, W, H);
-    const fp = buildMaskPath(p.maskId, rect);
+    const fp = buildMaskPath(p.maskId, rect, p.maskSkew);
     const m = fp.calcTransformMatrix(); const o = fp.pathOffset;
     const path = new Path2D();
-    path.addPath(new Path2D(maskPathData(p.maskId, rect.width, rect.height)),
+    path.addPath(new Path2D(maskPathData(p.maskId, rect.width, rect.height, p.maskSkew)),
       new DOMMatrix([m[0], m[1], m[2], m[3], m[4], m[5]]).translate(-o.x, -o.y));
     return { path, space: 'page', bounds: rect };
   }

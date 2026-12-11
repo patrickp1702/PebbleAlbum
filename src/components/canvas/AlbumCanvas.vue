@@ -16,6 +16,13 @@
  *
  * Also supports drag-and-drop: drop an image from the Image Bin anywhere on the
  * page to add it as a free-floating, fully-movable photo for the user to place.
+ *
+ * Cross-page drag (see "Cross-page drag" below): drag a photo off the canvas
+ * onto the page strip — the hovered page highlights and opens after DWELL_MS,
+ * the drag continues as an HTML ghost, and the drop MOVES the photo there (empty
+ * space) or SWAPS it with the photo under the pointer. Release on a strip
+ * thumbnail = assign there as "Not placed"; on the Images tray = back to Unused.
+ * Esc cancels. One undo step each.
  */
 import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue';
 import { ActiveSelection, Canvas, FabricImage, Point, Polygon, Rect, Textbox, util } from 'fabric';
@@ -27,17 +34,25 @@ import {
   buildImageObject, buildBorderRect, buildBorderFrameImage, buildTextObject, buildBackgroundDataUrl, buildStickerObjectAsync,
   buildSvgOverlayObjects, buildSvgBackgroundObjects, buildThemeBackground, buildPageBackgroundDataUrl, computeImagePlacement,
   buildVignetteOverlay, applyEffects, applyFiltersSafe, displayRectOf, loadEraseMask, loadFilterMask, displayText,
+  buildImageClip,
 } from '@/engine/pageRenderer';
 import { defaultEffects } from '@/engine/collageComposer';
-import { buildMaskPath } from '@/engine/maskShapes';
+import { buildShapeObject, shapesOf, shapeParams } from '@/engine/shapeDecorations';
+import { normalizeFade } from '@/engine/photoFade';
+import { isTextEntry } from '@/composables/keyboard';
 import { loadImageDataUrl } from '@/engine/imageLoader';
 import { movePayloadFromDrop, carriedAppearance, applyCarriedAppearance, type CarriedAppearance } from '@/engine/dragMove';
-import type { PageImage } from '@shared/pebble.types';
+import { runImagesTransaction, moveRefusal } from '@/engine/pageImageMoves';
+import { usePageImageActions } from '@/composables/usePageImageActions';
+import { useAppStore } from '@/stores/appStore';
+import type { PageImage, Decoration } from '@shared/pebble.types';
 import type { FabricObject } from 'fabric';
 
 const project = useProjectStore();
 const editor = useEditorStore();
 const history = useHistoryStore();
+const app = useAppStore();
+const pageActions = usePageImageActions();
 
 /** Live Fabric objects per image id — lets us update edits IN PLACE (no rebuild
  *  ⇒ no flicker, no async races, selection preserved). */
@@ -80,7 +95,9 @@ let suppressSel = false;
 async function render() {
   if (!canvas || !page.value || !project.meta || !project.theme) return;
   const myToken = ++renderToken; // guard against overlapping async renders
-  const keepId = editor.selectedObjectId; // preserve selection across rebuild
+  // Preserve selection across rebuild — or select the photo a cross-page drop just placed.
+  const dropSelect = pendingSelectId;
+  const keepId = dropSelect ?? editor.selectedObjectId;
   loadingCount.value += 1;
   const stale = () => myToken !== renderToken;
   const done = () => { loadingCount.value -= 1; };
@@ -124,6 +141,8 @@ async function render() {
     if (stale()) return done();
     objs.push(ov);
   }
+  // Lines & shapes flagged `behind`: on the page art, under the photos.
+  for (const d of shapesOf(page.value.decorations, true)) objs.push(interactiveShape(d));
 
   // Crop/adjust mode chrome (off-page dim, photo ghost, cell outline) is drawn
   // ABOVE everything else so the whole photo and all its handles are reachable.
@@ -174,17 +193,26 @@ async function render() {
         // eslint-disable-next-line no-await-in-loop
         if (!(await buildFrame())) return done();
         const fr = pi.slotRect!;
+        const editable = !page.value.locked && !pi.locked;
         handle = new Rect({
           left: fr.x, top: fr.y, width: fr.width, height: fr.height,
           fill: 'rgba(0,0,0,0.001)', stroke: 'transparent',
-          selectable: !page.value.locked, hasControls: !page.value.locked, objectCaching: false,
+          selectable: !page.value.locked, hasControls: editable, objectCaching: false,
         });
+        // A LOCKED photo (e.g. the full-bleed page background) is click-through:
+        // clicks reach the page / photos above, it can't be dragged by accident,
+        // and it is still selectable from the Layers list to edit or unlock it.
+        // selectable:false keeps it out of marquee / group moves; a programmatic
+        // selection (Layers list) still works.
+        if (pi.locked) handle.set({ evented: false, selectable: false, lockMovementX: true, lockMovementY: true, lockScalingX: true, lockScalingY: true, lockRotation: true });
         (handle as unknown as { pebbleId: string; pebbleType: string }).pebbleId = pi.id;
         (handle as unknown as { pebbleType: string }).pebbleType = 'frame';
+        if (pi.clipPolygon && pi.clipPolygon.length >= 3) makePolygonHitArea(handle, pi);
         objs.push(handle);
       } else {
         // Free photo, or framed photo in crop mode → photo is directly editable.
-        obj.set({ selectable: !page.value.locked, hasControls: !page.value.locked });
+        obj.set({ selectable: !page.value.locked, hasControls: !page.value.locked && !pi.locked });
+        if (pi.locked && !inCrop) obj.set({ evented: false, selectable: false });
         if (inCrop) obj.set({ borderColor: '#2B66F6', cornerColor: '#2B66F6' });
         objs.push(obj);
         if (!inCrop) {
@@ -203,12 +231,18 @@ async function render() {
           obj.set({ selectable: false, evented: false });
           ghost = buildCropGhost(obj, pi);
           const r = pi.slotRect;
-          const outline = new Rect({
-            left: r.x, top: r.y, width: r.width, height: r.height,
-            fill: 'transparent', stroke: '#2B66F6', strokeWidth: 2, strokeDashArray: [10, 7],
-            rx: pi.border?.radius ?? 0, ry: pi.border?.radius ?? 0,
-            selectable: false, evented: false,
-          });
+          // The cell outline follows a diagonal/angled cut exactly.
+          const outline = pi.clipPolygon && pi.clipPolygon.length >= 3
+            ? new Polygon(pi.clipPolygon.map((q) => ({ x: q.x, y: q.y })), {
+              fill: 'transparent', stroke: '#2B66F6', strokeWidth: 2, strokeDashArray: [10, 7], strokeUniform: true,
+              selectable: false, evented: false, objectCaching: false,
+            })
+            : new Rect({
+              left: r.x, top: r.y, width: r.width, height: r.height,
+              fill: 'transparent', stroke: '#2B66F6', strokeWidth: 2, strokeDashArray: [10, 7],
+              rx: pi.border?.radius ?? 0, ry: pi.border?.radius ?? 0,
+              selectable: false, evented: false,
+            });
           cropTop.push(buildOffPageDim(), ghost, outline);
         }
       }
@@ -218,8 +252,11 @@ async function render() {
     }
   }
 
-  // Sticker / object decorations (emoji glyphs + SVG art) — the ONLY decorations
-  // in front. SVG stickers load asynchronously, so guard against a stale render.
+  // Lines & shapes (default layer): in front of the photos, under stickers/text.
+  for (const d of shapesOf(page.value.decorations, false)) objs.push(interactiveShape(d));
+
+  // Sticker / object decorations (emoji glyphs + SVG art) — in front of the
+  // photos. SVG stickers load asynchronously, so guard against a stale render.
   for (const d of page.value.decorations) {
     if (d.visible && d.type === 'sticker') {
       // eslint-disable-next-line no-await-in-loop
@@ -270,6 +307,10 @@ async function render() {
   if (keepId) {
     const o = fabricById(keepId) as unknown as object | undefined;
     if (o) canvas.setActiveObject(o as never);
+    if (dropSelect && pendingSelectId === dropSelect) {
+      pendingSelectId = null;
+      if (o) { editor.selectObject(dropSelect, 'image'); editor.propertiesOpen = true; }
+    }
   }
   canvas.renderAll();
   suppressSel = false;
@@ -280,6 +321,55 @@ function buildMissingPlaceholder(pi: PageImage): FabricObject[] {
   const r = new Rect({ left: pi.position.x, top: pi.position.y, width: pi.position.width, height: pi.position.height, fill: '#2a2a3e', stroke: '#ff5577', strokeDashArray: [8, 6], selectable: false });
   const label = new Textbox(`Missing: ${pi.filename}`, { left: pi.position.x + 10, top: pi.position.y + 10, width: pi.position.width - 20, fontSize: 18, fill: '#ff8899' });
   return [r, label];
+}
+
+/**
+ * A shape decoration (line / band / stripe frame / circle) as an editable
+ * canvas object: select, move, resize, rotate. Thin lines get a hit margin
+ * (Fabric `padding`, in canvas units ≈ 8 screen px) so a hairline is grabbable.
+ */
+function interactiveShape(d: Decoration): FabricObject {
+  const o = buildShapeObject(d);
+  const editable = !page.value?.locked && !d.locked;
+  // ≈ 8 screen px at the default fit (canvas units; the live viewport may be a
+  // crop-mode zoom-out at build time, so it is derived from the album size).
+  const pad = Math.round((project.meta?.albumWidth ?? 3600) * 0.012);
+  o.set({ selectable: editable, hasControls: editable, padding: shapeParams(d).kind === 'line' ? Math.max(0, pad - o.height / 2) : 0 });
+  return o as unknown as FabricObject;
+}
+
+/** Ray-cast point-in-polygon (page px). */
+function inPolygon(x: number, y: number, pts: { x: number; y: number }[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+    const a = pts[i]; const b = pts[j];
+    if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / ((b.y - a.y) || 1e-9) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Diagonal / angled cells: the frame handle is still the cell's bounding rect
+ * (so move/resize maths are unchanged), but it is hit-tested on the POLYGON —
+ * neighbouring slanted strips share their bounding boxes, and a rect hit-test
+ * picked the wrong strip near the cut. The handle paints the polygon at an
+ * invisible (non-zero) alpha and uses per-pixel target finding. Points are kept
+ * normalised to the frame, so moves and proportional resizes stay exact.
+ */
+function makePolygonHitArea(handle: FabricObject, pi: PageImage) {
+  const fr = pi.slotRect!;
+  const norm = pi.clipPolygon!.map((q) => ({ u: (q.x - fr.x) / (fr.width || 1), v: (q.y - fr.y) / (fr.height || 1) }));
+  const self = handle as unknown as { width: number; height: number; perPixelTargetFind: boolean; pebbleNorm: typeof norm; _render: (ctx: CanvasRenderingContext2D) => void };
+  self.pebbleNorm = norm;
+  self.perPixelTargetFind = true;
+  self._render = (ctx) => {
+    const W = self.width; const H = self.height;
+    ctx.beginPath();
+    self.pebbleNorm.forEach((q, i) => { const x = (q.u - 0.5) * W; const y = (q.v - 0.5) * H; if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(0,0,0,0.004)'; // alpha ≥ 1/255 → counts as a hit, invisible on screen
+    ctx.fill();
+  };
 }
 
 /**
@@ -385,7 +475,10 @@ function ensureCropVisible(id: string) {
 function fabricById(id: string): { left: number; top: number; scaleX: number; scaleY: number; angle: number; set: (o: object) => void } | undefined {
   const all = canvas?.getObjects() ?? [];
   const mine = all.filter((o) => (o as unknown as { pebbleId?: string }).pebbleId === id);
-  return (mine.find((o) => o.selectable && o.evented) ?? mine[0]) as never;
+  return (mine.find((o) => o.selectable && o.evented)
+    // A locked (click-through) cell: select its frame handle, not the photo.
+    ?? mine.find((o) => (o as unknown as { pebbleType?: string }).pebbleType === 'frame')
+    ?? mine[0]) as never;
 }
 
 /**
@@ -412,12 +505,22 @@ function refreshVignette(refs: ObjRefs, pi: PageImage, rect?: { x: number; y: nu
  * it onto the photo, its clip, border and frame handle in place.
  */
 function updateLive(id: string) {
+  // Lines & shapes: re-box the live object from the model (its paint reads the
+  // decoration's params on every frame, so colour/dash changes need no rebuild).
+  const shape = page.value?.decorations.find((d) => d.id === id && d.type === 'shape');
+  if (shape) {
+    const fo = canvas?.getObjects().find((x) => (x as unknown as { pebbleId?: string }).pebbleId === id);
+    if (!fo) { editor.requestRender(); return; }
+    const p = shape.position;
+    fo.set({ left: p.x, top: p.y, width: Math.max(1, p.width), height: Math.max(0.5, p.height), angle: p.rotation || 0, scaleX: 1, scaleY: 1, opacity: shape.opacity ?? 1 });
+    fo.setCoords();
+    canvas?.renderAll();
+    return;
+  }
   const refs = objMap.get(id);
   const found = project.findImage(id);
   if (!refs || !found) { editor.requestRender(); return; } // not on canvas → full rebuild
   const pi = found.image;
-  // Polygon (diagonal) clips can't be cheaply repositioned; rebuild those.
-  if (pi.clipPolygon) { editor.requestRender(); return; }
   const img = refs.img as unknown as { width: number; height: number; set: (o: object) => void; clipPath?: { set: (o: object) => void; dirty?: boolean }; setCoords: () => void; dirty?: boolean };
   const { scale, left, top } = computeImagePlacement(pi, img.width || 1, img.height || 1);
   // ⚠ Explicit flip flags + positive scale. Fabric v6 TOGGLES flipX/flipY on
@@ -437,17 +540,13 @@ function updateLive(id: string) {
   }
   // Borders / frames / vignette / masks all live on the photo's VISIBLE bounds.
   const chromeRect = displayRectOf(pi, img.width || 1, img.height || 1);
-  if (pi.maskId) {
-    // Shape masks regenerate at the new size (paths don't stretch well).
-    (img as unknown as { clipPath?: unknown }).clipPath = buildMaskPath(pi.maskId, chromeRect);
-  } else if (pi.slotRect && img.clipPath) {
-    const r = pi.slotRect; const radius = pi.border?.radius ?? 0;
-    img.clipPath.set({ left: r.x, top: r.y, width: r.width, height: r.height, rx: radius, ry: radius });
-    img.clipPath.dirty = true;
-  }
+  // The clip (polygon cut / shape mask / frame / edge fade) is rebuilt from the
+  // model by the SAME builder as the initial render — cheap, and a polygon or a
+  // fade gradient can't be repositioned in place.
+  (img as unknown as { clipPath?: unknown }).clipPath = buildImageClip(pi, img.width || 1, img.height || 1, scale);
   refreshVignette(refs, pi, chromeRect);
   if (refs.border) {
-    if (pi.maskId) {
+    if (pi.maskId || pi.clipPolygon) {
       // Mask-outline borders are Paths — rebuild at the new size instead of
       // stretching (keeps dots/dashes crisp). Synchronous + cheap.
       const fresh = buildBorderRect(pi, chromeRect);
@@ -470,6 +569,8 @@ function updateLive(id: string) {
     const r = pi.slotRect;
     (refs.handle as unknown as { set: (o: object) => void; setCoords: () => void }).set({ left: r.x, top: r.y, width: r.width, height: r.height, scaleX: 1, scaleY: 1 });
     (refs.handle as unknown as { setCoords: () => void }).setCoords();
+    const hn = refs.handle as unknown as { pebbleNorm?: { u: number; v: number }[] };
+    if (hn.pebbleNorm && pi.clipPolygon) hn.pebbleNorm = pi.clipPolygon.map((q) => ({ u: (q.x - r.x) / (r.width || 1), v: (q.y - r.y) / (r.height || 1) }));
   }
   if (refs.frame) {
     // Decorative frame: reposition + scale to the photo box during live drag
@@ -548,6 +649,26 @@ function commitTransform(target: { pebbleId?: string; pebbleType?: string; width
   const record = (cmd: Command) => {
     if (opts.sink) { cmd.execute(); opts.sink.push(cmd); } else history.run(cmd);
   };
+
+  // Lines & shapes: the box (incl. size + rotation) is the geometry; scale is
+  // folded back into width/height (a line's height = its thickness) so dashes
+  // and stroke widths stay true instead of stretching.
+  if (type === 'decoration' && page.value && (target as { pebbleShape?: boolean }).pebbleShape) {
+    const deco = page.value.decorations.find((d) => d.id === id);
+    if (!deco) return;
+    const before = { ...deco.position };
+    const after: Geom = { x: o.left, y: o.top, width: Math.max(1, (o.width || before.width) * Math.abs(o.scaleX || 1)), height: Math.max(0.5, (o.height || before.height) * Math.abs(o.scaleY || 1)), rotation: o.angle };
+    const set = (g: Geom) => {
+      const cur = project.pages.flatMap((pg) => pg.decorations).find((d) => d.id === id) ?? deco;
+      Object.assign(cur.position, g);
+      if ((cur.params as { kind?: string }).kind === 'line') (cur.params as { strokeWidth?: number }).strokeWidth = g.height;
+      const fo = canvas?.getObjects().find((x) => (x as unknown as { pebbleId?: string }).pebbleId === id);
+      if (fo) { fo.set({ left: g.x, top: g.y, width: g.width, height: g.height, angle: g.rotation, scaleX: 1, scaleY: 1 }); fo.setCoords(); canvas?.requestRenderAll(); }
+      project.markDirty();
+    };
+    record({ type: 'transform', description: 'Move shape', execute: () => set(after), undo: () => set(before) });
+    return;
+  }
 
   // Stickers / decorations.
   if (type === 'decoration' && page.value) {
@@ -636,6 +757,7 @@ function commitTransform(target: { pebbleId?: string; pebbleType?: string; width
   }
   project.markDirty();
   updateLive(id); // in place — no flicker
+  if (pi.spanId) project.mirrorSpan(id);
 
   const after = { pos: { ...pos }, frame: frame ? { ...frame } : null, poly: poly ? poly.map((p) => ({ ...p })) : null, manual: pi.manual };
   const restore = (s: typeof before) => {
@@ -648,6 +770,7 @@ function commitTransform(target: { pebbleId?: string; pebbleType?: string; width
     if (s.poly && cur.clipPolygon) s.poly.forEach((p, i) => { const q = cur.clipPolygon![i]; if (q) { q.x = p.x; q.y = p.y; } });
     cur.manual = s.manual;
     project.markDirty(); updateLive(id);
+    if (cur.spanId) project.mirrorSpan(id);
     // Decorative frames + mask outlines must regenerate at the new size (no stretch).
     if (cur.border?.style === 'pattern' || cur.maskId) editor.requestRender();
   };
@@ -733,7 +856,8 @@ let swapHighlight: Rect | null = null;
 function cellAtPoint(x: number, y: number, excludeId: string): PageImage | null {
   if (!page.value) return null;
   for (const im of page.value.images) {
-    if (im.id === excludeId || !im.visible || !im.slotRect || im.free) continue;
+    if (im.id === excludeId || !im.visible || !im.slotRect || im.free || im.locked) continue;
+    if (im.clipPolygon && im.clipPolygon.length >= 3) { if (inPolygon(x, y, im.clipPolygon)) return im; continue; }
     const f = im.slotRect;
     if (x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height) return im;
   }
@@ -749,12 +873,13 @@ function setSwapHighlight(target: PageImage | null) {
   }
   if (swapTargetId === target.id && swapHighlight) return;
   if (swapHighlight) canvas.remove(swapHighlight as never);
-  const f = target.slotRect!;
-  swapHighlight = new Rect({
-    left: f.x, top: f.y, width: f.width, height: f.height,
-    fill: 'rgba(43,102,246,0.12)', stroke: '#2B66F6', strokeWidth: 6, strokeDashArray: [18, 12],
-    selectable: false, evented: false, objectCaching: false,
-  });
+  // A framed cell, or (cross-page drag) a FREE photo's own rotated box.
+  const framed = !!target.slotRect && !target.free;
+  const f = framed ? target.slotRect! : target.position;
+  const hl = { fill: 'rgba(43,102,246,0.12)', stroke: '#2B66F6', strokeWidth: 6, strokeDashArray: [18, 12], selectable: false, evented: false, objectCaching: false };
+  swapHighlight = (framed && target.clipPolygon && target.clipPolygon.length >= 3
+    ? new Polygon(target.clipPolygon.map((q) => ({ x: q.x, y: q.y })), hl)
+    : new Rect({ left: f.x, top: f.y, width: f.width, height: f.height, angle: framed ? 0 : (target.position.rotation || 0), ...hl })) as Rect;
   canvas.add(swapHighlight);
   swapTargetId = target.id;
 }
@@ -840,12 +965,24 @@ function syncGestureLive(target: { pebbleId?: string; pebbleType?: string }) {
       });
     }
     img.dirty = true;
-    if (img.clipPath) {
+    // Polygon cuts, shape masks and fades are rebuilt on a live PROBE of the
+    // cell (same builder as the final render) — a plain rect clip just moves.
+    const shaped = !!(pi.clipPolygon || pi.maskId || normalizeFade(pi.effects?.fade));
+    const probe = shaped ? liveProbe(pi, fr, isMove) : null;
+    if (probe) (img as unknown as { clipPath?: unknown }).clipPath = buildImageClip(probe, img.width || 1, img.height || 1);
+    else if (img.clipPath) {
       img.clipPath.set({ left: fr.x, top: fr.y, width: fr.width, height: fr.height });
       img.clipPath.dirty = true;
     }
     img.setCoords();
-    if (refs.border) {
+    if (refs.border && probe && pi.clipPolygon) {
+      // Polygon border: re-trace the live cut (a Polygon can't be re-boxed).
+      const fresh = buildBorderRect(probe);
+      const idx = canvas!.getObjects().indexOf(refs.border as never);
+      canvas!.remove(refs.border as never);
+      if (fresh) canvas!.insertAt(Math.max(0, idx), fresh as never);
+      refs.border = fresh;
+    } else if (refs.border) {
       (refs.border as unknown as { set: (v: object) => void; setCoords: () => void; dirty?: boolean }).set({ left: fr.x, top: fr.y, width: fr.width, height: fr.height, scaleX: 1, scaleY: 1 });
       (refs.border as unknown as { setCoords: () => void }).setCoords();
       (refs.border as unknown as { dirty?: boolean }).dirty = true;
@@ -881,6 +1018,18 @@ function syncGestureLive(target: { pebbleId?: string; pebbleType?: string }) {
   }
 }
 
+/** The cell as it is MID-GESTURE (frame `fr`): moved or resized polygon + box. */
+function liveProbe(pi: PageImage, fr: { x: number; y: number; width: number; height: number }, isMove: boolean): PageImage {
+  const f0 = pi.slotRect!;
+  const sx = fr.width / (f0.width || 1); const sy = fr.height / (f0.height || 1);
+  const poly = pi.clipPolygon?.map((q) => ({ x: fr.x + (q.x - f0.x) * sx, y: fr.y + (q.y - f0.y) * sy }));
+  if (isMove) {
+    const dx = fr.x - f0.x; const dy = fr.y - f0.y;
+    return { ...pi, slotRect: fr, clipPolygon: poly, position: { ...pi.position, x: pi.position.x + dx, y: pi.position.y + dy } };
+  }
+  return { ...pi, slotRect: fr, clipPolygon: poly, manual: false };
+}
+
 /**
  * Live-fit a decorative frame image to a photo box during drag / slider refresh.
  * Outset frames (e.g. offset_hairline, `pebbleOutset` px beyond the photo on every
@@ -899,13 +1048,41 @@ function fitFrameTo(frame: unknown, x: number, y: number, w: number, h: number, 
 
 function bindEvents() {
   if (!canvas) return;
-  canvas.on('selection:created', (e) => { if (!suppressSel) syncSelection(e.selected?.[0]); });
-  canvas.on('selection:updated', (e) => { if (!suppressSel) syncSelection(e.selected?.[0]); });
+  const selGuard = () => suppressSel || performance.now() < ignoreSelUntil;
+  canvas.on('selection:created', (e) => { if (!selGuard()) syncSelection(e.selected?.[0]); });
+  canvas.on('selection:updated', (e) => { if (!selGuard()) syncSelection(e.selected?.[0]); });
   const live = (t: unknown) => { if (isActiveSelection(t)) syncSelectionLive(t); else if (t) syncGestureLive(t as never); };
-  canvas.on('object:moving', (e) => live(e.target));
+  canvas.on('object:moving', (e) => {
+    // A single photo (frame handle / free photo — not a crop ghost, not a
+    // multi-selection) starts the cross-page drag tracking on its first move.
+    if (!editor.crossDrag && e.target && !isActiveSelection(e.target)) beginCrossDrag(e.target as never);
+    else if (e.target && isActiveSelection(e.target) && !multiDragArmed) armMultiDrag();
+    live(e.target);
+  });
+  // "Why won't it move?" — a drag that starts on a locked photo, the page
+  // background or a locked page picks nothing up; say why once, on release
+  // (only when the drag selected nothing, so a marquee that worked stays quiet).
+  canvas.on('mouse:down', (e) => {
+    pickTry = null;
+    const t = e.target as unknown as { selectable?: boolean } | undefined;
+    if (t && t.selectable) return; // something movable was grabbed
+    const ev = e.e as MouseEvent;
+    const sp = canvas!.getScenePoint(e.e);
+    pickTry = { cx: ev.clientX, cy: ev.clientY, x: sp.x, y: sp.y };
+  });
   canvas.on('object:scaling', (e) => live(e.target));
   canvas.on('object:rotating', (e) => live(e.target));
-  canvas.on('mouse:up', () => setSwapHighlight(null)); // never leave a stale swap highlight
+  canvas.on('mouse:up', (e) => {
+    setSwapHighlight(null); // never leave a stale swap highlight
+    const tr = pickTry; pickTry = null;
+    const ev = e.e as MouseEvent;
+    if (!tr || Math.hypot(ev.clientX - tr.cx, ev.clientY - tr.cy) < 12 || canvas?.getActiveObject()) return;
+    const why = lockedPickupReason(tr.x, tr.y);
+    if (why && (why.kind !== 'background' || performance.now() - lastBgHintAt > 8000)) {
+      if (why.kind === 'background') lastBgHintAt = performance.now();
+      app.toast(why.text, 'info', 2400);
+    }
+  });
   canvas.on('selection:cleared', () => {
     if (suppressSel) return;
     editor.selectObject(null);
@@ -973,20 +1150,343 @@ function addFreeImage(filename: string, clientX: number, clientY: number, look?:
 function onDrop(e: DragEvent) {
   e.preventDefault();
   const move = movePayloadFromDrop(e);
-  if (!move || !page.value) return;
-  // A MOVE of an existing page image (same page or another): keep its look
-  // (erase mask, effects, border, shadow, shape mask, opacity, flips) and detach
-  // the original so the move doesn't leave a duplicate. Plain bin drops start fresh.
-  let look: CarriedAppearance | null = null;
-  if (move.fromImageId) {
-    const found = project.findImage(move.fromImageId);
-    if (found) {
-      look = carriedAppearance(found.image);
-      found.page.images = found.page.images.filter((i) => i.id !== move.fromImageId);
-      if (editor.selectedObjectId === move.fromImageId) editor.selectObject(null);
-    }
+  const pg = page.value;
+  if (!move || !pg) return;
+  if (pg.locked) { app.toast('This page is locked — unlock it (right-click the page) to drop photos here.', 'error', 3500); return; }
+  const src = move.fromImageId ? project.findImage(move.fromImageId) : null;
+  if (src) {
+    const why = moveRefusal(src.image, src.page, pg, 'this page');
+    if (why) { app.toast(why, 'error', 3500); return; }
   }
-  addFreeImage(move.filename, e.clientX, e.clientY, look);
+  // ONE undo step covering this page and the photo's source page (if any).
+  runImagesTransaction(project, history, {
+    pageIds: [pg.id, ...(src ? [src.page.id] : [])],
+    description: src ? 'Place photo' : 'Add photo',
+    onApplied: () => editor.requestRender(),
+    mutate: () => {
+      // A MOVE of an existing page image (same page or another — e.g. a "Not
+      // placed" tile): keep its look (erase mask, effects, border, shadow, shape
+      // mask, opacity, flips) and detach the original so the move doesn't leave
+      // a duplicate. Plain bin drops start fresh.
+      let look: CarriedAppearance | null = null;
+      if (src) {
+        look = carriedAppearance(src.image);
+        src.page.images = src.page.images.filter((i) => i.id !== move.fromImageId);
+        if (editor.selectedObjectId === move.fromImageId) editor.selectObject(null);
+      }
+      addFreeImage(move.filename, e.clientX, e.clientY, look);
+      return true;
+    },
+  });
+}
+
+// ---- Cross-page drag ---------------------------------------------------------
+// Fabric keeps tracking an object drag after the pointer leaves the canvas, so
+// window-level pointer listeners watch where it goes: over a page-strip
+// thumbnail (`[data-page-index]`) the page highlights and, after DWELL_MS,
+// opens — at which point the Fabric gesture is abandoned (the canvas is rebuilt
+// for the new page) and an HTML ghost carries the drag on. All drag state lives
+// in `editor.crossDrag` (+ the locals below), never on Fabric objects.
+const DWELL_MS = 450;
+/** Ghost of the dragged photo following the cursor (client px). */
+const ghost = ref<{ x: number; y: number; w: number; h: number; label: string; tone: 'ok' | 'warn' | 'muted' } | null>(null);
+const ghostSrc = ref('');
+const ghostLabelStyle = computed(() => {
+  const g = ghost.value;
+  if (!g) return {};
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1600;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+  // Below the ghost; above it when that would leave the window (e.g. over the tray bar).
+  const below = g.y + g.h / 2 + 6;
+  const top = `${below + 26 > vh ? Math.max(4, g.y - g.h / 2 - 28) : below}px`;
+  if (g.x < 260) return { top, left: `${Math.max(4, g.x - 24)}px` };
+  if (g.x > vw - 260) return { top, right: `${Math.max(4, vw - g.x - 24)}px` };
+  return { top, left: `${g.x}px`, transform: 'translateX(-50%)' };
+});
+/** Album-unit size of the dragged photo's frame (drives the true-size ghost). */
+let dragSize = { w: 1, h: 1 };
+/** Why the dragged photo can't leave its page (spread half…), or null. */
+let dragRefusal: string | null = null;
+let dwellTimer: ReturnType<typeof setTimeout> | null = null;
+let dwellIndex: number | null = null;
+/** Select this photo when the next render lands (after a cross-page drop). */
+let pendingSelectId: string | null = null;
+/** Ignore Fabric selection events until this time (the mouse-up after a drop). */
+let ignoreSelUntil = 0;
+
+// ---- Pick-up feedback + multi-selection guard ----------------------------------
+/** A press that grabbed nothing movable (client px + album point). */
+let pickTry: { cx: number; cy: number; x: number; y: number } | null = null;
+let lastBgHintAt = 0;
+/** Why nothing was picked up at album point (x, y), or null. */
+function lockedPickupReason(x: number, y: number): { kind: 'page' | 'locked' | 'background'; text: string } | null {
+  const pg = page.value;
+  if (!pg) return null;
+  const top = photoAtPoint(x, y, '', true);
+  if (pg.locked && top) return { kind: 'page', text: 'This page is locked — right-click it in the page strip and choose Unlock page to move its photos.' };
+  if (!top) return null;
+  if (top.background) return { kind: 'background', text: 'That’s the page background — it is locked in place. Select it in Layers and unlock it to move it.' };
+  if (top.locked) return { kind: 'locked', text: 'This photo is locked — select it in Layers and unlock it to move it.' };
+  return null;
+}
+
+/** A multi-selection drag: photos move between pages one at a time, so a
+ *  release over the page strip / tray / chrome reverts the drag. */
+let multiDragArmed = false;
+function armMultiDrag() {
+  multiDragArmed = true;
+  const up = (e: PointerEvent) => {
+    window.removeEventListener('pointerup', up, true);
+    multiDragArmed = false;
+    const hit = hitTest(e.clientX, e.clientY);
+    if (hit.overCanvas) return; // Fabric commits the group move as usual
+    abortFabricDrag();
+    ignoreSelUntil = performance.now() + 300;
+    app.toast(hit.stripIdx !== null || hit.overTray ? 'Move one photo at a time between pages.' : 'Move cancelled — drop the selection on the page.', 'info', 2600);
+    editor.requestRender(); // put the selection's photos back where they were
+  };
+  window.addEventListener('pointerup', up, true);
+}
+
+function beginCrossDrag(target: { pebbleId?: string; pebbleType?: string; pebbleGhost?: boolean }) {
+  if (!target.pebbleId || target.pebbleGhost || (target.pebbleType !== 'frame' && target.pebbleType !== 'image')) return;
+  const found = project.findImage(target.pebbleId);
+  if (!found || found.image.locked || found.image.background || found.page.locked) return;
+  const im = found.image;
+  const box = im.slotRect && !im.free ? im.slotRect : im.position;
+  dragSize = { w: Math.max(1, box.width), h: Math.max(1, box.height) };
+  dragRefusal = moveRefusal(im, found.page, undefined);
+  editor.crossDrag = { imageId: im.id, fromPageId: found.page.id, filename: im.filename, hoverPage: null, overTray: false, switched: false };
+  ghostSrc.value = '';
+  void loadDisplayImage(im.filename).then((u) => { if (editor.crossDrag?.imageId === im.id) ghostSrc.value = u; }).catch(() => {});
+  window.addEventListener('pointermove', onXdMove, true);
+  window.addEventListener('pointerup', onXdUp, true);
+  window.addEventListener('keydown', onXdKey, true);
+  window.addEventListener('blur', cancelCrossDrag);
+}
+
+function endCrossDrag() {
+  window.removeEventListener('pointermove', onXdMove, true);
+  window.removeEventListener('pointerup', onXdUp, true);
+  window.removeEventListener('keydown', onXdKey, true);
+  window.removeEventListener('blur', cancelCrossDrag);
+  stopDwell();
+  ghost.value = null;
+  ghostSrc.value = '';
+  if (editor.crossDrag?.switched) setSwapHighlight(null);
+  editor.crossDrag = null;
+}
+
+function stopDwell() { if (dwellTimer) clearTimeout(dwellTimer); dwellTimer = null; dwellIndex = null; }
+
+/** Abandon Fabric's in-flight object drag WITHOUT committing it (no object:modified). */
+function abortFabricDrag() {
+  const c = canvas as unknown as { _currentTransform: { target?: { isMoving?: boolean } } | null } | null;
+  if (c?._currentTransform) {
+    if (c._currentTransform.target) c._currentTransform.target.isMoving = false;
+    c._currentTransform = null;
+  }
+  setSwapHighlight(null);
+}
+
+type XdHit = { stripIdx: number | null; overTray: boolean; overCanvas: boolean };
+function hitTest(x: number, y: number): XdHit {
+  const elAt = document.elementFromPoint(x, y) as HTMLElement | null; // the ghost is pointer-events:none
+  const strip = elAt?.closest('[data-page-index]') as HTMLElement | null;
+  const stripIdx = strip ? Number(strip.dataset.pageIndex) : null;
+  const overTray = !!elAt?.closest('[data-tray-drop]');
+  const r = wrap.value?.getBoundingClientRect();
+  const overCanvas = !!r && stripIdx === null && !overTray && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  return { stripIdx: Number.isFinite(stripIdx as number) ? stripIdx : null, overTray, overCanvas };
+}
+
+/** Topmost droppable photo under an album point on the open page (not the
+ *  dragged one). `includeLocked` also counts locked photos / page backgrounds. */
+function photoAtPoint(x: number, y: number, excludeId: string, includeLocked = false): PageImage | null {
+  if (!page.value) return null;
+  const hits = page.value.images.filter((im) => {
+    if (im.id === excludeId || !im.visible || (!includeLocked && (im.locked || im.background))) return false;
+    if (im.slotRect && !im.free) {
+      if (im.clipPolygon && im.clipPolygon.length >= 3) return inPolygon(x, y, im.clipPolygon);
+      const f = im.slotRect;
+      return x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height;
+    }
+    // Free photo: test in its own (rotated) frame.
+    const p = im.position; const a = (-(p.rotation || 0) * Math.PI) / 180;
+    const dx = x - p.x; const dy = y - p.y;
+    const u = dx * Math.cos(a) - dy * Math.sin(a); const v = dx * Math.sin(a) + dy * Math.cos(a);
+    return u >= 0 && u <= p.width && v >= 0 && v <= p.height;
+  });
+  return hits.sort((a, b) => b.zIndex - a.zIndex)[0] ?? null;
+}
+
+/** Scroll the page strip while the pointer rests near its top / bottom edge. */
+function autoScrollStrip(x: number, y: number) {
+  const sc = document.querySelector('[data-page-strip-scroll]') as HTMLElement | null;
+  const r = sc?.getBoundingClientRect();
+  if (!sc || !r || x < r.left || x > r.right) return;
+  const edge = 36;
+  if (y < r.top + edge && y > r.top - 8) sc.scrollTop -= 18;
+  else if (y > r.bottom - edge && y < r.bottom + 8) sc.scrollTop += 18;
+}
+
+function onXdMove(e: PointerEvent) {
+  const xd = editor.crossDrag;
+  if (!xd) return;
+  const hit = hitTest(e.clientX, e.clientY);
+  if (xd.hoverPage !== hit.stripIdx) xd.hoverPage = hit.stripIdx;
+  if (xd.overTray !== hit.overTray) xd.overTray = hit.overTray;
+  autoScrollStrip(e.clientX, e.clientY);
+
+  // Dwell: a page other than the open one, hovered for DWELL_MS → open it
+  // (never for a photo that can't leave its page — its label says why).
+  if (hit.stripIdx !== null && hit.stripIdx !== editor.activePageIndex && !dragRefusal) {
+    if (dwellIndex !== hit.stripIdx) {
+      stopDwell();
+      dwellIndex = hit.stripIdx;
+      const idx = hit.stripIdx;
+      dwellTimer = setTimeout(() => { dwellTimer = null; if (editor.crossDrag && dwellIndex === idx) openPageDuringDrag(idx); }, DWELL_MS);
+    }
+  } else stopDwell();
+
+  // Drop target on the (switched-to) open page.
+  let target: PageImage | null = null;
+  if (xd.switched) {
+    if (hit.overCanvas) { const pt = toAlbumCoords(e.clientX, e.clientY); target = photoAtPoint(pt.x, pt.y, xd.imageId); }
+    setSwapHighlight(target);
+    if (target) canvas?.requestRenderAll();
+  }
+
+  // The ghost: hidden while Fabric still draws the photo on its own canvas.
+  if (hit.overCanvas && !xd.switched) { ghost.value = null; return; }
+  const fromIdx = project.pages.findIndex((p) => p.id === xd.fromPageId);
+  let label = ''; let tone: 'ok' | 'warn' | 'muted' = 'ok';
+  if (dragRefusal && (hit.stripIdx !== null || hit.overTray) && hit.stripIdx !== fromIdx) {
+    label = 'Spread photo — it stays on its spread'; // (locked / background never start a cross-drag)
+    tone = 'warn';
+  } else if (hit.stripIdx !== null) {
+    const pg = project.pages[hit.stripIdx];
+    if (pg?.locked) { label = `Page ${hit.stripIdx + 1} is locked`; tone = 'warn'; }
+    else if (hit.stripIdx === fromIdx) { label = 'Its own page — drop to cancel'; tone = 'muted'; }
+    else if (hit.stripIdx === editor.activePageIndex) label = `Drop: add to page ${hit.stripIdx + 1} as Not placed`;
+    else label = `Hold to open page ${hit.stripIdx + 1} · drop: add as Not placed`;
+  } else if (hit.overTray) label = 'Drop: take it off the page → Unused';
+  else if (hit.overCanvas) {
+    if (page.value?.locked) { label = 'This page is locked'; tone = 'warn'; }
+    else label = target ? (target.spanId ? 'Spread photo — can’t swap' : 'Drop: swap with this photo') : 'Drop: move here';
+    if (target?.spanId) tone = 'warn';
+  } else { label = 'Drop on a page, a photo, a page thumbnail or the tray · Esc cancels'; tone = 'muted'; }
+  // True on-screen size over the new page's canvas; a small thumbnail elsewhere.
+  const z = canvas?.viewportTransform?.[0] ?? 1;
+  let w = dragSize.w * z; let h = dragSize.h * z;
+  if (!(xd.switched && hit.overCanvas)) { const k = Math.min(1, 120 / Math.max(w, h)); w *= k; h *= k; }
+  ghost.value = { x: e.clientX, y: e.clientY, w, h, label, tone };
+}
+
+function openPageDuringDrag(idx: number) {
+  const xd = editor.crossDrag;
+  if (!xd || idx === editor.activePageIndex || !project.pages[idx]) return;
+  const found = project.findImage(xd.imageId);
+  // Photos that can't leave their page don't open others (say why, once).
+  const why = found ? moveRefusal(found.image, found.page, undefined) : null;
+  if (why) { if (!xd.switched) app.toast(why, 'error', 3500); stopDwell(); return; }
+  if (!xd.switched) { abortFabricDrag(); xd.switched = true; }
+  setSwapHighlight(null);
+  editor.setPage(idx); // the canvas rebuilds for that page; the ghost carries on
+}
+
+function onXdUp(e: PointerEvent) {
+  const xd = editor.crossDrag;
+  if (!xd) return;
+  const hit = hitTest(e.clientX, e.clientY);
+  const fromIdx = project.pages.findIndex((p) => p.id === xd.fromPageId);
+  const move = { filename: xd.filename, fromPageId: xd.fromPageId, fromImageId: xd.imageId };
+  const handOff = () => { abortFabricDrag(); ignoreSelUntil = performance.now() + 300; };
+  /** Did the drop change anything? A refused / cancelled drop after a dwell
+   *  page switch returns the view to the photo's own page (as Esc does). */
+  let ok = false;
+  if (hit.stripIdx !== null) {
+    // Released ON a page thumbnail → assign there as "Not placed" (own page: cancel).
+    handOff();
+    if (hit.stripIdx !== fromIdx) ok = pageActions.assignToPage(move, hit.stripIdx);
+    editor.requestRender();
+  } else if (hit.overTray) {
+    handOff();
+    ok = pageActions.sendToUnused(xd.fromPageId, xd.imageId);
+    editor.requestRender();
+  } else if (xd.switched) {
+    handOff();
+    const pg = page.value;
+    if (hit.overCanvas && pg) {
+      const pt = toAlbumCoords(e.clientX, e.clientY);
+      const target = photoAtPoint(pt.x, pt.y, xd.imageId);
+      const dragged = project.findImage(xd.imageId)?.image;
+      if (target?.spanId) app.toast('That photo runs across the spread — it can’t be swapped with another page.', 'error', 3500);
+      else if (pg.id === xd.fromPageId) {
+        // Back on its own page: a normal move (or the usual drag-to-swap).
+        if (target && dragged?.slotRect && !dragged.free && target.slotRect && !target.free) { swapCells(xd.imageId, target.id); ok = true; }
+        else ok = pageActions.moveToPage(xd.fromPageId, xd.imageId, pg.id, pt);
+      } else if (target) ok = pageActions.swapAcrossPages(xd.fromPageId, xd.imageId, pg.id, target.id);
+      else ok = pageActions.moveToPage(xd.fromPageId, xd.imageId, pg.id, pt);
+      if (ok) pendingSelectId = xd.imageId;
+      editor.requestRender();
+    } else {
+      app.toast('Move cancelled — drop on a page, a photo, a page thumbnail or the Images tray.', 'info', 2500);
+      editor.requestRender();
+    }
+  } else if (!hit.overCanvas) {
+    // Never left its page but released over the chrome (panels, toolbar, the
+    // collapsed tray's edge…): don't let Fabric commit the photo off the page.
+    handOff();
+    app.toast('Move cancelled — drop on the page, a page thumbnail or the Images tray.', 'info', 2500);
+    editor.requestRender();
+  } else ok = true; // over its own canvas: Fabric's own mouse-up commits the move as usual
+  if (!ok && xd.switched && fromIdx >= 0 && fromIdx !== editor.activePageIndex) editor.setPage(fromIdx);
+  endCrossDrag();
+}
+
+function onXdKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  cancelCrossDrag();
+}
+
+/** Esc / window blur: drop nothing, put the photo back, return to its page. */
+function cancelCrossDrag() {
+  const xd = editor.crossDrag;
+  if (!xd) return;
+  abortFabricDrag();
+  ignoreSelUntil = performance.now() + 300;
+  const fromIdx = project.pages.findIndex((p) => p.id === xd.fromPageId);
+  if (xd.switched && fromIdx >= 0 && fromIdx !== editor.activePageIndex) editor.setPage(fromIdx);
+  else editor.requestRender(); // snap the photo back where it was
+  endCrossDrag();
+}
+
+/**
+ * Undoable delete for decorations (lines & shapes, stickers). Runs in the
+ * CAPTURE phase so it pre-empts the editor's window-level Delete handler (which
+ * splices decorations without an undo step); photos and text keep the
+ * existing behaviour. Same typing guard as the editor shortcuts.
+ */
+function onDecoDeleteKey(e: KeyboardEvent) {
+  if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+  if (isTextEntry(e.target) || editor.cutoutRequest || editor.selectedType !== 'decoration') return;
+  const id = editor.selectedObjectId; const pg = page.value;
+  if (!id || !pg) return;
+  const idx = pg.decorations.findIndex((d) => d.id === id);
+  if (idx < 0 || pg.locked) return;
+  // Only when the canvas is what the user sees (not under the slideshow / a modal).
+  const r = wrap.value?.getBoundingClientRect();
+  const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+  if (!hit || !wrap.value?.contains(hit)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const removed = pg.decorations[idx];
+  history.run({
+    type: 'decoration', description: removed.type === 'shape' ? 'Delete shape' : 'Delete sticker',
+    execute: () => { const i = pg.decorations.findIndex((d) => d.id === id); if (i >= 0) pg.decorations.splice(i, 1); editor.selectObject(null); project.markDirty(); editor.requestRender(); },
+    undo: () => { if (!pg.decorations.some((d) => d.id === id)) pg.decorations.splice(Math.min(idx, pg.decorations.length), 0, removed); project.markDirty(); editor.requestRender(); },
+  });
 }
 
 onMounted(() => {
@@ -996,7 +1496,10 @@ onMounted(() => {
     uniformScaling: true, // corner-drag keeps aspect ratio (no stretching)
     selectionColor: 'rgba(43,102,246,0.15)',
     selectionBorderColor: '#2B66F6',
+    // Per-pixel hits (stripe frames, diagonal cells) get a few px of slack.
+    targetFindTolerance: 4,
   });
+  window.addEventListener('keydown', onDecoDeleteKey, true);
   bindEvents();
   void render();
   window.addEventListener('resize', applyZoom);
@@ -1011,7 +1514,9 @@ onMounted(() => {
 
 let resizeObs: ResizeObserver | null = null;
 onBeforeUnmount(() => {
+  if (editor.crossDrag) endCrossDrag();
   window.removeEventListener('resize', applyZoom);
+  window.removeEventListener('keydown', onDecoDeleteKey, true);
   resizeObs?.disconnect(); resizeObs = null;
   canvas?.dispose();
 });
@@ -1028,7 +1533,8 @@ watch(() => editor.selectionRequest, (req) => {
   if (o) {
     canvas.setActiveObject(o as never);
     canvas.requestRenderAll();
-    editor.selectObject(req.id);
+    const t = (o as { pebbleType?: string }).pebbleType;
+    editor.selectObject(req.id, t === 'text' ? 'text' : t === 'decoration' ? 'decoration' : 'image');
     editor.propertiesOpen = req.openProps; // layers list highlights without opening props
   }
 });
@@ -1048,8 +1554,11 @@ watch(() => editor.effectsUpdateRequest, (req) => {
   const found = project.findImage(req.id);
   if (!refs || !found) { editor.requestRender(); return; }
   applyEffects(refs.img, found.image);
+  // Edge fade lives in the clip: rebuild it (cheap) so the fade slider is live.
+  (refs.img as unknown as { clipPath?: unknown }).clipPath = buildImageClip(found.image, (refs.img.width as number) || 1, (refs.img.height as number) || 1);
   (refs.img as unknown as { dirty?: boolean }).dirty = true;
   refreshVignette(refs, found.image);
+  if (found.image.spanId) project.mirrorSpan(found.image.id);
   canvas.renderAll();
 });
 
@@ -1081,5 +1590,20 @@ watch(() => editor.compareOriginal, (on) => {
     </div>
     <div v-if="loadingCount > 0" class="absolute top-4 left-1/2 -translate-x-1/2 pa-chip">Rendering…</div>
     <div v-if="!page" class="text-pebble-text-dim">No page selected</div>
+    <!-- Cross-page drag ghost (follows the cursor; never intercepts the pointer). -->
+    <Teleport to="body">
+      <template v-if="ghost">
+        <div class="fixed z-[400] pointer-events-none rounded-sm overflow-hidden ring-2 shadow-2xl shadow-black/60 bg-pebble-surface-2" data-cross-drag-ghost
+             :class="ghost.tone === 'warn' ? 'ring-pebble-danger' : 'ring-pebble-accent'"
+             :style="{ left: ghost.x + 'px', top: ghost.y + 'px', width: ghost.w + 'px', height: ghost.h + 'px', transform: 'translate(-50%, -50%)', opacity: 0.85 }">
+          <img v-if="ghostSrc" :src="ghostSrc" class="w-full h-full object-cover" alt="" />
+        </div>
+        <!-- Label under the ghost, kept inside the window (left-aligned near the
+             page strip, right-aligned near the right edge). -->
+        <div v-if="ghost.label" class="fixed z-[400] pointer-events-none whitespace-nowrap px-2 py-0.5 rounded-md text-2xs font-medium shadow-pop"
+             :class="ghost.tone === 'warn' ? 'bg-pebble-danger text-white' : ghost.tone === 'muted' ? 'bg-pebble-pressed text-pebble-text-dim' : 'bg-pebble-accent text-white'"
+             :style="ghostLabelStyle">{{ ghost.label }}</div>
+      </template>
+    </Teleport>
   </div>
 </template>

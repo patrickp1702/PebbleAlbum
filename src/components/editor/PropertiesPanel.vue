@@ -16,7 +16,10 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
 import AppTabs from '@/components/ui/AppTabs.vue';
-import { defaultEffects, boxForFit } from '@/engine/collageComposer';
+import { defaultEffects, boxForFit, coverBox } from '@/engine/collageComposer';
+import AppDropdown from '@/components/ui/AppDropdown.vue';
+import { FADE_SIDES } from '@/engine/photoFade';
+import { useHistoryStore } from '@/stores/historyStore';
 import { BORDER_FRAME_GROUPS } from '@/engine/borderFrames';
 import { borderFramePreview, FRAME_PREVIEW_ASPECT } from '@/engine/decoPreview';
 import CollapsibleSection from '@/components/ui/CollapsibleSection.vue';
@@ -24,10 +27,10 @@ import HoverPreview from '@/components/ui/HoverPreview.vue';
 import { useCollapseState } from '@/components/ui/useCollapseState';
 import { useHoverPreview } from '@/components/ui/useHoverPreview';
 import { FILTER_PRESETS, buildEffectsFilters } from '@/engine/fabricFilters';
-import { MASKS, maskPathData } from '@/engine/maskShapes';
+import { MASKS, maskPathData, isSkewableMask, clampMaskSkew } from '@/engine/maskShapes';
 import { generatePresetThumbs, PRESET_THUMB_SOURCE } from '@/engine/presetThumbs';
 import { loadImageDataUrl } from '@/engine/imageLoader';
-import type { MaskId } from '@shared/pebble.types';
+import type { MaskId, FadeSide, PageImage } from '@shared/pebble.types';
 
 const project = useProjectStore();
 const editor = useEditorStore();
@@ -172,16 +175,76 @@ const img = computed(() => selected.value?.image ?? null);
 // canvas rebuild ⇒ no flicker). Structural changes (border/mask) re-render —
 // continuous structural sliders (border width etc.) debounce the rebuild.
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
+/** A photo that runs across a spread mirrors every edit onto its twin half. */
+const span = () => { if (img.value?.spanId) project.mirrorSpan(img.value.id); };
 const touch = () => {
-  project.markDirty();
+  project.markDirty(); span();
   if (renderTimer) clearTimeout(renderTimer);
   renderTimer = setTimeout(() => editor.requestRender(), 200);
 };
-const touchNow = () => { project.markDirty(); editor.requestRender(); };
+const touchNow = () => { project.markDirty(); span(); editor.requestRender(); };
 /** Geometry-only change → update the photo IN PLACE (no rebuild ⇒ no flicker). */
-const live = () => { project.markDirty(); if (img.value) editor.requestLiveUpdate(img.value.id); };
-/** Effects-only change → re-apply filters IN PLACE (live like PicsArt). */
+const live = () => { project.markDirty(); span(); if (img.value) editor.requestLiveUpdate(img.value.id); };
+/** Effects-only change → re-apply filters IN PLACE (live like PicsArt). The
+ *  canvas mirrors span twins after re-applying (see AlbumCanvas). */
 const liveFx = () => { project.markDirty(); if (img.value) editor.requestEffectsUpdate(img.value.id); };
+
+// ---------------------------------------------------------------- edge fade
+const FADE_OPTIONS = [{ value: 'none', label: 'No fade' }, ...FADE_SIDES];
+const fadeSide = computed(() => img.value?.effects.fade?.side ?? 'none');
+const fadeSizePct = computed(() => Math.round((img.value?.effects.fade?.size ?? 0.35) * 100));
+function setFadeSide(v: string | number) {
+  const pi = img.value; if (!pi) return;
+  if (v === 'none') delete pi.effects.fade;
+  else pi.effects.fade = { side: v as FadeSide, size: pi.effects.fade?.size ?? 0.35 };
+  liveFx();
+}
+function setFadeSize(pct: number) {
+  const pi = img.value; if (!pi?.effects.fade) return;
+  pi.effects.fade = { ...pi.effects.fade, size: Math.max(0.02, Math.min(1, pct / 100)) };
+  liveFx();
+}
+
+// ---------------------------------------------------------------- page background
+/**
+ * Turn the photo into the page's full-bleed BACKGROUND (undoable): a page-size
+ * frame, cover-fit, lowest z-order, no border/shadow/mask, locked so it can't
+ * be dragged by accident (clicks pass through to the photos above). Effects —
+ * blur, brightness, fade, tint… — keep working on it.
+ */
+const history = useHistoryStore();
+function setAsBackground() {
+  const pi = img.value; const page = selected.value?.page; const m = project.meta;
+  if (!pi || !page || !m) return;
+  const snap = JSON.parse(JSON.stringify(pi)) as PageImage;
+  const rec = project.images.find((r) => r.relativePath === pi.filename);
+  const frame = { x: 0, y: 0, width: m.albumWidth, height: m.albumHeight };
+  const box = coverBox(frame, rec?.width ?? frame.width, rec?.height ?? frame.height);
+  const minZ = Math.min(0, ...page.images.filter((i) => i.id !== pi.id).map((i) => i.zIndex));
+  const apply = (target: PageImage, next: Partial<PageImage> | null) => {
+    if (next) Object.assign(target, next);
+    else {
+      for (const k of Object.keys(target) as (keyof PageImage)[]) if (!(k in snap)) delete target[k];
+      Object.assign(target, JSON.parse(JSON.stringify(snap)));
+    }
+    project.markDirty(); editor.requestRender();
+  };
+  history.run({
+    type: 'background', description: 'Set as page background',
+    execute: () => apply(pi, {
+      slotId: 'background', slotRect: { ...frame }, free: false, manual: false, fit: 'cover', clipPolygon: undefined,
+      maskId: undefined, coverZoom: 1, border: null, shadow: null, background: true, locked: true, visible: true,
+      position: { x: box.x, y: box.y, width: box.width, height: box.height, rotation: 0, scaleX: 1, scaleY: 1, flipX: pi.position.flipX, flipY: pi.position.flipY },
+      zIndex: minZ - 1,
+    }),
+    undo: () => apply(pi, null),
+  });
+}
+function toggleLock() { const pi = img.value; if (!pi) return; pi.locked = !pi.locked; touchNow(); }
+
+// ---------------------------------------------------------------- mask skew
+const maskSkewPct = computed(() => Math.round(clampMaskSkew(img.value?.maskSkew) * 100));
+function setMaskSkew(pct: number) { const pi = img.value; if (!pi) return; pi.maskSkew = clampMaskSkew(pct / 100); touch(); }
 
 // ---------------------------------------------------------------- filters tab
 const FILTER_CATS = [
@@ -305,6 +368,23 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
 
       <!-- Move / Transform -->
       <template v-if="tab === 'transform'">
+        <section class="space-y-2">
+          <div class="pa-section">Page background</div>
+          <template v-if="img.background">
+            <p class="pa-hint">This photo fills the whole page behind everything{{ img.locked ? ' and is locked: clicks pass through to the photos above.' : '.' }} Blur, brightness, fade and tint still apply.</p>
+            <button type="button" class="pa-btn w-full" :aria-pressed="!!img.locked" @click="toggleLock">
+              <AppIcon :name="img.locked ? 'unlock' : 'lock'" :size="14" />{{ img.locked ? 'Unlock to move or resize' : 'Lock background' }}
+            </button>
+          </template>
+          <template v-else>
+            <button type="button" class="pa-btn w-full" title="Fill the page edge to edge with this photo, behind everything (undoable)" @click="setAsBackground">
+              <AppIcon name="image" :size="14" /> Set as page background
+            </button>
+            <button v-if="img.locked" type="button" class="pa-btn w-full" @click="toggleLock"><AppIcon name="unlock" :size="14" />Unlock</button>
+          </template>
+          <p v-if="img.spanId" class="pa-hint"><b class="text-pebble-text">Runs across the spread</b> — edits here are mirrored to its other half on the facing page.</p>
+        </section>
+
         <section v-if="img.slotRect" class="space-y-2.5">
           <div class="pa-section">Frame</div>
           <div>
@@ -398,6 +478,12 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
           <AppSlider label="Hue" :min="-180" :max="180" :model-value="Math.round(img.effects.hue ?? 0)" unit="°" @update:model-value="v => { img!.effects.hue=v; liveFx(); }" />
         </section>
         <section class="space-y-2">
+          <div class="pa-section">Edge fade</div>
+          <AppDropdown label="Fade" :model-value="fadeSide" :options="FADE_OPTIONS" @update:model-value="setFadeSide" />
+          <AppSlider v-if="img.effects.fade" label="Fade size" :min="2" :max="100" :reset-to="35" :model-value="fadeSizePct" unit="%" @update:model-value="setFadeSize" />
+          <p class="pa-hint">Dissolves the photo softly into the page. Works with shape masks and diagonal cells.</p>
+        </section>
+        <section class="space-y-2">
           <div class="pa-section">Detail</div>
           <AppSlider label="Clarity" :min="-100" :max="100" :model-value="Math.round((img.effects.clarity ?? 0)*100)" @update:model-value="v => { img!.effects.clarity=v/100; liveFx(); }" />
           <AppSlider label="Sharpen" :min="0" :max="100" :reset-to="0" :model-value="Math.round(Math.max(0, (img.effects.sharpness ?? 1) - 1)*100)" @update:model-value="v => { img!.effects.sharpness=1+v/100; liveFx(); }" />
@@ -460,6 +546,7 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
               </svg>
             </button>
           </div>
+          <AppSlider v-if="isSkewableMask(img.maskId)" label="Slant" :min="5" :max="45" :reset-to="20" :model-value="maskSkewPct" unit="%" @update:model-value="setMaskSkew" />
           <p v-if="img.maskId" class="pa-hint">Borders and decorative frames trace the mask shape.</p>
         </section>
 

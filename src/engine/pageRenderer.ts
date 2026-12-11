@@ -11,6 +11,8 @@ import type { Theme } from '@shared/theme.types';
 import { drawPattern, getPattern, resolveColor, type RenderEnv } from './decoEngine';
 import { buildEffectsFilters } from './fabricFilters';
 import { buildMaskPath, maskPathData } from './maskShapes';
+import { applyFadeToClip, normalizeFade } from './photoFade';
+import { buildShapeObject, shapesOf } from './shapeDecorations';
 import { buildCurvedTextGroup } from './curvedText';
 import { getThemeFilterCSS } from './themeEngine';
 import { overlayDataUrl, overlayImageUrl } from '@/config/overlays';
@@ -370,29 +372,8 @@ export async function buildImageObject(pi: PageImage, dataUrl: string, maskUrl?:
     originY: 'top',
   });
 
-  // Clip the photo to its frame (absolute canvas coords). Angled slots use a
-  // polygon clip for diagonal/creative cuts; shape masks (circle/heart/star…)
-  // clip to their path; slots use a rounded rect; free photos use a RELATIVE
-  // rounded clip so the rounding rotates with the photo.
-  if (pi.clipPolygon && pi.clipPolygon.length >= 3) {
-    img.clipPath = new Polygon(pi.clipPolygon.map((p) => ({ x: p.x, y: p.y })), { absolutePositioned: true });
-  } else if (pi.maskId) {
-    // The mask is fitted to the photo's VISIBLE bounds (not the raw slot), so a
-    // contain-fit photo in a big slot gets the shape on the photo itself.
-    img.clipPath = buildMaskPath(pi.maskId, displayRectOf(pi, imgW, imgH));
-  } else if (pi.slotRect) {
-    const r = pi.slotRect;
-    const radius = pi.border?.radius ?? 0;
-    img.clipPath = new Rect({
-      left: r.x, top: r.y, width: r.width, height: r.height,
-      rx: radius, ry: radius, absolutePositioned: true,
-    });
-  } else if (pi.border && pi.border.radius > 0) {
-    // Free/rotated photo: relative rounded clip (inherits the image's rotation),
-    // so corner radius is respected even on a tilted photo.
-    const r = pi.border.radius / (Math.abs(scale) || 1);
-    img.clipPath = new Rect({ width: img.width, height: img.height, rx: r, ry: r, originX: 'center', originY: 'center' });
-  }
+  const clip = buildImageClip(pi, imgW, imgH, scale);
+  if (clip) img.clipPath = clip;
 
   applyEffects(img, pi);
   if (pi.shadow) {
@@ -404,6 +385,52 @@ export async function buildImageObject(pi: PageImage, dataUrl: string, maskUrl?:
   (img as unknown as { pebbleId: string; pebbleType: string }).pebbleId = pi.id;
   (img as unknown as { pebbleType: string }).pebbleType = 'image';
   return img;
+}
+
+/**
+ * The photo's clip (absolute canvas coords unless noted) — ONE builder for the
+ * initial render and the editor's in-place updates, so they never disagree.
+ * Precedence: angled slots use a polygon clip (diagonal/creative cuts) > shape
+ * masks (circle/heart/slant…) fitted to the VISIBLE bounds > slots use a
+ * rounded rect > free photos use a RELATIVE rounded clip so the rounding rotates
+ * with the photo. An edge fade (`effects.fade`) is applied ON TOP of whichever
+ * clip results (a fading free photo with no radius gets a plain relative box).
+ * Returns undefined when the photo is unclipped.
+ */
+export function buildImageClip(pi: PageImage, imgW: number, imgH: number, scale?: number): FabricObject | undefined {
+  const iw = imgW || 1; const ih = imgH || 1;
+  const sc = Math.abs(scale ?? computeImagePlacement(pi, iw, ih).scale) || 1;
+  const fade = normalizeFade(pi.effects?.fade);
+  let clip: FabricObject | undefined;
+  let local = false;
+  if (pi.clipPolygon && pi.clipPolygon.length >= 3) {
+    clip = new Polygon(pi.clipPolygon.map((p) => ({ x: p.x, y: p.y })), { absolutePositioned: true });
+  } else if (pi.maskId) {
+    // The mask is fitted to the photo's VISIBLE bounds (not the raw slot), so a
+    // contain-fit photo in a big slot gets the shape on the photo itself.
+    clip = buildMaskPath(pi.maskId, displayRectOf(pi, iw, ih), pi.maskSkew);
+  } else if (pi.slotRect) {
+    const r = pi.slotRect;
+    const radius = pi.border?.radius ?? 0;
+    clip = new Rect({
+      left: r.x, top: r.y, width: r.width, height: r.height,
+      rx: radius, ry: radius, absolutePositioned: true,
+    });
+  } else if (pi.border && pi.border.radius > 0) {
+    // Free/rotated photo: relative rounded clip (inherits the image's rotation),
+    // so corner radius is respected even on a tilted photo.
+    const r = pi.border.radius / sc;
+    clip = new Rect({ width: iw, height: ih, rx: r, ry: r, originX: 'center', originY: 'center' });
+    local = true;
+  } else if (fade) {
+    clip = new Rect({ width: iw, height: ih, originX: 'center', originY: 'center' });
+    local = true;
+  }
+  if (clip && fade) {
+    if (local) applyFadeToClip(clip, fade, { x: -iw / 2, y: -ih / 2, width: iw, height: ih }, { local: true, flipX: !!pi.position.flipX, flipY: !!pi.position.flipY });
+    else applyFadeToClip(clip, fade, displayRectOf(pi, iw, ih));
+  }
+  return clip;
 }
 
 /** Frame rect for an image: the slot frame if present, else the image box. */
@@ -440,7 +467,7 @@ export function displayRectOf(pi: PageImage, imgW: number, imgH: number): Chrome
  * rectangle around the old frame.
  */
 function buildMaskOutline(pi: PageImage, rect: ChromeRect, opts: { color: string; width: number; dash?: number[] | null; round?: boolean }): Path {
-  const p = new Path(maskPathData(pi.maskId!, rect.width, rect.height), {
+  const p = new Path(maskPathData(pi.maskId!, rect.width, rect.height, pi.maskSkew), {
     left: rect.x, top: rect.y, originX: 'left', originY: 'top',
     angle: pi.slotRect ? 0 : pi.position.rotation,
     fill: 'transparent', stroke: opts.color, strokeWidth: opts.width,
@@ -465,6 +492,20 @@ export function buildBorderRect(pi: PageImage, rect?: ChromeRect): FabricObject 
   const useFrame = !!pi.slotRect;
   const f = rect ?? frameOf(pi);
   const w = pi.border.width;
+  if (pi.clipPolygon && pi.clipPolygon.length >= 3) {
+    // Diagonal / angled cell: the line traces the polygon cut (a rectangle
+    // around a slanted cell would float off its edges).
+    const dash = pi.border.style === 'dashed' ? [w * 2.2, w * 1.6]
+      : pi.border.style === 'dotted' ? [0.1, w * 1.8] : undefined;
+    const poly = new Polygon(pi.clipPolygon.map((q) => ({ x: q.x, y: q.y })), {
+      fill: 'transparent', stroke: pi.border.color, strokeWidth: w, strokeLineJoin: 'miter',
+      strokeDashArray: dash, strokeLineCap: pi.border.style === 'dotted' ? 'round' : 'butt',
+      selectable: false, evented: false, objectCaching: false,
+    });
+    (poly as unknown as { pebbleId: string; pebbleType: string }).pebbleId = pi.id;
+    (poly as unknown as { pebbleType: string }).pebbleType = 'border';
+    return poly;
+  }
   if (pi.maskId) {
     // Follow the mask shape: same stroke styling, drawn along the mask path.
     const dash = pi.border.style === 'dashed' ? [w * 2.2, w * 1.6]
@@ -544,7 +585,7 @@ export async function buildBorderFrameImage(pi: PageImage, rect?: ChromeRect): P
   // outline; offset frames get a gap = border padding (or the border width).
   const art = borderFrameArt(pi.border.frameId, f.width, f.height, pi.border.color, t, {
     gap: (pi.border.padding ?? 0) > 0 ? pi.border.padding : (pi.border.width || 18),
-    maskPath: maskId ? (w, h) => maskPathData(maskId, w, h) : undefined,
+    maskPath: maskId ? (w, h) => maskPathData(maskId, w, h, pi.maskSkew) : undefined,
   });
   if (!art) {
     if (!maskId) return null;
@@ -595,7 +636,21 @@ export function buildVignetteOverlay(pi: PageImage, rect?: ChromeRect): Rect | n
       ],
     }),
   });
-  if (pi.maskId) overlay.clipPath = buildMaskPath(pi.maskId, f);
+  if (pi.maskId) overlay.clipPath = buildMaskPath(pi.maskId, f, pi.maskSkew);
+  // A fading photo's vignette fades with it (else dark corners hang on the page).
+  const fade = normalizeFade(pi.effects?.fade);
+  if (fade) {
+    const vc = (overlay.clipPath ?? new Rect({ left: f.x, top: f.y, width: f.width, height: f.height, absolutePositioned: true })) as FabricObject;
+    if (!pi.slotRect && pi.position.rotation) {
+      // Rotated free photo: fade in the overlay's own (rotated) frame.
+      const lc = new Rect({ width: f.width, height: f.height, originX: 'center', originY: 'center' });
+      applyFadeToClip(lc, fade, { x: -f.width / 2, y: -f.height / 2, width: f.width, height: f.height }, { local: true, flipX: !!pi.position.flipX, flipY: !!pi.position.flipY });
+      overlay.clipPath = lc;
+    } else {
+      applyFadeToClip(vc, fade, f);
+      overlay.clipPath = vc;
+    }
+  }
   (overlay as unknown as { pebbleId: string; pebbleType: string }).pebbleId = pi.id;
   (overlay as unknown as { pebbleType: string }).pebbleType = 'vignette';
   return overlay;
@@ -936,6 +991,8 @@ export async function renderPageStatic(
   // photos so patterns never cover the images. Only stickers go in front.
   for (const wb of await buildSvgBackgroundObjects(page, meta, theme)) canvas.add(wb);
   for (const ov of await buildSvgOverlayObjects(page, meta, theme)) canvas.add(ov);
+  // Lines & shapes flagged `behind` sit on the page art, under the photos.
+  for (const d of shapesOf(page.decorations, true)) canvas.add(buildShapeObject(d));
 
   const ordered = [...page.images].sort((a, b) => a.zIndex - b.zIndex);
   for (const pi of ordered) {
@@ -963,8 +1020,10 @@ export async function renderPageStatic(
     } catch { /* missing image — skip in export */ }
   }
 
-  // Sticker / object decorations (emoji glyphs + SVG art) — the only decorations
-  // in front of the photos.
+  // Lines & shapes (default layer): in front of the photos, under stickers/text.
+  for (const d of shapesOf(page.decorations, false)) canvas.add(buildShapeObject(d));
+
+  // Sticker / object decorations (emoji glyphs + SVG art) — in front of the photos.
   for (const d of page.decorations) {
     if (d.visible && d.type === 'sticker') {
       // eslint-disable-next-line no-await-in-loop

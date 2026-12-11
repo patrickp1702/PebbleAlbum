@@ -7,6 +7,8 @@
  *                      page edges, behind the subjects.
  *  3. Graphic stickers — full-colour SVG stickers (any shape, true aspect ratio).
  *  4. Emoji stickers   — unicode glyph stickers; the theme suggests a set.
+ *  5. Lines & shapes   — hairlines, diagonal bands, dashed dividers, accent
+ *                      bars, stripe frames (type 'shape'; editable objects).
  * Stickers are movable objects placed in FRONT of the photos.
  * Stickers are listed first: the editor's "Sticker" insert button opens this
  * panel, so the thing the user came for is at the top.
@@ -24,6 +26,8 @@ import { computed, ref, onMounted, reactive, watch, nextTick } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { PATTERNS } from '@/engine/decoEngine';
+import { SHAPE_PRESETS, type ShapePreset } from '@/engine/shapeDecorations';
+import { useHistoryStore } from '@/stores/historyStore';
 import { patternPreview } from '@/engine/decoPreview';
 import { SVG_STICKERS, STICKER_GROUPS, stickerDataUrl, stickerUrl, loadStickerDims, emojiName, type SvgSticker } from '@/config/stickers';
 import type { CustomSticker } from '@shared/ipc.types';
@@ -83,6 +87,31 @@ const OVERLAY_GROUP_ORDER = ['Elegant gold & greenery', 'Classic'];
 const overlayGroups = OVERLAY_GROUP_ORDER
   .map((name) => ({ name, items: overlays.filter((p) => (p.group ?? 'Classic') === name) }))
   .filter((g) => g.items.length > 0);
+
+/** Add a line / shape preset (undoable) and select it so its properties open. */
+const history = useHistoryStore();
+function addShape(sp: ShapePreset) {
+  const page = project.pages[editor.activePageIndex];
+  if (!page || !project.meta) return;
+  const accent = project.theme?.colors.accent || '#B8945A';
+  const d = { id: uuid(), ...sp.make(project.meta.albumWidth, project.meta.albumHeight, accent) };
+  history.run({
+    type: 'decoration', description: `Add ${sp.label.toLowerCase()}`,
+    execute: () => { if (!page.decorations.some((x) => x.id === d.id)) page.decorations.push(d); project.markDirty(); editor.requestRender(); },
+    undo: () => { page.decorations = page.decorations.filter((x) => x.id !== d.id); if (editor.selectedObjectId === d.id) editor.selectObject(null); project.markDirty(); editor.requestRender(); },
+  });
+  setTimeout(() => editor.requestSelect(d.id, true), 120); // after the rebuild
+}
+/** Tiny glyphs for the preset tiles (24×24 viewBox). */
+const SHAPE_ICONS: Record<string, string> = {
+  hairline_diagonal: '<path d="M16 2 8 22" stroke="currentColor" stroke-width="1.2"/>',
+  band_diagonal: '<path d="M13 1h6L11 23H5z" fill="currentColor" opacity=".6"/>',
+  dashed_divider: '<path d="M2 12h20" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"/>',
+  vertical_bar: '<rect x="10" y="2" width="4" height="20" fill="currentColor" opacity=".7"/>',
+  stripe_frame: '<rect x="3" y="3" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"/>',
+  dotted_circle: '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="0.1 3" stroke-linecap="round"/>',
+};
+const shapeView = computed(() => SHAPE_PRESETS.filter((p) => matches(p.label, p.hint, 'line shape divider band bar frame stripe diagonal cross')));
 
 const GENERAL_STICKERS = ['🦋', '🌸', '💐', '🌿', '🍃', '⭐', '✨', '❤️', '🤍', '🎈', '🎉', '🕊️', '🌙', '☀️', '🌊', '🧭', '📷', '💍'];
 const themeStickers = computed(() => project.theme?.stickers ?? []);
@@ -195,7 +224,7 @@ const overlayGroupsView = computed(() => overlayGroups
   .filter((g) => g.items.length > 0));
 const overlayCount = computed(() => overlayGroupsView.value.reduce((n, g) => n + g.items.length, 0));
 const nothingFound = computed(() => searching.value && !stickerCount.value && !customView.value.length
-  && !emojiView.value.length && !drawableView.value.length && !overlayCount.value);
+  && !emojiView.value.length && !drawableView.value.length && !overlayCount.value && !shapeView.value.length);
 
 // ---------------------------------------------------------------------------
 // Hover / focus preview for the name-only tiles, rendered by the real renderer.
@@ -269,6 +298,17 @@ const albumAspect = computed(() => (project.meta ? project.meta.albumWidth / Mat
                   :title="e.name || undefined" :aria-label="e.name ? `${e.name} sticker` : undefined"
                   class="pa-tile aspect-square text-xl leading-none">
             {{ e.s }}
+          </button>
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection v-if="shapeView.length" title="Lines &amp; shapes" :count="shapeView.length" :open="isOpen('sec:shapes')" @toggle="toggle('sec:shapes')">
+        <p v-if="!searching" class="pa-hint mb-2">Studio-album cross lines. Click to add, then drag, resize or rotate it; colour, thickness and dash are in its properties.</p>
+        <div class="grid gap-1.5" style="grid-template-columns: repeat(auto-fill, minmax(80px, 1fr))">
+          <button v-for="sp in shapeView" :key="sp.id" type="button" @click="addShape(sp)" :title="sp.hint"
+                  class="pa-tile px-1.5 h-12 flex flex-col items-center justify-center gap-0.5 text-2xs leading-tight">
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" v-html="SHAPE_ICONS[sp.id]" />
+            <span class="truncate max-w-full">{{ sp.label }}</span>
           </button>
         </div>
       </CollapsibleSection>

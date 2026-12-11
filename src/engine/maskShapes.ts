@@ -8,7 +8,11 @@
 import { Path } from 'fabric';
 import type { MaskId } from '@shared/pebble.types';
 
-export interface MaskDef { id: MaskId; label: string; /** tiny glyph for the picker */ glyph: string }
+export interface MaskDef {
+  id: MaskId; label: string; /** tiny glyph for the picker */ glyph: string;
+  /** Honours `PageImage.maskSkew` (slant amount). */
+  skewable?: boolean;
+}
 export const MASKS: MaskDef[] = [
   { id: 'circle', label: 'Circle', glyph: '●' },
   { id: 'ellipse', label: 'Ellipse', glyph: '⬮' },
@@ -20,7 +24,28 @@ export const MASKS: MaskDef[] = [
   { id: 'arch', label: 'Arch', glyph: '◠' },
   { id: 'blob', label: 'Blob', glyph: '❨' },
   { id: 'scallop', label: 'Scallop', glyph: '❋' },
+  // Diagonal "cross line" cells (studio albums): straight cuts, slant = maskSkew.
+  { id: 'slant_left', label: 'Slant left edge', glyph: '◢', skewable: true },
+  { id: 'slant_right', label: 'Slant right edge', glyph: '◣', skewable: true },
+  { id: 'parallelogram_left', label: 'Parallelogram ⟍', glyph: '▱', skewable: true },
+  { id: 'parallelogram_right', label: 'Parallelogram ⟋', glyph: '▱', skewable: true },
+  { id: 'trapezoid', label: 'Trapezoid', glyph: '⏢', skewable: true },
+  { id: 'diagonal_half_tl', label: 'Diagonal half (top-left)', glyph: '◸' },
+  { id: 'diagonal_half_br', label: 'Diagonal half (bottom-right)', glyph: '◿' },
+  { id: 'chevron', label: 'Chevron', glyph: '❯', skewable: true },
 ];
+
+/** Default / allowed slant for the skewable masks (fraction of the box width). */
+export const MASK_SKEW_DEFAULT = 0.2;
+export const MASK_SKEW_MIN = 0.05;
+export const MASK_SKEW_MAX = 0.45;
+export function clampMaskSkew(v: number | undefined | null): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : MASK_SKEW_DEFAULT;
+  return Math.max(MASK_SKEW_MIN, Math.min(MASK_SKEW_MAX, n));
+}
+export function isSkewableMask(id: MaskId | undefined | null): boolean {
+  return !!id && !!MASKS.find((m) => m.id === id)?.skewable;
+}
 
 const fmt = (n: number) => Math.round(n * 100) / 100;
 
@@ -68,9 +93,24 @@ function scallopPath(w: number, h: number, bumps = 12): string {
   return `${d}Z`;
 }
 
-/** SVG path data for a mask id, fitted to a w×h box with origin (0,0). */
-export function maskPathData(id: MaskId, w: number, h: number): string {
+/**
+ * SVG path data for a mask id, fitted to a w×h box with origin (0,0).
+ * `skew` (fraction of w, clamped 0.05..0.45, default 0.2) sets the slant of
+ * the skewable straight-cut masks. ⚠ Every shape touches all four box edges
+ * (Fabric aligns a Path's BOUNDING box to the rect), so the cut lines up with
+ * the frame exactly. Keep in sync with mcp/render-fidelity.mjs.
+ */
+export function maskPathData(id: MaskId, w: number, h: number, skew?: number): string {
+  const k = clampMaskSkew(skew) * w;
   switch (id) {
+    case 'slant_left': return polygonPath([{ x: k, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }]);
+    case 'slant_right': return polygonPath([{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w - k, y: h }, { x: 0, y: h }]);
+    case 'parallelogram_left': return polygonPath([{ x: 0, y: 0 }, { x: w - k, y: 0 }, { x: w, y: h }, { x: k, y: h }]);
+    case 'parallelogram_right': return polygonPath([{ x: k, y: 0 }, { x: w, y: 0 }, { x: w - k, y: h }, { x: 0, y: h }]);
+    case 'trapezoid': return polygonPath([{ x: k, y: 0 }, { x: w - k, y: 0 }, { x: w, y: h }, { x: 0, y: h }]);
+    case 'diagonal_half_tl': return polygonPath([{ x: 0, y: 0 }, { x: w, y: 0 }, { x: 0, y: h }]);
+    case 'diagonal_half_br': return polygonPath([{ x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }]);
+    case 'chevron': return polygonPath([{ x: 0, y: 0 }, { x: w - k, y: 0 }, { x: w, y: h / 2 }, { x: w - k, y: h }, { x: 0, y: h }, { x: k, y: h / 2 }]);
     case 'circle': {
       const r = Math.min(w, h) / 2; const cx = w / 2; const cy = h / 2;
       return `M${fmt(cx - r)},${fmt(cy)}A${fmt(r)},${fmt(r)} 0 1 0 ${fmt(cx + r)},${fmt(cy)}A${fmt(r)},${fmt(r)} 0 1 0 ${fmt(cx - r)},${fmt(cy)}Z`;
@@ -96,8 +136,8 @@ export function maskPathData(id: MaskId, w: number, h: number): string {
 }
 
 /** Build an absolute-positioned Fabric clipPath for a mask fitted to a rect. */
-export function buildMaskPath(id: MaskId, rect: { x: number; y: number; width: number; height: number }): Path {
-  const p = new Path(maskPathData(id, rect.width, rect.height), {
+export function buildMaskPath(id: MaskId, rect: { x: number; y: number; width: number; height: number }, skew?: number): Path {
+  const p = new Path(maskPathData(id, rect.width, rect.height, skew), {
     left: rect.x, top: rect.y, originX: 'left', originY: 'top',
     absolutePositioned: true,
   });

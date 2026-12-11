@@ -14,6 +14,7 @@ import type {
 import { resolveTheme } from '@/engine/themeEngine';
 import { injectThemeVars } from '@/engine/themeEngine';
 import { generateAlbum, type GeneratorConfig } from '@/engine/albumGenerator';
+import { facingPageIndex } from '@/engine/spreads';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -161,6 +162,37 @@ export const useProjectStore = defineStore('project', () => {
     return null;
   }
 
+  /**
+   * Photo across a spread (`PageImage.spanId`): copy the edited half's geometry
+   * + look onto its twin on the FACING page, shifted by one page width, so the
+   * picture stays continuous across the gutter. Model-only (the twin's page is
+   * not on the canvas); the twin renders when its page is shown. Ids, z-order
+   * and captions stay per-half. No-op when there is no twin.
+   */
+  function mirrorSpan(id: string): void {
+    const found = findImage(id);
+    const meta = project.value?.meta;
+    if (!found?.image.spanId || !meta) return;
+    const si = pages.value.indexOf(found.page);
+    const pi = facingPageIndex(pages.value, si);
+    if (pi === null) return;
+    const src = found.image;
+    const twin = pages.value[pi].images.find((im) => im.spanId === src.spanId && im.id !== src.id);
+    if (!twin) return;
+    const dx = (si - pi) * meta.albumWidth; // left→right twin: −W; right→left: +W
+    const copy = <T>(v: T): T => (v == null ? v : JSON.parse(JSON.stringify(v)) as T);
+    twin.position = { ...copy(src.position), x: src.position.x + dx };
+    twin.slotRect = src.slotRect ? { ...src.slotRect, x: src.slotRect.x + dx } : undefined;
+    twin.clipPolygon = src.clipPolygon?.map((q) => ({ x: q.x + dx, y: q.y }));
+    twin.free = src.free; twin.manual = src.manual; twin.fit = src.fit;
+    twin.focus = copy(src.focus); twin.coverZoom = src.coverZoom;
+    twin.effects = copy(src.effects); twin.border = copy(src.border); twin.shadow = copy(src.shadow);
+    twin.opacity = src.opacity; twin.visible = src.visible; twin.locked = src.locked;
+    twin.maskId = src.maskId; twin.maskSkew = src.maskSkew;
+    twin.eraseMask = src.eraseMask; twin.filterMask = src.filterMask;
+    markDirty();
+  }
+
   function addPage(at: number, page: AlbumPage): void {
     if (!project.value) return;
     project.value.pages.splice(at, 0, page);
@@ -206,6 +238,6 @@ export const useProjectStore = defineStore('project', () => {
     project, savePath, dirty, saveState, lastSavedPath,
     meta, pages, images, theme, unusedImages,
     setProject, initProject, syncUsage, markDirty, save, regenerate,
-    getPage, findImage, addPage, deletePage, duplicatePage, reorderPage,
+    getPage, findImage, mirrorSpan, addPage, deletePage, duplicatePage, reorderPage,
   };
 });

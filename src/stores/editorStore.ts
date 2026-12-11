@@ -12,6 +12,23 @@ import type { PageImage } from '@shared/pebble.types';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useProjectStore } from '@/stores/projectStore';
 
+/**
+ * A canvas photo being dragged OUT of its page (cross-page drag). Lives here —
+ * not on Fabric objects — because opening another page mid-drag rebuilds the
+ * canvas. `hoverPage`: page-strip index under the pointer (highlighted; opens
+ * after a short dwell). `overTray`: pointer over the Images tray (drop → Unused).
+ * `switched`: another page was opened during this drag (the Fabric gesture was
+ * handed over to the HTML ghost).
+ */
+export interface CrossPageDrag {
+  imageId: string;
+  fromPageId: string;
+  filename: string;
+  hoverPage: number | null;
+  overTray: boolean;
+  switched: boolean;
+}
+
 export const useEditorStore = defineStore('editor', () => {
   const activePageIndex = ref(0);
   const selectedObjectId = ref<string | null>(null);
@@ -24,6 +41,8 @@ export const useEditorStore = defineStore('editor', () => {
    *  Set by double-clicking a framed photo; cleared by clicking elsewhere. */
   const cropImageId = ref<string | null>(null);
   const guides = ref<CanvasGuide[]>([]);
+  /** Cross-page drag in progress (see CrossPageDrag), else null. */
+  const crossDrag = ref<CrossPageDrag | null>(null);
   const isAnimatingPageTurn = ref(false);
   /**
    * ⚠ INVARIANT (no-lag): bumped ONLY for structural rebuilds (image added/
@@ -145,7 +164,7 @@ export const useEditorStore = defineStore('editor', () => {
     effectsUpdateRequest, requestEffectsUpdate, compareOriginal,
     cutoutRequest, openCutout, closeCutout, setEraseMask, setFilterMask,
     activePageIndex, selectedObjectId, selectedType, zoom, tool, bottomPanel,
-    cropMode, cropImageId, guides, isAnimatingPageTurn, hasSelection, zoomPercent,
+    cropMode, cropImageId, guides, crossDrag, isAnimatingPageTurn, hasSelection, zoomPercent,
     selectObject, setPage, setZoom, zoomIn, zoomOut, resetZoom, addGuide, clearGuides,
   };
 });

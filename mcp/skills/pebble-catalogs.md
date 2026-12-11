@@ -15,6 +15,19 @@ Match photo count + shape to a layout:
 - Divider: `divider_page`.
 Set a page's layout with `update_page { layoutId }` (re-slots photos, cover-fit).
 
+## masks (`list_catalog masks`)
+Shape crops for `set_image_mask` / `update_images mask`: circle, ellipse, squircle,
+heart, star, hexagon, diamond, arch, blob, scallop, and the **straight diagonal cuts**
+slant_left, slant_right (one slanted edge), parallelogram_left / _right, trapezoid,
+chevron (slant via `maskSkew` 0.05..0.45, default 0.2) and diagonal_half_tl / _br
+(triangle halves). For several strips sharing their cuts use `layout_diagonal`; for any
+custom cut, `clipPolygon`.
+
+## shapes (`add_shape kind`)
+`line` · `band` (solid or 2-stop `gradient`) · `rect_outline` (stripe frame) · `circle`
+(filled, or `fill:false` ring). `dash`: `solid` | `dashed` | `dotted` | `[on, off]` px.
+Photo `fade.side`: `left` | `right` | `top` | `bottom` | `radial` | `all`.
+
 ## themes (`list_catalog themes`)
 A theme sets default colours, fonts, page background, and suggested
 decorations/proverbs. Examples: `elegant_rose`, `classic_black`,

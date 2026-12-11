@@ -28,13 +28,41 @@ All tools take `project` (the project name or .pebble path). Page tools take
   imageId}]`) — no `get_page` needed afterwards.
 - `update_images {project, page, items:[{imageId, detach?, focusX?, focusY?, zoom?,
   fit?, filter?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?,
-  visible?, caption?, mask?, border?, shadow?}]}` — `detach:true` frees the photo from
+  visible?, caption?, mask?, maskSkew?, clipPolygon?, fade?, locked?, border?, shadow?}]}`
+  — `detach:true` frees the photo from
   its slot (same as `update_image detach`); `mask` = shape id or null; `border` /
   `shadow` = object or null. One call can fully style a custom page. Atomic: any bad
   item (unknown mask, bad frameId) aborts the whole call.
 - `place_images {project, page, items:[{filename, x, y, width, rotation?, mask?,
-  border?, shadow?, filter?, opacity?}]}` — **batch free placement** (many "Add photo"
-  overlays in one call, stacked in order). Returns `[{filename, imageId}]`.
+  border?, shadow?, filter?, opacity?, fade?, background?}]}` — **batch free placement**
+  (many "Add photo" overlays in one call, stacked in order). Returns `[{filename, imageId}]`.
+  `background:true` = **full-bleed page background**: page-size framed cover-fit photo
+  at the lowest z, locked (`locked:false` to keep it movable); then blur/brighten/fade it
+  with `update_image`.
+
+## Studio-album looks (cross lines, fades, spreads)
+- `layout_diagonal {project, page, filenames[], box?:{x,y,width,height}, angle?=12,
+  gutter?=24, direction?:"columns"|"rows", framed?=true, gutterColor?, border?, shadow?,
+  filter?}` — split the box (default whole page) into N **slanted strips** sharing their
+  cut edges, an even `gutter` (px, perpendicular to the cut) between them: the page
+  background shows through as the diagonal "cross line" (or `gutterColor` draws a
+  `behind` band along each cut). Each strip = framed cover-fit photo with `clipPolygon`,
+  frame = polygon bounding box, so `update_images` focusX/focusY/zoom still work. Added on
+  top — `clear_page` first. Returns image ids + frames.
+- `update_image … clipPolygon:[{x,y}…]` (page px, ≥3) cuts any photo along your own
+  polygon (frame → its bounding box, re-fit cover); `null` clears it.
+- **Edge fade:** `update_image … fade:{side:"left"|"right"|"top"|"bottom"|"radial"|"all",
+  size:0..1}` (or `null`) — smoothstep alpha over the photo's visible box so it dissolves
+  into the page. Applied ON TOP of the clip, so it combines with masks / clipPolygon. Big
+  portrait over a plain page: `fade:{side:"left", size:0.4}`.
+- `place_across_spread {project, leftPage, filename, x, y, width, height?, framed?=true}`
+  — one photo **across the gutter**: x/y/width/height are in spread px (0..2×albumWidth
+  from the left page's left edge) and must cross x = albumWidth. Left page gets it, the
+  facing page gets a twin at x − albumWidth; both share `spanId`, and `update_image` /
+  `update_images` (and the app) mirror edits to the twin. **Facing pairs:** cover (0)
+  alone, then (1,2), (3,4)…; covers never pair — anything else is refused.
+- `render_album {…, spreads:true}` shows facing pages side by side to check spreads.
+- Lines & shapes: see `add_shape` under Decorations.
 - `clear_page {project, page, images?=true, text?=false, decorations?=false}` — wipe a
   page's content but keep its id/type/layout. `images` are TRULY deleted (slotted +
   parked); `text` also drops the page proverb; `decorations` = stickers + patterns.
@@ -109,7 +137,10 @@ All tools take `project` (the project name or .pebble path). Page tools take
   1=neutral..2, filterStrength 0..1).
 - `set_image_mask {project, page, imageId, mask}` — clip the photo to a shape
   (circle | ellipse | squircle | heart | star | hexagon | diamond | arch | blob |
-  scallop), or `null` to restore the rectangle. `list_catalog masks` lists ids.
+  scallop | slant_left | slant_right | parallelogram_left | parallelogram_right |
+  trapezoid | diagonal_half_tl | diagonal_half_br | chevron), or `null` to restore the
+  rectangle. The slanted ones take `maskSkew` 0.05..0.45 (default 0.2) via `update_image`.
+  `list_catalog masks` lists ids.
 - `set_image_border {project, page, imageId, border}` — `null`, or
   `{style, width, color, radius, gradient?, frameId?}`.
 - `set_image_shadow {project, page, imageId, shadow}` — `null` or
@@ -120,7 +151,24 @@ All tools take `project` (the project name or .pebble path). Page tools take
   border/shadow/filter/fit/focus to other photos for a consistent look.
 - `remove_image {project, page, imageId, hard?}` — free image: deleted; slotted image:
   parked (not placed) unless `hard:true`, which deletes it outright (also deletes parked
-  ones). · `swap_images {…, imageIdA, imageIdB}`
+  ones). · `swap_images {…, imageIdA, imageIdB}` (same page: frames trade places)
+- `unassign_image {project, page, imageId}` — take a photo (placed OR parked) off its page
+  and back to the **Unused** pool (the app's "Send to Unused" / drop on the Images tray /
+  Shift+Delete). The file and registry entry are untouched; it counts as unused only if
+  no other page uses the same file. Refused for spread halves (`spanId`) and locked pages.
+- `move_image_to_page {project, page, imageId, toPage, x?, y?, width?}` — MOVE a photo to
+  another page (the app's cross-page drag dropped on empty space). Keeps its id and whole
+  look (effects/fade, border, shadow, mask, erase + filter masks, caption, pan/zoom,
+  diagonal cut) and size; lands on top as a FRAMED cover-fit photo centred at `x,y`
+  (page px, default page centre) and kept wholly on the page (shifted in; scaled down to
+  fit if larger); `width` rescales proportionally. A rotated free photo
+  stays free; a parked photo is placed at `width` (default 30% page width). Refused for
+  locked/background photos, spread halves and locked pages.
+- `swap_images {project, page, imageIdA, imageIdB, toPage}` — CROSS-PAGE swap (imageIdB
+  is on `toPage`): A takes B's frame there and B goes to A's old frame. The FRAME keeps
+  geometry, z-order, shape mask, border and shadow; each PHOTO keeps its own effects/fade,
+  erase/filter masks, opacity, flips, caption, focus and cover zoom (re-fitted into the
+  new cell). Same refusals as move_image_to_page. Check both pages with `render_page`.
 - `remove_background {project, filename, saveAsSticker?}` — client-side AI cutout →
   `cutouts/<name>.png` (registered; place with place_image). saveAsSticker also
   copies it into the custom sticker library.
@@ -139,8 +187,16 @@ All tools take `project` (the project name or .pebble path). Page tools take
 - `update_decoration {project, page, decorationId, opacity?, color?, scale?, positions?,
   x?, y?, size?, rotation?, visible?}` — tune a pattern (opacity/color/scale/positions;
   `null` clears an override) or a sticker (opacity, x/y top-left, `size` = height px,
-  `scale` multiplier, rotation°).
-- `remove_decoration {project, page, decorationId}`
+  `scale` multiplier, rotation°). Shapes: any `add_shape` field.
+- `add_shape {project, page, kind, …}` — **lines & shapes** (studio cross lines):
+  `line {x1,y1,x2,y2, strokeWidth, color, dash:"dashed"|"dotted"|[on,off], opacity}` ·
+  `band {x,y,width,height,rotation | x1,y1,x2,y2 + strokeWidth as thickness, color or
+  gradient:{from,to,angle}, opacity}` · `rect_outline {x,y,width,height, strokeWidth, color,
+  dash}` (stroke inside the box: stripe frames around the page or a photo) · `circle
+  {x,y,width,height, color, fill:false + strokeWidth = ring}`. Page px; rotation clockwise
+  about the box top-left. Default layer = in front of photos (under stickers/text);
+  `behind:true` = under the photos. Returns the decoration id; editable in the app.
+- `remove_decoration {project, page, decorationId}` (patterns, stickers and shapes)
 
 ## Text / proverbs
 - `add_text {project, page, content, type?, x?,y?,width?, fontFamily?, fontSize?,

@@ -929,7 +929,7 @@ function clipSpecFor(pi, rect, scale) {
   if (Array.isArray(pi.clipPolygon) && pi.clipPolygon.length >= 3) {
     return { d: `M${pi.clipPolygon.map((q) => `${q.x * scale},${q.y * scale}`).join('L')}Z`, tx: 0, ty: 0 };
   }
-  if (pi.maskId && MASK_IDS.includes(pi.maskId)) return { d: RF.maskPathData(pi.maskId, rect.width * scale, rect.height * scale), tx: rect.x * scale, ty: rect.y * scale };
+  if (pi.maskId && MASK_IDS.includes(pi.maskId)) return { d: RF.maskPathData(pi.maskId, rect.width * scale, rect.height * scale, pi.maskSkew), tx: rect.x * scale, ty: rect.y * scale };
   const r = Number(pi.border?.radius) || 0;
   if (r > 0) return { d: RF.roundRectPath(rect.width * scale, rect.height * scale, r * scale), tx: rect.x * scale, ty: rect.y * scale };
   return null;
@@ -939,6 +939,23 @@ async function applyClip(buf, bw, bh, spec, offX, offY) {
   const svg = `<svg width="${bw}" height="${bh}" xmlns="http://www.w3.org/2000/svg"><path d="${spec.d}" transform="translate(${spec.tx - offX} ${spec.ty - offY})" fill="#fff"/></svg>`;
   const m = await sharp(Buffer.from(svg)).png().toBuffer();
   return sharp(buf).ensureAlpha().composite([{ input: m, blend: 'dest-in' }]).png().toBuffer();
+}
+/**
+ * Edge fade (effects.fade) on an RGBA layer: multiply its alpha by the app's
+ * smoothstep gradient over `box` (the photo's visible box, in LAYER px).
+ */
+async function applyFade(buf, bw, bh, fade, box) {
+  const fm = RF.fadeMaskDefs(fade, box);
+  const svg = `<svg width="${bw}" height="${bh}" xmlns="http://www.w3.org/2000/svg"><defs>${fm.defs}</defs><rect width="${bw}" height="${bh}" fill="#fff" mask="url(#${fm.id})"/></svg>`;
+  const m = await sharp(Buffer.from(svg)).png().toBuffer();
+  return sharp(buf).ensureAlpha().composite([{ input: m, blend: 'dest-in' }]).png().toBuffer();
+}
+/** Lines & shapes of one layer (behind / in front of the photos) as a page-size PNG layer, or null. */
+async function shapesLayer(page, behind, scale, W, H) {
+  const ds = (page.decorations || []).filter((d) => d.type === 'shape' && d.visible !== false && !!d.params?.behind === behind);
+  if (!ds.length) return null;
+  const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${ds.map((d) => RF.shapeSvg(d, scale)).join('')}</svg>`;
+  return { input: await sharp(Buffer.from(svg)).png().toBuffer(), left: 0, top: 0 };
 }
 /** Drop shadow following the layer's alpha silhouette (Fabric: blur px → σ = blur/2). */
 async function shadowLayerFor(layer, sh, scale, W, H) {
@@ -959,7 +976,8 @@ async function chromeLayerFor(proj, pi, rect, clip, scale, W, H) {
   if (!b && !vignette) return null;
   const pr = { x: rect.x * scale, y: rect.y * scale, w: rect.width * scale, h: rect.height * scale };
   const rotation = pi.slotRect ? 0 : (pi.position?.rotation || 0);
-  const maskClip = pi.maskId && MASK_IDS.includes(pi.maskId) ? clip : null;
+  // Borders trace a shape mask OR a diagonal/angled cell (clipPolygon).
+  const maskClip = (pi.maskId && MASK_IDS.includes(pi.maskId)) || (Array.isArray(pi.clipPolygon) && pi.clipPolygon.length >= 3) ? clip : null;
   let border = b; let frameImage = '';
   if (b && b.style === 'pattern') {
     border = null;
@@ -969,7 +987,7 @@ async function chromeLayerFor(proj, pi, rect, clip, scale, W, H) {
       // The app's own frame art: outset/offset frames, mask-tracing frames (hairline, foil, pearl…).
       const art = FRAMES.art(b.frameId, rect.width, rect.height, b.color || '#ffffff', t, {
         gap: (b.padding ?? 0) > 0 ? b.padding : (b.width || 18),
-        maskPath: maskId ? (w, h) => RF.maskPathData(maskId, w, h) : undefined,
+        maskPath: maskId ? (w, h) => RF.maskPathData(maskId, w, h, pi.maskSkew) : undefined,
       });
       if (art) {
         const o = art.outset || 0;
@@ -982,7 +1000,9 @@ async function chromeLayerFor(proj, pi, rect, clip, scale, W, H) {
       }
     }
   }
-  const inner = RF.photoChromeSvg({ border, rect: pr, rotation, scale, mask: maskClip, vignette, frameImage });
+  const fade = RF.normalizeFade(pi.effects?.fade);
+  const fadeMask = fade && vignette ? RF.fadeMaskDefs(fade, { x: pr.x, y: pr.y, w: pr.w, h: pr.h }) : null;
+  const inner = RF.photoChromeSvg({ border, rect: pr, rotation, scale, mask: maskClip, vignette, frameImage, fadeMask });
   if (!inner) return null;
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${inner}</svg>`;
   return { input: await sharp(Buffer.from(svg)).png().toBuffer(), left: 0, top: 0 };
@@ -1031,8 +1051,15 @@ async function renderTransformedPhoto(proj, pi, scale) {
   let buf = await sharp(ms ? ms.input : src).rotate().resize(pw, ph, { fit: 'fill' }).ensureAlpha().png().toBuffer();
   if (pos.flipX) buf = await sharp(buf).flop().png().toBuffer();
   if (pos.flipY) buf = await sharp(buf).flip().png().toBuffer();
-  const clipSpec = clipSpecFor(pi, displayRectFor(proj, pi), scale);
+  const visRect = displayRectFor(proj, pi);
+  const clipSpec = clipSpecFor(pi, visRect, scale);
   if (clipSpec) buf = await applyClip(buf, pw, ph, clipSpec, dx * scale, dy * scale); // mask is in the photo's own space (rotates with it)
+  const fade = RF.normalizeFade(pi.effects?.fade);
+  if (fade) {
+    // Slot photos fade over the visible box; free photos over their own box (rotates with them).
+    const fb = pi.slotRect ? { x: (visRect.x - dx) * scale, y: (visRect.y - dy) * scale, w: visRect.width * scale, h: visRect.height * scale } : { x: 0, y: 0, w: pw, h: ph };
+    buf = await applyFade(buf, pw, ph, fade, fb);
+  }
   let ox = 0; let oy = 0; let lw = pw; let lh = ph;
   const deg = (((Number(pos.rotation) || 0) % 360) + 360) % 360;
   if (deg !== 0) {
@@ -1073,6 +1100,8 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
   const layers = [];
   // Page / theme background, procedural patterns and SVG overlays — all BEHIND the photos.
   try { layers.push(...await backgroundArtLayers(proj, page, theme, W, H)); } catch (e) { log('background art skipped:', e.message); }
+  // Lines & shapes flagged `behind` sit on the page art, under the photos (as the app).
+  try { const sl = await shapesLayer(page, true, scale, W, H); if (sl) layers.push(sl); } catch (e) { log('shapes (behind) skipped:', e.message); }
   const imgs = (page.images || []).filter((i) => i.visible !== false).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   for (const pi of imgs) {
     const fr = pi.slotRect || pi.position;
@@ -1091,6 +1120,9 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
         layer = { input: await renderImageCell(proj, pi, fw, fh, bg), left, top, w: fw, h: fh };
         // eslint-disable-next-line no-await-in-loop
         if (clip) layer.input = await applyClip(layer.input, fw, fh, clip, left, top);
+        const fade = RF.normalizeFade(pi.effects?.fade);
+        // eslint-disable-next-line no-await-in-loop
+        if (fade) layer.input = await applyFade(layer.input, fw, fh, fade, { x: rect.x * scale - left, y: rect.y * scale - top, w: rect.width * scale, h: rect.height * scale });
       }
       const op = pi.opacity === undefined || pi.opacity === null ? 1 : clamp(Number(pi.opacity), 0, 1);
       // eslint-disable-next-line no-await-in-loop
@@ -1113,6 +1145,8 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
       layers.push({ input: gray, left: gl, top: gt });
     }
   }
+  // Lines & shapes (default layer): in front of the photos, under stickers/text.
+  try { const sl = await shapesLayer(page, false, scale, W, H); if (sl) layers.push(sl); } catch (e) { log('shapes skipped:', e.message); }
   try {
     const ov = buildOverlaySvg(proj, page, scale, W, H);
     if (ov) { const ob = await sharp(Buffer.from(ov)).png().toBuffer(); layers.push({ input: ob, left: 0, top: 0 }); }
@@ -1212,9 +1246,11 @@ tool('get_page', 'Get full detail for one page: every image (id, filename, frame
     const p = getPage(proj, page);
     return [txt({
       index: typeof page === 'number' ? page : proj.pages.indexOf(p), id: p.id, type: p.type, layoutId: p.layoutId, backgroundColor: p.backgroundColor || null, locked: !!p.locked,
-      images: (p.images || []).map((im) => ({ id: im.id, filename: im.filename, slotId: im.slotId, visible: im.visible !== false, free: !!im.free, fit: im.fit || 'auto', zIndex: im.zIndex, opacity: im.opacity, rotation: im.position?.rotation, frame: im.slotRect || im.position, effects: im.effects, border: im.border, shadow: im.shadow, caption: im.caption, eraseMask: im.eraseMask || null, filterMask: im.filterMask || null })),
+      images: (p.images || []).map((im) => ({ id: im.id, filename: im.filename, slotId: im.slotId, visible: im.visible !== false, free: !!im.free, fit: im.fit || 'auto', zIndex: im.zIndex, opacity: im.opacity, rotation: im.position?.rotation, frame: im.slotRect || im.position, effects: im.effects, border: im.border, shadow: im.shadow, caption: im.caption, eraseMask: im.eraseMask || null, filterMask: im.filterMask || null,
+        ...(im.maskId ? { mask: im.maskId } : {}), ...(im.maskSkew !== undefined ? { maskSkew: im.maskSkew } : {}), ...(im.clipPolygon ? { clipPolygon: im.clipPolygon } : {}),
+        ...(im.background ? { background: true } : {}), ...(im.locked ? { locked: true } : {}), ...(im.spanId ? { spanId: im.spanId } : {}) })),
       textBlocks: (p.textBlocks || []).map((t) => ({ id: t.id, type: t.type, content: t.content, position: t.position, style: t.style })),
-      decorations: (p.decorations || []).map((d) => ({ id: d.id, type: d.type, renderer: d.renderer, params: d.params, position: d.position })),
+      decorations: (p.decorations || []).map((d) => ({ id: d.id, type: d.type, renderer: d.renderer, params: d.params, position: d.position, ...(d.type === 'shape' ? { opacity: d.opacity, ...(d.params?.kind === 'line' ? { ends: lineEnds(d.position) } : {}) } : {}), ...(d.visible === false ? { visible: false } : {}) })),
       proverb: p.proverb || null,
     })];
   });
@@ -1423,14 +1459,15 @@ tool('view_images', 'A labelled thumbnail grid of the album\'s SOURCE photos (or
     return [txt(`Source photos ${start}–${end} of ${recs.length} (${thumbs.length} shown, ${Math.round(out.length / 1024)} KB).`), imageContent(out.toString('base64'))];
   });
 
-tool('render_album', 'Render ALL pages (or a range from..to) as ONE labelled thumbnail-grid JPEG — verify the whole album in a single call instead of one render_page per page (big token + call saving). thumbWidth default 300, columns default 3.',
-  schema({ ...projProp, from: S.integer, to: S.integer, columns: S.integer, thumbWidth: S.integer, quality: S.integer }, ['project']),
-  async ({ project, from, to, columns, thumbWidth, quality }) => {
+tool('render_album', 'Render ALL pages (or a range from..to) as ONE labelled thumbnail-grid JPEG — verify the whole album in a single call instead of one render_page per page (big token + call saving). thumbWidth default 300, columns default 3. spreads:true lays out FACING PAGES side by side as the printed book (cover alone, then (1,2), (3,4)…, back cover alone) with no gap at the gutter — use it to check photos placed with place_across_spread and designs that span both pages.',
+  schema({ ...projProp, from: S.integer, to: S.integer, columns: S.integer, thumbWidth: S.integer, quality: S.integer, spreads: S.bool }, ['project']),
+  async ({ project, from, to, columns, thumbWidth, quality, spreads }) => {
     const { proj } = await loadProject(project);
     const pages = proj.pages || [];
     if (!pages.length) throw new Error('Album has no pages.');
     const start = clamp(from ?? 0, 0, pages.length - 1);
     const end = clamp(to ?? pages.length - 1, start, pages.length - 1);
+    if (spreads) return renderSpreadSheet(proj, start, end, columns, thumbWidth, quality);
     const tw = clamp(thumbWidth || 300, 120, 480);
     const cols = clamp(columns || (end - start + 1 <= 4 ? 2 : 3), 1, 6);
     const cellH = Math.max(1, Math.round(tw * proj.meta.albumHeight / proj.meta.albumWidth));
@@ -1460,6 +1497,44 @@ tool('render_album', 'Render ALL pages (or a range from..to) as ONE labelled thu
       .composite(layers).jpeg({ quality: clamp(quality || 60, 30, 85) }).toBuffer();
     return [txt(`Contact sheet: pages ${start}–${end} (${thumbs.length} pages, ${cols} cols, ${Math.round(out.length / 1024)} KB).`), imageContent(out.toString('base64'))];
   });
+
+/** render_album spreads:true — facing pages side by side (book order), one labelled cell per spread. */
+async function renderSpreadSheet(proj, start, end, columns, thumbWidth, quality) {
+  const pages = proj.pages;
+  const tw = clamp(thumbWidth || 260, 120, 400);
+  const groups = [];
+  for (let i = start; i <= end; i += 1) {
+    const fp = facingPageIndex(pages, i);
+    if (fp === i + 1 && i + 1 <= end) { groups.push([i, i + 1]); i += 1; } else groups.push([i]);
+  }
+  const cols = clamp(Math.min(columns || 2, groups.length), 1, 4);
+  const cellW = tw * 2; const cellH = Math.max(1, Math.round(tw * proj.meta.albumHeight / proj.meta.albumWidth));
+  const pad = 12; const labelH = 22;
+  const rows = Math.ceil(groups.length / cols);
+  const W = cols * cellW + (cols + 1) * pad; const H = rows * (cellH + labelH + pad) + pad;
+  const layers = []; const labels = [];
+  for (let gi = 0; gi < groups.length; gi += 1) {
+    const g = groups[gi]; const c = gi % cols; const r = Math.floor(gi / cols);
+    const x = pad + c * (cellW + pad); const y = pad + r * (cellH + labelH + pad);
+    for (let k = 0; k < g.length; k += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const rr = await renderPageBuffer(proj, pages[g[k]], tw, 56);
+      // A lone page sits where it falls in the book: the cover on the right, others on the left.
+      const off = g.length === 2 ? k * tw : (pages[g[k]].type === 'cover' || g[k] === 0 ? tw : 0);
+      layers.push({ input: Buffer.from(rr.data, 'base64'), left: x + off, top: y + labelH });
+    }
+    if (g.length === 2) labels.push(`<line x1="${x + tw}" y1="${y + labelH}" x2="${x + tw}" y2="${y + labelH + cellH}" stroke="#000" stroke-opacity="0.18" stroke-width="1"/>`);
+    const name = g.length === 2 ? `Spread ${g[0]}–${g[1]}` : `Page ${g[0]} (${pages[g[0]].type.replace('_', ' ')}, alone)`;
+    labels.push(`<text x="${x + 2}" y="${y + 15}" style="font-family:sans-serif;font-size:14px;fill:#333">${esc(name)}</text>`);
+  }
+  try {
+    const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">${labels.join('')}</svg>`;
+    layers.push({ input: await sharp(Buffer.from(svg)).png().toBuffer(), left: 0, top: 0 });
+  } catch (e) { log('spread labels skipped:', e.message); }
+  const out = await sharp({ create: { width: W, height: H, channels: 4, background: '#e9e9e9' } })
+    .composite(layers).jpeg({ quality: clamp(quality || 60, 30, 85) }).toBuffer();
+  return [txt(`Spread sheet: pages ${start}–${end} as ${groups.length} spread(s) (${Math.round(out.length / 1024)} KB). Facing rule: cover alone, then (1,2), (3,4)…; covers never pair.`), imageContent(out.toString('base64'))];
+}
 
 // ---- helper to load+mutate+save in one go ------------------------------
 async function edit(project, fn) {
@@ -1554,7 +1629,7 @@ tool('fill_page', 'Compose a whole page in ONE call: set its layout and place a 
     return [txt(`Filled page ${proj.pages.indexOf(p)} (${p.layoutId}): placed ${placed} photo(s)${stylePreset ? ` + preset ${stylePreset}` : ''}.\nimages (slot order): ${JSON.stringify(created)}`)];
   }));
 
-tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call — style a whole custom page in one go. `items`: [{ imageId, detach? (free the photo from its slot so x/y/width/height/rotation apply, like update_image detach), focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?, visible?, caption?, mask? (shape id or null), border? (object or null, as set_image_border), shadow? (object or null, as set_image_shadow), and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/whites/blacks/saturation/vibrance/clarity/temperature/tint/hue/vignette/noise/blur/sharpness) }].',
+tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call — style a whole custom page in one go. `items`: [{ imageId, detach? (free the photo from its slot so x/y/width/height/rotation apply, like update_image detach), focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?, visible?, caption?, mask? (shape id or null), maskSkew? (0.05..0.45), clipPolygon? ([{x,y}…] page px or null — diagonal cut, frame = its bounding box), fade? ({side,size} or null — edge fade), locked?, border? (object or null, as set_image_border), shadow? (object or null, as set_image_shadow), and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/whites/blacks/saturation/vibrance/clarity/temperature/tint/hue/vignette/noise/blur/sharpness) }]. Photos that run across a spread (spanId) are mirrored to their twin.',
   schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object' } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
     const p = getPage(proj, page); let n = 0;
@@ -1589,8 +1664,10 @@ tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE c
       // `frame: true` — give a free photo its own frame (= its current box) so the
       // app's Cover-zoom slider and double-click pan-inside-frame work on it.
       if (it.frame) frameImage(im);
+      applyStudioFields(proj, im, it);
       n += 1;
     }
+    for (const it of (items || [])) { const im = (p.images || []).find((i) => i.id === it?.imageId); if (im?.spanId) mirrorSpanMcp(proj, p, im); }
     return [txt(`Updated ${n} image(s) on page ${proj.pages.indexOf(p)}.`)];
   }));
 
@@ -1612,6 +1689,120 @@ function frameImage(im) {
   if (!(im.coverZoom > 0)) im.coverZoom = 1;
   pos.rotation = 0;
   return true;
+}
+
+// ---- Diagonal cells / fades / backgrounds / spreads (studio-album tools) ----
+const FADE_SIDES = RF.FADE_SIDES;
+/** Validate a page-px polygon: ≥3 finite {x,y} points (≤64). */
+function validatePolygon(v, name = 'clipPolygon') {
+  if (!Array.isArray(v) || v.length < 3 || v.length > 64) throw new Error(`${name} must be an array of 3–64 {x,y} points (page px).`);
+  return v.map((q, i) => {
+    const x = Number(q?.x); const y = Number(q?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`${name}[${i}] must be {x, y} numbers (page px).`);
+    return { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 };
+  });
+}
+function polyBBox(pts) {
+  const xs = pts.map((q) => q.x); const ys = pts.map((q) => q.y);
+  const x = Math.min(...xs); const y = Math.min(...ys);
+  return { x, y, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.max(...ys) - y) };
+}
+/** fade arg → normalized {side,size} | null (null clears); throws on bad input. */
+function parseFade(v) {
+  if (v === null || v === 'none' || v === '') return null;
+  const o = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return { side: v, size: 0.35 }; } })() : v;
+  if (!o || typeof o !== 'object' || !FADE_SIDES.includes(o.side)) throw new Error(`fade must be {side: ${FADE_SIDES.join('|')}, size: 0..1} or null.`);
+  const size = o.size === undefined ? 0.35 : Number(o.size);
+  if (!Number.isFinite(size) || size < 0 || size > 1) throw new Error('fade.size must be 0..1 (fraction of the photo box that fades).');
+  return size > 0 ? { side: o.side, size } : null;
+}
+/**
+ * The studio-album fields shared by update_image / update_images:
+ *   clipPolygon [{x,y}…] (page px) | null — diagonal/angled cut. The frame
+ *     (slotRect) becomes the polygon's bounding box and the photo re-fits it
+ *     (cover), so focus/zoom still work. Free photos are framed first.
+ *   fade {side,size} | null · maskSkew 0.05..0.45 | null · locked bool.
+ */
+function applyStudioFields(proj, im, a) {
+  if (a.clipPolygon !== undefined) {
+    if (a.clipPolygon === null) { delete im.clipPolygon; }
+    else {
+      const pts = validatePolygon(typeof a.clipPolygon === 'string' ? JSON.parse(a.clipPolygon) : a.clipPolygon);
+      if (!im.slotRect) frameImage(im);
+      const bb = polyBBox(pts);
+      im.clipPolygon = pts; im.slotRect = bb; im.manual = false; im.free = false;
+      if (!im.fit || im.fit === 'fill') im.fit = 'cover';
+      const rec = imgRecord(proj, im.filename);
+      const box = coverBox(bb, rec?.width || bb.width, rec?.height || bb.height);
+      im.position = { ...im.position, x: box.x, y: box.y, width: box.width, height: box.height, rotation: 0 };
+      delete im.maskId; // the polygon wins over a shape mask anyway
+    }
+  }
+  if (a.fade !== undefined) { im.effects = im.effects || defaultEffects(); const fd = parseFade(a.fade); if (fd) im.effects.fade = fd; else delete im.effects.fade; }
+  if (a.maskSkew !== undefined) { if (a.maskSkew === null) delete im.maskSkew; else im.maskSkew = RF.clampMaskSkew(Number(a.maskSkew)); }
+  if (a.locked !== undefined) { if (a.locked) im.locked = true; else delete im.locked; }
+}
+const STUDIO_PROPS = {
+  clipPolygon: { type: ['array', 'null'], items: { type: 'object', properties: { x: S.num, y: S.num } }, description: 'Diagonal/angled cut: [{x,y}…] in PAGE px (≥3 points), or null to clear. The frame becomes the polygon bounding box and the photo re-fits it (cover); focusX/focusY/zoom still apply. Free photos are framed first.' },
+  fade: { type: ['object', 'null'], properties: { side: { type: 'string', enum: RF.FADE_SIDES }, size: S.num }, description: 'Edge fade: {side: left|right|top|bottom|radial|all, size: 0..1 (fraction of the photo box that fades)} — the photo dissolves softly into the page. null removes it. Combines with masks / clipPolygon (applied on top of the clip).' },
+  maskSkew: { type: ['number', 'null'], description: 'Slant for the skewable masks (slant_left/right, parallelogram_left/right, trapezoid, chevron): 0.05..0.45 of the photo width (default 0.2). null = default.' },
+  locked: { ...S.bool, description: 'Lock the photo on the app canvas (not draggable; clicks pass through). Page backgrounds are locked by default.' },
+};
+
+/** Which page faces page i (see src/engine/spreads.ts): cover 0 alone, then (1,2), (3,4)…; covers never pair. */
+function facingPageIndex(pages, i) {
+  const SOLO = ['cover', 'back_cover'];
+  const pg = pages[i]; if (!pg || SOLO.includes(pg.type)) return null;
+  const base = pages[0]?.type === 'cover' ? 1 : 0;
+  const off = i - base; if (off < 0) return null;
+  const partner = off % 2 === 0 ? i + 1 : i - 1;
+  const other = pages[partner];
+  if (!other || SOLO.includes(other.type)) return null;
+  return partner;
+}
+/**
+ * Photo across a spread: copy `src`'s geometry + look onto its twin (same
+ * spanId) on the FACING page, shifted by one page width (port of the app's
+ * projectStore.mirrorSpan). Returns { id, page } of the twin, or null.
+ */
+function mirrorSpanMcp(proj, srcPage, src) {
+  const pages = proj.pages || []; const si = pages.indexOf(srcPage);
+  const pi = facingPageIndex(pages, si); if (pi === null) return null;
+  const twin = (pages[pi].images || []).find((im) => im.spanId === src.spanId && im.id !== src.id);
+  if (!twin) return null;
+  const dx = (si - pi) * proj.meta.albumWidth;
+  const c = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+  twin.position = { ...c(src.position), x: src.position.x + dx };
+  twin.slotRect = src.slotRect ? { ...src.slotRect, x: src.slotRect.x + dx } : undefined;
+  twin.clipPolygon = src.clipPolygon ? src.clipPolygon.map((q) => ({ x: q.x + dx, y: q.y })) : undefined;
+  for (const k of ['free', 'manual', 'fit', 'coverZoom', 'opacity', 'visible', 'locked', 'maskId', 'maskSkew', 'eraseMask', 'filterMask']) twin[k] = src[k];
+  for (const k of ['focus', 'effects', 'border', 'shadow']) twin[k] = c(src[k]);
+  return { id: twin.id, page: pages[pi] };
+}
+/** A line's position box from endpoints (port of shapeDecorations.lineBoxFromPoints). */
+function lineBox(x1, y1, x2, y2, sw) {
+  const dx = x2 - x1; const dy = y2 - y1; const len = Math.max(1, Math.hypot(dx, dy)); const a = Math.atan2(dy, dx);
+  return { x: x1 + (sw / 2) * Math.sin(a), y: y1 - (sw / 2) * Math.cos(a), width: len, height: sw, rotation: (a * 180) / Math.PI };
+}
+function lineEnds(pos) {
+  const a = (pos.rotation * Math.PI) / 180; const h = pos.height;
+  const x1 = pos.x - (h / 2) * Math.sin(a); const y1 = pos.y + (h / 2) * Math.cos(a);
+  return { x1, y1, x2: x1 + pos.width * Math.cos(a), y2: y1 + pos.width * Math.sin(a) };
+}
+/** A framed (cover-fit) photo whose frame is `frame` (page px), on top of the page. */
+function framedPhoto(proj, p, filename, frame, extra = {}) {
+  if (!imgRecord(proj, filename)) throw new Error(`"${filename}" is not in this album's images. Use list_images.`);
+  const im = newPageImage(proj, filename, null, proj.meta);
+  const rec = imgRecord(proj, filename);
+  const box = coverBox(frame, rec?.width || frame.width, rec?.height || frame.height);
+  Object.assign(im, {
+    slotId: `frame-${String(im.id).slice(0, 8)}`, slotRect: { ...frame }, free: false, manual: false, fit: 'cover', focus: { x: 0.5, y: 0.5 }, coverZoom: 1,
+    position: { x: box.x, y: box.y, width: box.width, height: box.height, rotation: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false },
+    zIndex: Math.max(0, ...(p.images || []).map((i) => i.zIndex || 0)) + 1,
+  }, extra);
+  p.images = p.images || [];
+  p.images.push(im);
+  return im;
 }
 
 tool('frame_free_images', 'Give FREE photos their own frame so they can be zoomed/panned INSIDE the frame in the app (Cover zoom slider + double-click a photo). Each photo\'s current box becomes its frame — it looks identical. Use after building custom pages with place_images. Pass page, or allPages:true; optional imageIds limits it.',
@@ -1723,21 +1914,144 @@ tool('place_image', 'Place a source photo onto a page. If slotId is given the ph
     return [txt(`Placed ${filename} on page ${proj.pages.indexOf(p)}${slot ? ` in slot ${slot.id}` : ' (free)'} (image id ${fresh.id}).`)];
   }));
 
-tool('place_images', 'BATCH free placement: add MANY free-floating overlay photos to a page in ONE call (each exactly like place_image free:true — on top, no shadow unless given). `items`: [{ filename, x, y (album px, top-left), width (album px; height follows the photo aspect), rotation?, mask?, border?, shadow?, filter?, opacity? }]. Items are stacked in order (later = on top). Returns the created image ids in item order. Use with clear_page + a layout with no slots (or update_images detach) to build fully custom collages in 2-3 calls.',
-  schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object', properties: { filename: S.str, x: S.num, y: S.num, width: S.num, rotation: S.num, opacity: S.num, framed: { ...S.bool, description: 'Give the photo its own frame (its box) so it can be zoomed/panned inside the frame in the app. Recommended for album photos.' }, ...FREE_ITEM_PROPS }, required: ['filename'] } } }, ['project', 'page', 'items']),
+tool('place_images', 'BATCH free placement: add MANY free-floating overlay photos to a page in ONE call (each exactly like place_image free:true — on top, no shadow unless given). `items`: [{ filename, x, y (album px, top-left), width (album px; height follows the photo aspect), rotation?, mask?, border?, shadow?, filter?, opacity?, fade?, background? }]. background:true makes that item a FULL-BLEED PAGE BACKGROUND: a page-size framed cover-fit photo at the LOWEST z-index, locked by default (pass locked:false to keep it movable) — then style it with update_image (blur, brightness, fade, tint…). Other items stack in order (later = on top). Items are stacked in order (later = on top). Returns the created image ids in item order. Use with clear_page + a layout with no slots (or update_images detach) to build fully custom collages in 2-3 calls.',
+  schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object', properties: { filename: S.str, x: S.num, y: S.num, width: S.num, rotation: S.num, opacity: S.num, framed: { ...S.bool, description: 'Give the photo its own frame (its box) so it can be zoomed/panned inside the frame in the app. Recommended for album photos.' }, background: { ...S.bool, description: 'Full-bleed page background (page-size frame, lowest z, locked). x/y/width are ignored.' }, locked: S.bool, fade: STUDIO_PROPS.fade, ...FREE_ITEM_PROPS }, required: ['filename'] } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
     const p = getPage(proj, page); const created = [];
     for (const it of (items || [])) {
       if (!it || !it.filename) continue;
+      if (it.background) {
+        const W = proj.meta.albumWidth; const H = proj.meta.albumHeight;
+        const minZ = Math.min(0, ...(p.images || []).map((i) => i.zIndex || 0));
+        const bgImg = framedPhoto(proj, p, it.filename, { x: 0, y: 0, width: W, height: H }, { slotId: 'background', background: true, locked: it.locked !== false, shadow: null, border: null });
+        bgImg.zIndex = minZ - 1;
+        if (it.filter !== undefined) bgImg.effects.filter = it.filter;
+        if (it.opacity !== undefined) bgImg.opacity = clamp(it.opacity, 0, 1);
+        for (const k of ADJUST_KEYS) if (it[k] !== undefined) bgImg.effects[k] = it[k];
+        if (it.fade !== undefined) { const fd = parseFade(it.fade); if (fd) bgImg.effects.fade = fd; }
+        created.push({ filename: it.filename, imageId: bgImg.id, background: true });
+        continue;
+      }
       const fresh = addFreeImage(proj, p, it);
       if (it.framed) frameImage(fresh); // own frame → zoom/pan inside it in the app
+      if (it.fade !== undefined) { const fd = parseFade(it.fade); if (fd) fresh.effects.fade = fd; }
       created.push({ filename: it.filename, imageId: fresh.id });
     }
-    return [txt(`Placed ${created.length} free photo(s) on page ${proj.pages.indexOf(p)}.\nimages (item order): ${JSON.stringify(created)}`)];
+    return [txt(`Placed ${created.length} photo(s) on page ${proj.pages.indexOf(p)}.\nimages (item order): ${JSON.stringify(created)}`)];
   }));
 
-tool('update_image', 'Update an image\'s geometry/effects. Any field is optional. FACE-SAFE CROP (preferred for slot photos): set focusX/focusY (0..1 of the photo — e.g. 0.5,0.33 to keep an upper face) and/or zoom (1=fill, >1 zooms in); these re-centre the cover-crop without distorting and keep auto-fit. Geometry (manual): x,y,width,height (album px), rotation(°), opacity(0–1), zIndex, visible, flipX, flipY, fit(cover|contain|auto|fill). Effects: filter (see catalog) + filterStrength(0..1), and the ADJUST sliders — exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint (−1..1), hue(−180..180°), vignette/noise=grain (0..1), blur(px 0-20), sharpen via sharpness (1=neutral..2). Also caption.',
-  schema({ ...projProp, ...pageProp, imageId: S.str, detach: { ...S.bool, description: 'Free the photo from its slot so x/y/width/height/rotation apply (for custom cover heroes etc.)' }, focusX: { ...S.num, description: '0..1 horizontal focal point' }, focusY: { ...S.num, description: '0..1 vertical focal point' }, zoom: { ...S.num, description: 'cover zoom, 1=fill, >1 zooms in' }, x: S.num, y: S.num, width: S.num, height: S.num, rotation: S.num, opacity: S.num, zIndex: S.num, visible: S.bool, flipX: S.bool, flipY: S.bool, fit: S.str, filter: S.str, filterStrength: { ...S.num, description: 'Named-filter strength 0..1 (default 1)' }, brightness: S.num, contrast: S.num, saturation: S.num, vignette: S.num, blur: S.num, exposure: { ...S.num, description: '−1..1 multiplicative exposure' }, temperature: { ...S.num, description: '−1 cool .. 1 warm' }, tint: { ...S.num, description: '−1 green .. 1 magenta' }, hue: { ...S.num, description: 'Hue rotation in degrees −180..180' }, highlights: { ...S.num, description: '−1..1 top-end lift/crush' }, shadows: { ...S.num, description: '−1..1 low-end lift/crush' }, whites: { ...S.num, description: '−1..1 white point (+ brighter whites toward clipping, − pulls them down)' }, blacks: { ...S.num, description: '−1..1 black point (− deeper blacks, + lifts them)' }, vibrance: { ...S.num, description: '−1..1 smart saturation: boosts dull colours, protects skin tones (people never turn orange)' }, clarity: { ...S.num, description: '−1..1 mid-tone local contrast (crisp lace/fabric; − softens). Keep ≤0.4 to avoid halos' }, noise: { ...S.num, description: 'Film grain 0..1' }, sharpness: { ...S.num, description: 'Sharpen: 1 = neutral (default), up to 2 = strong' }, caption: S.str }, ['project', 'page', 'imageId']),
+/**
+ * Split `box` into N slanted strips that share their slanted edges, with an even
+ * gap (`gutter`, measured perpendicular to the cut) between neighbours. Outer
+ * edges stay straight (the box edges). Returns one polygon per strip (page px).
+ *   columns: cuts run top→bottom, tilted `angle`° from vertical (+ = top leans right, "/").
+ *   rows:    cuts run left→right, tilted `angle`° from horizontal (+ = rises to the right).
+ */
+function diagonalStrips(box, n, angleDeg, gutter, direction) {
+  const a = (clamp(Number(angleDeg) || 0, -60, 60) * Math.PI) / 180;
+  const g = Math.max(0, Number(gutter) || 0) / 2 / Math.cos(a); // half-gap along the strip axis
+  const polys = [];
+  if (direction === 'rows') {
+    const { x, y, width: w, height: h } = box; const t = (w / 2) * Math.tan(a);
+    // Cut i (1..n-1) at centre height cy: left end y = cy + t, right end y = cy − t.
+    const cut = (i, off) => { const cy = y + (h * i) / n + off; return { l: cy + t, r: cy - t }; };
+    for (let i = 0; i < n; i += 1) {
+      const top = i === 0 ? { l: y, r: y } : cut(i, g);
+      const bot = i === n - 1 ? { l: y + h, r: y + h } : cut(i + 1, -g);
+      polys.push([{ x, y: top.l }, { x: x + w, y: top.r }, { x: x + w, y: bot.r }, { x, y: bot.l }]
+        .map((q) => ({ x: q.x, y: clamp(q.y, y, y + h) })));
+    }
+  } else {
+    const { x, y, width: w, height: h } = box; const t = (h / 2) * Math.tan(a);
+    // Cut i at centre x cx: top end x = cx + t, bottom end x = cx − t.
+    const cut = (i, off) => { const cx = x + (w * i) / n + off; return { t: cx + t, b: cx - t }; };
+    for (let i = 0; i < n; i += 1) {
+      const L = i === 0 ? { t: x, b: x } : cut(i, g);
+      const R = i === n - 1 ? { t: x + w, b: x + w } : cut(i + 1, -g);
+      polys.push([{ x: L.t, y }, { x: R.t, y }, { x: R.b, y: y + h }, { x: L.b, y: y + h }]
+        .map((q) => ({ x: clamp(q.x, x, x + w), y: q.y })));
+    }
+  }
+  return polys.map((pts) => pts.map((q) => ({ x: Math.round(q.x * 100) / 100, y: Math.round(q.y * 100) / 100 })));
+}
+
+tool('layout_diagonal', 'STUDIO "CROSS LINES": split a box (default: the whole page) into N SLANTED photo strips that share their slanted edges, with an even gap between strips — the page background shows through as the diagonal cross line (set the page backgroundColor white/grey, or pass gutterColor to draw a coloured bar). Each strip is a FRAMED cover-fit photo with clipPolygon; its frame (slotRect) is the polygon bounding box, so focusX/focusY/zoom (update_images) and the app\'s pan-inside-frame work. Photos are added ON TOP of what is on the page (clear_page first for a fresh page). Returns the image ids + polygons in order. angle: tilt of the cuts in degrees (±, e.g. 12; columns: + leans "/", rows: + rises to the right). gutter: gap width in px (perpendicular to the cut, e.g. 24). direction: columns (default) | rows. Optional border/shadow/filter apply to every strip (borders trace the cut).',
+  schema({ ...projProp, ...pageProp, filenames: { type: 'array', items: S.str, description: 'One photo per strip, in order (left→right / top→bottom).' }, box: { type: 'object', properties: { x: S.num, y: S.num, width: S.num, height: S.num }, description: 'Area to split, page px (default the whole page).' }, angle: { ...S.num, description: 'Cut tilt in degrees, −60..60 (default 12).' }, gutter: { ...S.num, description: 'Gap between strips in px, measured perpendicular to the cut (default 24).' }, direction: { type: 'string', enum: ['columns', 'rows'] }, framed: { ...S.bool, description: 'Must be true (diagonal cells are always framed).' }, gutterColor: { ...S.str, description: 'Optional hex colour: draws a solid bar (a `behind` band shape) along each cut instead of showing the page background.' }, border: { type: ['object', 'null'] }, shadow: { type: ['object', 'null'] }, filter: S.str }, ['project', 'page', 'filenames']),
+  async (a) => edit(a.project, (proj) => {
+    const p = getPage(proj, a.page); const m = proj.meta;
+    const files = (a.filenames || []).filter(Boolean);
+    if (!files.length) throw new Error('filenames: give one photo per strip.');
+    if (files.length > 12) throw new Error('At most 12 strips.');
+    if (a.framed === false) throw new Error('Diagonal cells are always framed (framed must be true).');
+    for (const fn of files) if (!imgRecord(proj, fn)) throw new Error(`"${fn}" is not in this album's images. Use list_images.`);
+    const box = a.box ? { x: Number(a.box.x) || 0, y: Number(a.box.y) || 0, width: Number(a.box.width) || m.albumWidth, height: Number(a.box.height) || m.albumHeight } : { x: 0, y: 0, width: m.albumWidth, height: m.albumHeight };
+    const direction = a.direction === 'rows' ? 'rows' : 'columns';
+    const angle = a.angle ?? 12; const gutter = a.gutter ?? 24;
+    const polys = diagonalStrips(box, files.length, angle, gutter, direction);
+    const border = a.border !== undefined ? asConfigOrNull(a.border, 'border') : undefined;
+    const shadow = a.shadow !== undefined ? asConfigOrNull(a.shadow, 'shadow') : undefined;
+    const out = [];
+    files.forEach((fn, i) => {
+      const bb = polyBBox(polys[i]);
+      const im = framedPhoto(proj, p, fn, bb, { clipPolygon: polys[i] });
+      im.slotId = `diag-${i + 1}-${String(im.id).slice(0, 8)}`;
+      if (border !== undefined) im.border = border === null ? null : normalizeBorder(border);
+      if (shadow !== undefined) im.shadow = shadow === null ? null : normalizeShadow(shadow);
+      if (a.filter !== undefined) im.effects.filter = a.filter;
+      out.push({ filename: fn, imageId: im.id, frame: bb, clipPolygon: polys[i] });
+    });
+    const bars = [];
+    if (a.gutterColor && files.length > 1) {
+      if (!RF_HEX.test(String(a.gutterColor))) throw new Error('gutterColor must be a hex colour like "#ffffff".');
+      const rad = (clamp(Number(angle) || 0, -60, 60) * Math.PI) / 180;
+      for (let i = 1; i < files.length; i += 1) {
+        let x1; let y1; let x2; let y2;
+        if (direction === 'rows') { const t = (box.width / 2) * Math.tan(rad); const cy = box.y + (box.height * i) / files.length; x1 = box.x; y1 = cy + t; x2 = box.x + box.width; y2 = cy - t; }
+        else { const t = (box.height / 2) * Math.tan(rad); const cx = box.x + (box.width * i) / files.length; x1 = cx + t; y1 = box.y; x2 = cx - t; y2 = box.y + box.height; }
+        const id = randomUUID();
+        p.decorations = p.decorations || [];
+        p.decorations.push({ id, type: 'shape', params: { kind: 'band', color: String(a.gutterColor), behind: true }, position: lineBox(x1, y1, x2, y2, Math.max(2, gutter + 4)), opacity: 1, blendMode: 'normal', zIndex: 400, visible: true, locked: false });
+        bars.push(id);
+      }
+    }
+    return [txt(`Diagonal ${direction}: ${files.length} strip(s) on page ${proj.pages.indexOf(p)} (angle ${angle}°, gutter ${gutter}px${bars.length ? `, ${bars.length} ${a.gutterColor} bar shape(s)` : ''}).\nimages: ${JSON.stringify(out.map((o) => ({ filename: o.filename, imageId: o.imageId, frame: o.frame })))}${bars.length ? `\nbar decoration ids: ${JSON.stringify(bars)}` : ''}`)];
+  }));
+
+tool('place_across_spread', 'Place ONE photo so it runs ACROSS the gutter of a facing spread: the photo is put on leftPage and a twin on the facing right page (leftPage+1) offset by −albumWidth, so the picture reads as one continuous image; the halves share a `spanId` and the app mirrors moves/zoom/effects between them (update_image does too). x, y, width, height are in SPREAD coordinates (page px measured from the left page\'s left edge; the spread is 2×albumWidth wide) and the box must cross the gutter (x < albumWidth < x+width). height defaults to the photo\'s aspect. framed (default true) = cover-fit inside that box (focus/zoom work); framed:false keeps the photo\'s aspect as a free photo. PAIRING RULE: the cover (index 0) stands alone, then pages pair (1,2), (3,4)…; covers/back covers never pair — anything else is refused.',
+  schema({ ...projProp, leftPage: { ...S.integer, description: 'Index of the LEFT page of the spread (odd when page 0 is the cover).' }, filename: S.str, x: { ...S.num, description: 'Left edge in spread px (0 = left page edge).' }, y: S.num, width: { ...S.num, description: 'Width in px (must reach past albumWidth).' }, height: S.num, framed: S.bool }, ['project', 'leftPage', 'filename', 'x', 'y', 'width']),
+  async (a) => edit(a.project, (proj) => {
+    const pages = proj.pages || []; const L = toInt(a.leftPage);
+    if (L === undefined || !pages[L]) throw new Error(`No page at index ${a.leftPage}.`);
+    const partner = facingPageIndex(pages, L);
+    if (partner !== L + 1) {
+      const base = pages[0]?.type === 'cover' ? 1 : 0;
+      const why = ['cover', 'back_cover'].includes(pages[L].type) ? `page ${L} is the ${pages[L].type.replace('_', ' ')}, which stands alone`
+        : partner === L - 1 ? `page ${L} is the RIGHT page of the spread (${L - 1}, ${L}) — use leftPage ${L - 1}`
+          : !pages[L + 1] ? `page ${L} has no facing page` : `pages ${L} and ${L + 1} do not face each other (page ${L + 1} is the ${pages[L + 1].type.replace('_', ' ')})`;
+      throw new Error(`Not a facing spread: ${why}. Facing pairs here are (${base}, ${base + 1}), (${base + 2}, ${base + 3}), … — the cover (index 0) and the back cover stand alone.`);
+    }
+    if (!imgRecord(proj, a.filename)) throw new Error(`"${a.filename}" is not in this album's images. Use list_images.`);
+    const W = proj.meta.albumWidth; const rec = imgRecord(proj, a.filename);
+    const ar = rec?.width && rec?.height ? rec.width / rec.height : 1.5;
+    const x = Number(a.x); const y = Number(a.y); const w = Number(a.width);
+    if (!(w > 0)) throw new Error('width must be > 0.');
+    const framed = a.framed !== false;
+    const h = framed && Number(a.height) > 0 ? Number(a.height) : w / ar;
+    if (!(x < W && x + w > W)) throw new Error(`The box must cross the gutter: x (${x}) < albumWidth (${W}) < x+width (${x + w}).`);
+    const spanId = randomUUID();
+    const box = { x, y, width: w, height: h };
+    const mk = (p, dx) => {
+      const fr = { ...box, x: box.x + dx };
+      if (framed) return framedPhoto(proj, p, a.filename, fr, { spanId });
+      const im = addFreeImage(proj, p, { filename: a.filename, x: fr.x, y: fr.y, width: fr.width });
+      im.spanId = spanId; return im;
+    };
+    const left = mk(pages[L], 0); const right = mk(pages[L + 1], -W);
+    return [txt(`Placed ${a.filename} across spread (${L}, ${L + 1}) — ${Math.round(w)}×${Math.round(h)} px at spread x ${Math.round(x)}, y ${Math.round(y)} (${Math.round(W - x)} px on the left page, ${Math.round(x + w - W)} px on the right). spanId ${spanId}.\nleft image ${left.id} (page ${L}), right image ${right.id} (page ${L + 1}). Edit either half with update_image — the other follows.`)];
+  }));
+
+tool('update_image', 'Update an image\'s geometry/effects. Any field is optional. STUDIO: clipPolygon ([{x,y}…] page px, or null) cuts a framed photo diagonally (frame = polygon bounding box, cover-fit, focus/zoom still work); fade {side:left|right|top|bottom|radial|all, size:0..1} (or null) dissolves the photo into the page; maskSkew 0.05..0.45 sets the slant of slant_*/parallelogram_*/trapezoid/chevron masks; locked. A photo that runs across a spread (spanId) is mirrored to its twin. FACE-SAFE CROP (preferred for slot photos): set focusX/focusY (0..1 of the photo — e.g. 0.5,0.33 to keep an upper face) and/or zoom (1=fill, >1 zooms in); these re-centre the cover-crop without distorting and keep auto-fit. Geometry (manual): x,y,width,height (album px), rotation(°), opacity(0–1), zIndex, visible, flipX, flipY, fit(cover|contain|auto|fill). Effects: filter (see catalog) + filterStrength(0..1), and the ADJUST sliders — exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint (−1..1), hue(−180..180°), vignette/noise=grain (0..1), blur(px 0-20), sharpen via sharpness (1=neutral..2). Also caption.',
+  schema({ ...projProp, ...pageProp, imageId: S.str, detach: { ...S.bool, description: 'Free the photo from its slot so x/y/width/height/rotation apply (for custom cover heroes etc.)' }, focusX: { ...S.num, description: '0..1 horizontal focal point' }, focusY: { ...S.num, description: '0..1 vertical focal point' }, zoom: { ...S.num, description: 'cover zoom, 1=fill, >1 zooms in' }, x: S.num, y: S.num, width: S.num, height: S.num, rotation: S.num, opacity: S.num, zIndex: S.num, visible: S.bool, flipX: S.bool, flipY: S.bool, fit: S.str, ...STUDIO_PROPS, filter: S.str, filterStrength: { ...S.num, description: 'Named-filter strength 0..1 (default 1)' }, brightness: S.num, contrast: S.num, saturation: S.num, vignette: S.num, blur: S.num, exposure: { ...S.num, description: '−1..1 multiplicative exposure' }, temperature: { ...S.num, description: '−1 cool .. 1 warm' }, tint: { ...S.num, description: '−1 green .. 1 magenta' }, hue: { ...S.num, description: 'Hue rotation in degrees −180..180' }, highlights: { ...S.num, description: '−1..1 top-end lift/crush' }, shadows: { ...S.num, description: '−1..1 low-end lift/crush' }, whites: { ...S.num, description: '−1..1 white point (+ brighter whites toward clipping, − pulls them down)' }, blacks: { ...S.num, description: '−1..1 black point (− deeper blacks, + lifts them)' }, vibrance: { ...S.num, description: '−1..1 smart saturation: boosts dull colours, protects skin tones (people never turn orange)' }, clarity: { ...S.num, description: '−1..1 mid-tone local contrast (crisp lace/fabric; − softens). Keep ≤0.4 to avoid halos' }, noise: { ...S.num, description: 'Film grain 0..1' }, sharpness: { ...S.num, description: 'Sharpen: 1 = neutral (default), up to 2 = strong' }, caption: S.str }, ['project', 'page', 'imageId']),
   async (a) => edit(a.project, (proj) => {
     const p = getPage(proj, a.page); const im = getImage(p, a.imageId);
     // Detach from the slot so manual geometry (x/y/width/height/rotation) is honoured.
@@ -1763,7 +2077,9 @@ tool('update_image', 'Update an image\'s geometry/effects. Any field is optional
     if (a.caption !== undefined) im.caption = a.caption;
     im.effects = im.effects || defaultEffects();
     for (const k of ['filter', 'sharpness', ...ADJUST_KEYS]) if (a[k] !== undefined) im.effects[k] = a[k];
-    return [txt(`Updated image ${a.imageId} on page ${proj.pages.indexOf(p)}.`)];
+    applyStudioFields(proj, im, a);
+    const twin = im.spanId ? mirrorSpanMcp(proj, p, im) : null;
+    return [txt(`Updated image ${a.imageId} on page ${proj.pages.indexOf(p)}.${twin ? ` Mirrored to its spread twin ${twin.id} on page ${proj.pages.indexOf(twin.page)}.` : ''}`)];
   }));
 
 tool('set_image_mask', 'Clip a photo to a SHAPE MASK (PicsArt-style shape crop) fitted to the photo\'s visible bounds: circle, ellipse, squircle, heart, star, hexagon, diamond, arch, blob, scallop. Pass mask=null to return to the normal rectangle. Borders and decorative frames trace the mask outline.',
@@ -1996,13 +2312,166 @@ tool('clear_page', 'Reset a page\'s content in ONE call, keeping its id/type/lay
     return [txt(`Cleared page ${proj.pages.indexOf(p)} (${p.layoutId}): removed ${out.join(', ') || 'nothing'}.`)];
   }));
 
-tool('swap_images', 'Swap the slot/positions of two images on a page (their frames trade places).',
-  schema({ ...projProp, ...pageProp, imageIdA: S.str, imageIdB: S.str }, ['project', 'page', 'imageIdA', 'imageIdB']),
-  async ({ project, page, imageIdA, imageIdB }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const a = getImage(p, imageIdA); const b = getImage(p, imageIdB);
-    const keys = ['slotId', 'slotRect', 'position', 'free', 'fit', 'manual', 'clipPolygon', 'focus', 'coverZoom'];
-    for (const k of keys) { const tmp = a[k]; a[k] = b[k]; b[k] = tmp; }
-    return [txt(`Swapped ${imageIdA} ↔ ${imageIdB}.`)];
+// ---- Cross-page moves (parity with the app's cross-page drag, the Not-placed
+// "Send to Unused" action and the Images-tray drop; app: engine/pageImageMoves.ts)
+/** What stays with the FRAME in a cross-page swap (keep in sync with FRAME_KEYS in
+ *  src/engine/pageImageMoves.ts): cell geometry + stacking + the cell's dressing.
+ *  Everything else (effects incl. fade, erase/filter masks, opacity, flips,
+ *  caption, focus, coverZoom) is the PHOTO's look and travels with the photo. */
+const CROSS_SWAP_FRAME_KEYS = ['slotId', 'slotRect', 'clipPolygon', 'free', 'zIndex', 'maskId', 'maskSkew', 'border', 'shadow'];
+/** Recompute imageRegistry[].usedOnPages (as the app's projectStore.syncUsage). */
+function syncUsageMcp(proj) {
+  const map = new Map();
+  for (const pg of (proj.pages || [])) for (const im of (pg.images || [])) { const a = map.get(im.filename) || []; a.push(pg.id); map.set(im.filename, a); }
+  for (const r of (proj.imageRegistry || [])) r.usedOnPages = map.get(r.relativePath) || [];
+}
+/** Why `im` can't leave page `from` for page `to` (or null) — same rules as the app. */
+function moveRefusalMcp(im, from, to, toLabel = 'the target page') {
+  if (im.background) return 'This is a page BACKGROUND photo — it stays on its page (unlock it / change it with update_image first).';
+  if (im.locked) return 'This photo is locked — unlock it first (update_image locked:false).';
+  if (im.spanId) return 'This photo runs across a spread (spanId twin halves) — it can only be moved on its own spread; moving one half would break the twin.';
+  if (from?.locked) return 'The source page is locked — unlock it first (update_page locked:false).';
+  if (to?.locked) return `${toLabel} is locked — unlock it first (update_page locked:false).`;
+  return null;
+}
+function centreOfMcp(im) {
+  if (im.slotRect && !im.free) return { x: im.slotRect.x + im.slotRect.width / 2, y: im.slotRect.y + im.slotRect.height / 2 };
+  const p = im.position; const a = ((p.rotation || 0) * Math.PI) / 180;
+  return { x: p.x + (p.width / 2) * Math.cos(a) - (p.height / 2) * Math.sin(a), y: p.y + (p.width / 2) * Math.sin(a) + (p.height / 2) * Math.cos(a) };
+}
+/** Keep a moved photo wholly on the page: scale it down about its centre when it is
+ *  larger than the page (minus a 2% margin), then shift it inside (app: fitInsidePage). */
+function fitInsidePageMcp(im, W, H) {
+  const bounds = () => {
+    if (im.slotRect && !im.free) return { ...im.slotRect };
+    const p = im.position; const a = ((p.rotation || 0) * Math.PI) / 180;
+    const pts = [[0, 0], [p.width, 0], [0, p.height], [p.width, p.height]].map(([u, v]) => [p.x + u * Math.cos(a) - v * Math.sin(a), p.y + u * Math.sin(a) + v * Math.cos(a)]);
+    const xs = pts.map((q) => q[0]); const ys = pts.map((q) => q[1]);
+    return { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+  };
+  const m = Math.round(Math.min(W, H) * 0.02);
+  let b = bounds();
+  const k = Math.min(1, (W - 2 * m) / (b.width || 1), (H - 2 * m) / (b.height || 1));
+  if (k < 1) {
+    const c = centreOfMcp(im);
+    const sc = (r) => ({ ...r, x: c.x + (r.x - c.x) * k, y: c.y + (r.y - c.y) * k, width: r.width * k, height: r.height * k });
+    im.position = sc(im.position);
+    if (im.slotRect) im.slotRect = sc(im.slotRect);
+    if (im.clipPolygon) im.clipPolygon = im.clipPolygon.map((q) => ({ x: c.x + (q.x - c.x) * k, y: c.y + (q.y - c.y) * k }));
+    b = bounds();
+  }
+  // Scaled to fit → centre it on the page (even margin); else shift it inside.
+  const dx = k < 1 ? (W - b.width) / 2 - b.x : b.x < 0 ? -b.x : b.x + b.width > W ? W - (b.x + b.width) : 0;
+  const dy = k < 1 ? (H - b.height) / 2 - b.y : b.y < 0 ? -b.y : b.y + b.height > H ? H - (b.y + b.height) : 0;
+  if (dx || dy) {
+    im.position = { ...im.position, x: im.position.x + dx, y: im.position.y + dy };
+    if (im.slotRect) im.slotRect = { ...im.slotRect, x: im.slotRect.x + dx, y: im.slotRect.y + dy };
+    if (im.clipPolygon) im.clipPolygon = im.clipPolygon.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+  }
+}
+function takeFrameMcp(im) {
+  const c = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+  const f = {}; for (const k of CROSS_SWAP_FRAME_KEYS) f[k] = c(im[k]);
+  const p = im.position || {}; f.box = { x: p.x, y: p.y, width: p.width, height: p.height, rotation: p.rotation || 0 };
+  return f;
+}
+function giveFrameMcp(proj, im, f) {
+  const c = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+  for (const k of CROSS_SWAP_FRAME_KEYS) { if (f[k] === undefined) delete im[k]; else im[k] = c(f[k]); }
+  im.manual = false;
+  if (f.slotRect && !f.free) {
+    im.position = { ...im.position, x: f.slotRect.x, y: f.slotRect.y, width: f.slotRect.width, height: f.slotRect.height, rotation: f.box.rotation };
+  } else {
+    const rec = imgRecord(proj, im.filename);
+    const ar = rec?.width && rec?.height ? rec.width / rec.height : (im.position?.width && im.position?.height ? im.position.width / im.position.height : 1.5);
+    const b = f.box; let w = b.width; let h = w / ar; if (h > b.height) { h = b.height; w = h * ar; }
+    const a = (b.rotation * Math.PI) / 180;
+    const cx = b.x + (b.width / 2) * Math.cos(a) - (b.height / 2) * Math.sin(a); const cy = b.y + (b.width / 2) * Math.sin(a) + (b.height / 2) * Math.cos(a);
+    im.position = { ...im.position, width: w, height: h, rotation: b.rotation, x: cx - (w / 2) * Math.cos(a) + (h / 2) * Math.sin(a), y: cy - (w / 2) * Math.sin(a) - (h / 2) * Math.cos(a) };
+    im.free = true; delete im.slotRect; delete im.clipPolygon;
+  }
+  im.visible = true;
+}
+
+tool('swap_images', 'Swap two photos\' frames. Same page (default): their slots/positions trade places. CROSS-PAGE: pass toPage (page index of imageIdB) — photo A takes B\'s frame on toPage and B moves to page into A\'s old frame (the app\'s drag-a-photo-onto-a-photo-on-another-page). In a cross-page swap the FRAME keeps its cell geometry, z-order, shape mask, border and shadow; each PHOTO keeps its own look (effects/filter/fade, erase + filter-brush masks, opacity, flips, caption, focus, cover zoom) and is re-fitted (auto cover) into its new cell. Refused for locked/background photos, spread (spanId) halves and locked pages.',
+  schema({ ...projProp, ...pageProp, imageIdA: S.str, imageIdB: S.str, toPage: { ...S.integer, description: 'Page index of imageIdB for a CROSS-PAGE swap (omit, or = page, for a same-page swap).' } }, ['project', 'page', 'imageIdA', 'imageIdB']),
+  async ({ project, page, imageIdA, imageIdB, toPage }) => edit(project, (proj) => {
+    const p = getPage(proj, page);
+    const q = toPage === undefined || toPage === null ? p : getPage(proj, toPage);
+    if (q === p) {
+      const a = getImage(p, imageIdA); const b = getImage(p, imageIdB);
+      const keys = ['slotId', 'slotRect', 'position', 'free', 'fit', 'manual', 'clipPolygon', 'focus', 'coverZoom'];
+      for (const k of keys) { const tmp = a[k]; a[k] = b[k]; b[k] = tmp; }
+      return [txt(`Swapped ${imageIdA} ↔ ${imageIdB}.`)];
+    }
+    const pi = proj.pages.indexOf(p); const qi = proj.pages.indexOf(q);
+    const ia = (p.images || []).findIndex((i) => i.id === imageIdA); const ib = (q.images || []).findIndex((i) => i.id === imageIdB);
+    if (ia < 0) throw new Error(`Image "${imageIdA}" not found on page ${pi}.`);
+    if (ib < 0) throw new Error(`Image "${imageIdB}" not found on page ${qi} (toPage).`);
+    const A = p.images[ia]; const B = q.images[ib];
+    const why = moveRefusalMcp(A, p, q, `Page ${qi}`) || moveRefusalMcp(B, q, p, `Page ${pi}`);
+    if (why) throw new Error(`Cross-page swap refused: ${why}`);
+    const fa = takeFrameMcp(A); const fb = takeFrameMcp(B);
+    giveFrameMcp(proj, A, fb); giveFrameMcp(proj, B, fa);
+    p.images[ia] = B; q.images[ib] = A;
+    syncUsageMcp(proj);
+    return [txt(`Swapped across pages: ${imageIdA} (${A.filename}) is now on page ${qi} in ${imageIdB}'s frame; ${imageIdB} (${B.filename}) is now on page ${pi} in ${imageIdA}'s old frame. Each kept its own look. Use render_page on both pages to check.`)];
+  }));
+
+tool('move_image_to_page', 'MOVE a photo from one page to another (the app\'s drag-a-photo-onto-another-page, dropped on empty space). The photo keeps its id and its WHOLE look (effects/filter/fade, border, shadow, shape mask, erase + filter-brush masks, opacity, flips, caption, crop pan/zoom, diagonal cut) and its size, and lands on top of toPage as a FRAMED (cover-fit) photo, centred at x,y (page px; default: page centre) — then kept wholly on the page (shifted inside; scaled down to fit with a small margin if larger than the page). Optional width rescales it proportionally. A free photo gets its own frame (a rotated free photo stays free); a parked (not placed) photo is placed at width (default 30% of the page width). It is removed from the source page. Refused for locked/background photos, spread (spanId) halves and locked pages.',
+  schema({ ...projProp, ...pageProp, imageId: S.str, toPage: { ...S.integer, description: 'Target page index.' }, x: { ...S.num, description: 'Centre x on the target page (page px). Default: page centre.' }, y: { ...S.num, description: 'Centre y (page px). Default: page centre.' }, width: { ...S.num, description: 'New frame width (page px), height scales proportionally. Default: keep the size.' } }, ['project', 'page', 'imageId', 'toPage']),
+  async ({ project, page, imageId, toPage, x, y, width }) => edit(project, (proj) => {
+    const from = getPage(proj, page); const to = getPage(proj, toPage);
+    const fi = proj.pages.indexOf(from); const ti = proj.pages.indexOf(to);
+    if (from === to) throw new Error('toPage is the same page — use update_image to move a photo within its page.');
+    const im = getImage(from, imageId);
+    const why = moveRefusalMcp(im, from, to, `Page ${ti}`);
+    if (why) throw new Error(`Move refused: ${why}`);
+    const W = proj.meta.albumWidth; const H = proj.meta.albumHeight;
+    if (im.visible === false) {
+      // Parked: give it a sensible fresh box (its old position is meaningless).
+      const rec = imgRecord(proj, im.filename);
+      const ar = rec?.width && rec?.height ? rec.width / rec.height : 1.5;
+      const w = width > 0 ? Number(width) : W * 0.3; const h = w / ar;
+      im.position = { ...(im.position || {}), x: 0, y: 0, width: w, height: h, rotation: 0, scaleX: 1, scaleY: 1 };
+      delete im.slotRect; delete im.clipPolygon; im.free = true; im.manual = false;
+    } else if (width > 0) {
+      const box = im.slotRect && !im.free ? im.slotRect : im.position;
+      const k = Number(width) / (box.width || 1); const ox = box.x; const oy = box.y;
+      const sc = (r) => ({ ...r, x: ox + (r.x - ox) * k, y: oy + (r.y - oy) * k, width: r.width * k, height: r.height * k });
+      im.position = sc(im.position);
+      if (im.slotRect) im.slotRect = sc(im.slotRect);
+      if (im.clipPolygon) im.clipPolygon = im.clipPolygon.map((q) => ({ x: ox + (q.x - ox) * k, y: oy + (q.y - oy) * k }));
+    }
+    const cx = clamp(x === undefined ? W / 2 : Number(x), 0, W); const cy = clamp(y === undefined ? H / 2 : Number(y), 0, H);
+    const c0 = centreOfMcp(im); const dx = cx - c0.x; const dy = cy - c0.y;
+    im.position = { ...im.position, x: im.position.x + dx, y: im.position.y + dy };
+    if (im.slotRect) im.slotRect = { ...im.slotRect, x: im.slotRect.x + dx, y: im.slotRect.y + dy };
+    if (im.clipPolygon) im.clipPolygon = im.clipPolygon.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+    fitInsidePageMcp(im, W, H); // whole frame on the page (scaled down to fit if larger)
+    if ((!im.slotRect || im.free) && Math.abs(im.position.rotation || 0) <= 0.01) frameImage(im); // own frame, looks identical
+    else if (im.slotRect && !im.free) im.slotId = `frame-${String(im.id).slice(0, 8)}`;
+    im.visible = true;
+    im.zIndex = Math.max(0, ...(to.images || []).filter((i) => i.visible !== false).map((i) => i.zIndex || 0)) + 1;
+    from.images = from.images.filter((i) => i.id !== imageId);
+    to.images = [...(to.images || []), im];
+    syncUsageMcp(proj);
+    const fr = im.slotRect && !im.free ? im.slotRect : im.position;
+    return [txt(`Moved ${imageId} (${im.filename}) from page ${fi} to page ${ti}: ${Math.round(fr.width)}×${Math.round(fr.height)} at (${Math.round(fr.x)}, ${Math.round(fr.y)}) — kept wholly on the page (shifted / scaled down to fit when needed), on top, look kept. Use render_page to check.`)];
+  }));
+
+tool('unassign_image', 'Take a photo OFF its page and back to the album\'s "Unused" pool (the app\'s "Send to Unused" on a Not-placed tile / drop on the Images tray / Shift+Delete). Works for placed and parked (not placed) photos: the image object is removed from the page; the source file and the image registry entry are untouched, so the photo can be placed again anywhere (place_image). It only counts as unused if no other page uses the same file. Refused for spread (spanId) halves and locked pages.',
+  schema({ ...projProp, ...pageProp, imageId: S.str }, ['project', 'page', 'imageId']),
+  async ({ project, page, imageId }) => edit(project, (proj) => {
+    const p = getPage(proj, page); const im = getImage(p, imageId); const pi = proj.pages.indexOf(p);
+    if (im.spanId) throw new Error('Refused: this photo runs across a spread (spanId twin halves) — removing one half would break the twin.');
+    if (p.locked) throw new Error(`Refused: page ${pi} is locked — unlock it first (update_page locked:false).`);
+    p.images = p.images.filter((i) => i.id !== imageId);
+    syncUsageMcp(proj);
+    const still = proj.pages.map((pg, i) => ((pg.images || []).some((x) => x.filename === im.filename) ? i : -1)).filter((i) => i >= 0);
+    return [txt(still.length
+      ? `Removed ${imageId} (${im.filename}) from page ${pi}. The file is still used on page(s) ${still.join(', ')}, so it is not "Unused".`
+      : `Removed ${imageId} (${im.filename}) from page ${pi} — it is Unused again (list_images unusedOnly:true).`)];
   }));
 
 tool('move_image_to_slot', 'Move an existing image to a specific layout slot (cover-fits it there) without duplicating. If another image already occupies the target slot, the two swap slots. Revives the image if it was parked.',
@@ -2094,12 +2563,94 @@ tool('add_pattern', 'Add a decorative page pattern (drawn BEHIND the photos). pa
     return [txt(`Added pattern ${patternId} (decoration id ${id})${Object.keys(params).length ? ` params ${JSON.stringify(params)}` : ''}.`)];
   }));
 
-tool('update_decoration', 'Update a sticker or pattern decoration by id (from get_page / add_sticker / add_pattern). Patterns: opacity (0..1), color (hex), scale (multiplier on catalog size), positions (subset) — stored in `params` (null clears an override); x,y,size,rotation do not apply to full-page patterns. Stickers: opacity, x, y (top-left, album px), size (height, album px; width follows aspect), scale (multiplies current size), rotation (degrees clockwise about the top-left).',
-  schema({ ...projProp, ...pageProp, decorationId: S.str, ...PATTERN_PARAM_PROPS, x: S.num, y: S.num, size: { ...S.num, description: 'sticker: new height in album px (width keeps its aspect)' }, rotation: S.num, visible: S.bool }, ['project', 'page', 'decorationId']),
+const SHAPE_KINDS = ['line', 'band', 'rect_outline', 'circle'];
+const DASH_PRESETS = ['solid', 'dashed', 'dotted'];
+function parseDash(v) {
+  if (v === null || v === undefined || v === 'solid' || v === '') return null;
+  if (DASH_PRESETS.includes(v)) return v;
+  const arr = typeof v === 'string' ? v.split(/[\s,]+/).map(Number) : Array.isArray(v) ? v.map(Number) : null;
+  if (!arr || arr.length < 2 || arr.some((n) => !Number.isFinite(n) || n < 0)) throw new Error('dash must be "solid" | "dashed" | "dotted" or an array of ≥2 px lengths, e.g. [24, 12].');
+  return arr;
+}
+/** Apply shape args (add_shape / update_decoration) onto a shape decoration `d` (mutates). */
+function applyShapeArgs(d, a) {
+  const pr = d.params; const pos = d.position;
+  if (a.kind !== undefined) { if (!SHAPE_KINDS.includes(a.kind)) throw new Error(`kind must be ${SHAPE_KINDS.join(' | ')}.`); pr.kind = a.kind; }
+  if (a.color !== undefined && a.color !== null) { if (!RF_HEX.test(String(a.color))) throw new Error(`color must be a hex string like "#ffffff", got "${a.color}".`); pr.color = String(a.color); }
+  if (a.strokeWidth !== undefined) { const v = Number(a.strokeWidth); if (!(v > 0)) throw new Error('strokeWidth must be > 0 (px).'); pr.strokeWidth = v; }
+  if (a.dash !== undefined) { const dv = parseDash(a.dash); if (dv === null) delete pr.dash; else pr.dash = dv; }
+  if (a.gradient !== undefined) {
+    const g = asConfigOrNull(a.gradient, 'gradient');
+    if (g === null) delete pr.gradient;
+    else { if (!RF_HEX.test(String(g.from)) || !RF_HEX.test(String(g.to))) throw new Error('gradient needs hex from/to, e.g. {from:"#c9a227", to:"#ffffff", angle:0}.'); pr.gradient = { from: g.from, to: g.to, angle: Number(g.angle) || 0 }; }
+  }
+  if (a.fill !== undefined) pr.fill = !!a.fill;
+  if (a.behind !== undefined) { if (a.behind) pr.behind = true; else delete pr.behind; }
+  if (a.opacity !== undefined && a.opacity !== null) d.opacity = clamp(Number(a.opacity), 0, 1);
+  if (pr.kind === 'line') {
+    const sw = pr.strokeWidth || pos.height || 4;
+    const hasEnds = ['x1', 'y1', 'x2', 'y2'].some((k) => a[k] !== undefined);
+    if (hasEnds) {
+      const cur = pos.width ? lineEnds(pos) : { x1: 0, y1: 0, x2: 100, y2: 0 };
+      const e = { x1: a.x1 ?? cur.x1, y1: a.y1 ?? cur.y1, x2: a.x2 ?? cur.x2, y2: a.y2 ?? cur.y2 };
+      Object.assign(pos, lineBox(Number(e.x1), Number(e.y1), Number(e.x2), Number(e.y2), sw));
+    } else if (pos.height !== sw) {
+      // Thickness changed: keep the centre line.
+      const ends = lineEnds(pos); Object.assign(pos, lineBox(ends.x1, ends.y1, ends.x2, ends.y2, sw));
+    }
+    pr.strokeWidth = sw;
+  }
+  for (const k of ['x', 'y', 'width', 'height', 'rotation']) if (a[k] !== undefined) pos[k] = Number(a[k]);
+  if (pr.kind === 'line' && a.height !== undefined) pr.strokeWidth = pos.height;
+}
+const SHAPE_PROPS = {
+  kind: { type: 'string', enum: SHAPE_KINDS, description: 'line | band (filled, rotatable rectangle) | rect_outline (stroke frame drawn inside the box) | circle' },
+  x1: S.num, y1: S.num, x2: S.num, y2: S.num,
+  x: S.num, y: S.num, width: S.num, height: S.num, rotation: { ...S.num, description: 'Degrees clockwise about the box top-left.' },
+  color: { ...S.str, description: 'Hex colour.' },
+  strokeWidth: { ...S.num, description: 'line thickness / outline width in px.' },
+  dash: { type: ['string', 'array', 'null'], items: S.num, description: '"solid" | "dashed" | "dotted" | [on, off, …] px.' },
+  gradient: { type: ['object', 'null'], description: 'band only: {from, to, angle} 2-stop linear gradient (angle 0 = along the band, left→right).' },
+  fill: { ...S.bool, description: 'circle only: false = outline (stroke) instead of filled.' },
+  opacity: { type: ['number', 'null'], description: '0..1' },
+  behind: { ...S.bool, description: 'Draw BEHIND the photos (on the page background). Default: in front of photos, under stickers/text.' },
+};
+tool('add_shape', 'Add a LINE or SHAPE decoration — studio-album cross lines, dashed dividers, diagonal bands, accent bars, coloured stripe frames. kind: line {x1,y1,x2,y2, strokeWidth, color, dash ("dashed"|"dotted"|[on,off]), opacity} · band {x,y,width,height, rotation, color OR gradient {from,to,angle}, opacity} (a diagonal band: pass x1,y1,x2,y2 + strokeWidth as its thickness instead of a box) · rect_outline {x,y,width,height, strokeWidth, color, dash} (stroke drawn inside the box — e.g. a gold stripe frame 40px inside the page edge, or around a photo frame) · circle {x,y,width,height, color, fill:false+strokeWidth for a ring}. All px are page px; rotation is clockwise about the box top-left. behind:true puts it under the photos. Editable in the app (select / move / resize / rotate / delete / undo) and in update_decoration / remove_decoration. Returns the decoration id.',
+  schema({ ...projProp, ...pageProp, ...SHAPE_PROPS }, ['project', 'page', 'kind']),
+  async (a) => edit(a.project, (proj) => {
+    const p = getPage(proj, a.page); const m = proj.meta;
+    if (!SHAPE_KINDS.includes(a.kind)) throw new Error(`kind must be ${SHAPE_KINDS.join(' | ')}.`);
+    const accent = themeById(m.theme)?.colors?.accent || '#B8945A';
+    const sw = Number(a.strokeWidth) > 0 ? Number(a.strokeWidth) : (a.kind === 'band' ? Math.round(m.albumWidth * 0.04) : Math.max(3, Math.round(m.albumWidth * 0.003)));
+    const d = { id: randomUUID(), type: 'shape', params: { kind: a.kind, color: accent, strokeWidth: sw }, position: { x: m.albumWidth * 0.25, y: m.albumHeight * 0.25, width: m.albumWidth * 0.5, height: m.albumHeight * 0.5, rotation: 0 }, opacity: 1, blendMode: 'normal', zIndex: 400, visible: true, locked: false };
+    const ends = ['x1', 'y1', 'x2', 'y2'].every((k) => a[k] !== undefined);
+    if (a.kind === 'line') {
+      d.position = lineBox(Number(a.x1 ?? m.albumWidth * 0.1), Number(a.y1 ?? m.albumHeight / 2), Number(a.x2 ?? m.albumWidth * 0.9), Number(a.y2 ?? m.albumHeight / 2), sw);
+    } else if (ends) {
+      d.position = lineBox(Number(a.x1), Number(a.y1), Number(a.x2), Number(a.y2), sw); // band along a line, thickness = strokeWidth
+    }
+    applyShapeArgs(d, { ...a, x1: undefined, y1: undefined, x2: undefined, y2: undefined, strokeWidth: undefined, kind: undefined });
+    if (a.kind === 'band' && ends) d.position.height = sw;
+    p.decorations = p.decorations || [];
+    p.decorations.push(d);
+    const geo = a.kind === 'line' ? (() => { const e = lineEnds(d.position); return `from (${Math.round(e.x1)}, ${Math.round(e.y1)}) to (${Math.round(e.x2)}, ${Math.round(e.y2)}), ${d.params.strokeWidth}px`; })()
+      : `${Math.round(d.position.width)}×${Math.round(d.position.height)} at (${Math.round(d.position.x)}, ${Math.round(d.position.y)}), rotation ${Math.round(d.position.rotation)}°`;
+    return [txt(`Added ${a.kind} shape ${geo}${d.params.behind ? ' (behind photos)' : ''} (decoration id ${d.id}). Tune with update_decoration.`)];
+  }));
+
+tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (from get_page / add_sticker / add_pattern / add_shape). Shapes: any add_shape field (kind, x1..y2 for lines, x,y,width,height,rotation, color, strokeWidth, dash, gradient, fill, opacity, behind), scale (multiplies the size). Patterns: opacity (0..1), color (hex), scale (multiplier on catalog size), positions (subset) — stored in `params` (null clears an override); x,y,size,rotation do not apply to full-page patterns. Stickers: opacity, x, y (top-left, album px), size (height, album px; width follows aspect), scale (multiplies current size), rotation (degrees clockwise about the top-left).',
+  schema({ ...projProp, ...pageProp, decorationId: S.str, ...PATTERN_PARAM_PROPS, ...SHAPE_PROPS, color: PATTERN_PARAM_PROPS.color, opacity: PATTERN_PARAM_PROPS.opacity, scale: PATTERN_PARAM_PROPS.scale, size: { ...S.num, description: 'sticker: new height in album px (width keeps its aspect)' }, visible: S.bool }, ['project', 'page', 'decorationId']),
   async (a) => edit(a.project, (proj) => {
     const p = getPage(proj, a.page); const d = (p.decorations || []).find((x) => x.id === a.decorationId);
     if (!d) throw new Error(`Decoration "${a.decorationId}" not found.`);
     if (a.visible !== undefined) d.visible = !!a.visible;
+    if (d.type === 'shape') {
+      if (a.positions !== undefined || a.size !== undefined) throw new Error('positions/size apply to patterns/stickers; for shapes use x,y,width,height,rotation or x1,y1,x2,y2.');
+      d.params = d.params || {};
+      if (a.scale !== undefined && a.scale !== null) { const k = Number(a.scale); if (!(k > 0)) throw new Error('scale must be positive.'); d.position.width *= k; if (d.params.kind !== 'line') d.position.height *= k; }
+      applyShapeArgs(d, a);
+      return [txt(`Updated ${d.params.kind} shape ${a.decorationId}: ${Math.round(d.position.width)}×${Math.round(d.position.height)} at (${Math.round(d.position.x)}, ${Math.round(d.position.y)}), rotation ${Math.round(d.position.rotation)}°, params ${JSON.stringify(d.params)}, opacity ${d.opacity}.`)];
+    }
     if (d.type === 'sticker') {
       if (a.color !== undefined || a.positions !== undefined) throw new Error('color/positions apply to patterns, not stickers.');
       const pos = d.position;

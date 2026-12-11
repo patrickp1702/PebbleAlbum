@@ -27,12 +27,26 @@ export interface MovePayload {
 
 export const MOVE_MIME = 'application/pebble-move';
 export const FILE_MIME = 'text/pebble-image';
+/** Marker type present only when the drag carries an image that sits on a page
+ *  (`fromImageId`) — readable during dragover (data isn't), so drop zones like
+ *  the Images tray can light up only for photos they can take back. */
+export const PAGE_IMAGE_MIME = 'application/pebble-page-image';
+
+/** True when a drag (dragover/dragenter) carries a Pebble image payload. */
+export function isImageDrag(e: DragEvent): boolean {
+  return !!e.dataTransfer?.types.includes(MOVE_MIME);
+}
+/** True when a drag carries a photo that is on a page (not a plain tray image). */
+export function isPageImageDrag(e: DragEvent): boolean {
+  return !!e.dataTransfer?.types.includes(PAGE_IMAGE_MIME);
+}
 
 /** Write a move payload onto a drag event's dataTransfer. */
 export function setMovePayload(e: DragEvent, p: MovePayload): void {
   if (!e.dataTransfer) return;
   e.dataTransfer.setData(MOVE_MIME, JSON.stringify(p));
   e.dataTransfer.setData(FILE_MIME, p.filename); // canvas free-drop fallback
+  if (p.fromImageId) e.dataTransfer.setData(PAGE_IMAGE_MIME, '1');
   e.dataTransfer.effectAllowed = 'move';
 }
 
@@ -46,7 +60,7 @@ export function movePayloadFromDrop(e: DragEvent): MovePayload | null {
 
 /** The appearance fields a MOVED image keeps (everything but placement). */
 export type CarriedAppearance = Partial<Pick<PageImage,
-  'eraseMask' | 'filterMask' | 'effects' | 'border' | 'shadow' | 'maskId' | 'opacity' | 'caption' | 'captionStyle' | 'overrides'>>
+  'eraseMask' | 'filterMask' | 'effects' | 'border' | 'shadow' | 'maskId' | 'maskSkew' | 'opacity' | 'caption' | 'captionStyle' | 'overrides'>>
   & { flipX?: boolean; flipY?: boolean };
 
 /**
@@ -66,6 +80,7 @@ export function carriedAppearance(src: PageImage): CarriedAppearance {
   if (src.eraseMask) out.eraseMask = src.eraseMask;
   if (src.filterMask) out.filterMask = src.filterMask;
   if (src.maskId) out.maskId = src.maskId;
+  if (src.maskSkew !== undefined) out.maskSkew = src.maskSkew;
   if (src.caption) out.caption = src.caption;
   if (src.captionStyle) out.captionStyle = copy(src.captionStyle);
   return out;

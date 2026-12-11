@@ -64,9 +64,24 @@ function scallopPath(w, h, bumps = 12) {
   }
   return `${d}Z`;
 }
-/** SVG path data for a mask id, fitted to a w×h box with origin (0,0). */
-export function maskPathData(id, w, h) {
+/** Slant of the skewable masks (fraction of the box width) — as maskShapes.ts clampMaskSkew. */
+export function clampMaskSkew(v) {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : 0.2;
+  return Math.max(0.05, Math.min(0.45, n));
+}
+export const SKEWABLE_MASKS = ['slant_left', 'slant_right', 'parallelogram_left', 'parallelogram_right', 'trapezoid', 'chevron'];
+/** SVG path data for a mask id, fitted to a w×h box with origin (0,0). `skew` = PageImage.maskSkew. */
+export function maskPathData(id, w, h, skew) {
+  const k = clampMaskSkew(skew) * w;
   switch (id) {
+    case 'slant_left': return polygonPath([{ x: k, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }]);
+    case 'slant_right': return polygonPath([{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w - k, y: h }, { x: 0, y: h }]);
+    case 'parallelogram_left': return polygonPath([{ x: 0, y: 0 }, { x: w - k, y: 0 }, { x: w, y: h }, { x: k, y: h }]);
+    case 'parallelogram_right': return polygonPath([{ x: k, y: 0 }, { x: w, y: 0 }, { x: w - k, y: h }, { x: 0, y: h }]);
+    case 'trapezoid': return polygonPath([{ x: k, y: 0 }, { x: w - k, y: 0 }, { x: w, y: h }, { x: 0, y: h }]);
+    case 'diagonal_half_tl': return polygonPath([{ x: 0, y: 0 }, { x: w, y: 0 }, { x: 0, y: h }]);
+    case 'diagonal_half_br': return polygonPath([{ x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }]);
+    case 'chevron': return polygonPath([{ x: 0, y: 0 }, { x: w - k, y: 0 }, { x: w, y: h / 2 }, { x: w - k, y: h }, { x: 0, y: h }, { x: k, y: h / 2 }]);
     case 'circle': { const r = Math.min(w, h) / 2; const cx = w / 2; const cy = h / 2; return `M${f(cx - r)},${f(cy)}A${f(r)},${f(r)} 0 1 0 ${f(cx + r)},${f(cy)}A${f(r)},${f(r)} 0 1 0 ${f(cx - r)},${f(cy)}Z`; }
     case 'ellipse': return `M0,${f(h / 2)}A${f(w / 2)},${f(h / 2)} 0 1 0 ${f(w)},${f(h / 2)}A${f(w / 2)},${f(h / 2)} 0 1 0 0,${f(h / 2)}Z`;
     case 'squircle': { const r = Math.min(w, h) * 0.3; return `M${f(r)},0L${f(w - r)},0Q${f(w)},0 ${f(w)},${f(r)}L${f(w)},${f(h - r)}Q${f(w)},${f(h)} ${f(w - r)},${f(h)}L${f(r)},${f(h)}Q0,${f(h)} 0,${f(h - r)}L0,${f(r)}Q0,0 ${f(r)},0Z`; }
@@ -89,7 +104,7 @@ export function roundRectPath(w, h, r) {
 
 /** Mask ids parsed from the app's MASKS list (fallback: the known ten). */
 export function loadMaskIds() {
-  const FALLBACK = ['circle', 'ellipse', 'squircle', 'heart', 'star', 'hexagon', 'diamond', 'arch', 'blob', 'scallop'];
+  const FALLBACK = ['circle', 'ellipse', 'squircle', 'heart', 'star', 'hexagon', 'diamond', 'arch', 'blob', 'scallop', ...SKEWABLE_MASKS.slice(0, 5), 'diagonal_half_tl', 'diagonal_half_br', 'chevron'];
   try {
     const src = fss.readFileSync(path.join(APP_ROOT, 'src', 'engine', 'maskShapes.ts'), 'utf-8');
     const block = src.slice(src.indexOf('export const MASKS'));
@@ -735,6 +750,92 @@ export function textBlockSvg(tb, scale, category) {
 }
 
 // ============================================================================
+// Photo edge fade — port of src/engine/photoFade.ts (smoothstep 5-stop ramps)
+// ============================================================================
+export const FADE_SIDES = ['left', 'right', 'top', 'bottom', 'radial', 'all'];
+export function normalizeFade(v) {
+  if (!v || typeof v !== 'object') return null;
+  const side = FADE_SIDES.includes(v.side) ? v.side : null;
+  const size = typeof v.size === 'number' && Number.isFinite(v.size) ? Math.max(0, Math.min(1, v.size)) : 0;
+  return side && size > 0 ? { side, size } : null;
+}
+const RAMP = [0, 0.25, 0.5, 0.75, 1].map((t) => [t, t * t * (3 - 2 * t)]);
+/**
+ * SVG `<mask>` defs for a fade over `box` (any px space): white = keep. The
+ * product of edge fades (side 'all') is built as two nested masks. Returns
+ * { id, defs } — wrap content in `<g mask="url(#id)">`.
+ */
+export function fadeMaskDefs(fade, box, idBase = `fm${uid += 1}`) {
+  const { x, y, w, h } = box; const s = fade.size;
+  const stops = (a, b, rev = false) => RAMP.map(([t, al]) => `<stop offset="${f(a + (b - a) * t)}" stop-color="#fff" stop-opacity="${f(rev ? 1 - al : al)}"/>`).join('');
+  const BIG = 1e5;
+  const big = (fill) => `<rect x="${-BIG}" y="${-BIG}" width="${2 * BIG}" height="${2 * BIG}" fill="${fill}"/>`;
+  const lin = (id, x1, y1, x2, y2, body) => `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f(x1)}" y1="${f(y1)}" x2="${f(x2)}" y2="${f(y2)}">${body}</linearGradient>`;
+  let defs = '';
+  if (fade.side === 'all') {
+    const k = Math.min(0.5, s);
+    const body = stops(0, k) + stops(1 - k, 1, true);
+    defs += lin(`${idBase}h`, x, 0, x + w, 0, body) + lin(`${idBase}v`, 0, y, 0, y + h, body);
+    defs += `<mask id="${idBase}v_m" maskUnits="userSpaceOnUse" x="${-BIG}" y="${-BIG}" width="${2 * BIG}" height="${2 * BIG}">${big(`url(#${idBase}v)`)}</mask>`;
+    defs += `<mask id="${idBase}" maskUnits="userSpaceOnUse" x="${-BIG}" y="${-BIG}" width="${2 * BIG}" height="${2 * BIG}"><g mask="url(#${idBase}v_m)">${big(`url(#${idBase}h)`)}</g></mask>`;
+    return { id: idBase, defs };
+  }
+  if (fade.side === 'radial') {
+    const inner = Math.max(0, 1 - s);
+    const cx = x + w / 2; const cy = y + h / 2; const r = Math.max(1, w / 2); const ky = h / Math.max(1, w);
+    defs += `<radialGradient id="${idBase}g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="${f(r)}" gradientTransform="translate(${f(cx)} ${f(cy)}) scale(1 ${ky.toFixed(5)})"><stop offset="0" stop-color="#fff" stop-opacity="1"/>${RAMP.map(([t, al]) => `<stop offset="${f(inner + (1 - inner) * t)}" stop-color="#fff" stop-opacity="${f(1 - al)}"/>`).join('')}</radialGradient>`;
+  } else if (fade.side === 'left') defs += lin(`${idBase}g`, x, 0, x + w * s, 0, stops(0, 1));
+  else if (fade.side === 'right') defs += lin(`${idBase}g`, x + w, 0, x + w - w * s, 0, stops(0, 1));
+  else if (fade.side === 'top') defs += lin(`${idBase}g`, 0, y, 0, y + h * s, stops(0, 1));
+  else defs += lin(`${idBase}g`, 0, y + h, 0, y + h - h * s, stops(0, 1));
+  defs += `<mask id="${idBase}" maskUnits="userSpaceOnUse" x="${-BIG}" y="${-BIG}" width="${2 * BIG}" height="${2 * BIG}">${big(`url(#${idBase}g)`)}</mask>`;
+  return { id: idBase, defs };
+}
+
+// ============================================================================
+// Lines & shapes (type 'shape' decorations) — port of src/engine/shapeDecorations.ts
+// ============================================================================
+const SHAPE_KINDS = ['line', 'band', 'rect_outline', 'circle'];
+export function shapeDash(dash, sw) {
+  if (Array.isArray(dash)) { const v = dash.map(Number).filter((n) => Number.isFinite(n) && n >= 0); return { dash: v.length >= 2 && v.some((n) => n > 0) ? v : null, round: false }; }
+  if (dash === 'dashed') return { dash: [sw * 3, sw * 2], round: false };
+  if (dash === 'dotted') return { dash: [0.01, sw * 2], round: true };
+  return { dash: null, round: false };
+}
+/**
+ * One shape decoration → SVG in preview px (`scale` = preview px per album px).
+ * Drawn in the box's local frame (top-left origin, rotation clockwise about it).
+ */
+export function shapeSvg(d, scale) {
+  const p = d.params || {}; const pos = d.position || {};
+  const kind = SHAPE_KINDS.includes(p.kind) ? p.kind : 'band';
+  const color = esc(typeof p.color === 'string' && p.color ? p.color : '#ffffff');
+  const swA = typeof p.strokeWidth === 'number' && p.strokeWidth > 0 ? p.strokeWidth : 6;
+  const W = Math.max(1, pos.width || 1) * scale;
+  const H = (kind === 'line' ? Math.max(0.5, swA || pos.height || 4) : Math.max(1, pos.height || 1)) * scale;
+  const op = d.opacity ?? 1;
+  const tr = `translate(${f((pos.x || 0) * scale)} ${f((pos.y || 0) * scale)}) rotate(${f(pos.rotation || 0)})`;
+  const dashAttr = (sw) => { const r = shapeDash(p.dash, sw / scale); return (r.dash ? ` stroke-dasharray="${r.dash.map((v) => f(v * scale)).join(' ')}"` : '') + (r.round ? ' stroke-linecap="round"' : ''); };
+  let body = '';
+  if (kind === 'line') body = `<path d="M0,${f(H / 2)}L${f(W)},${f(H / 2)}" stroke="${color}" stroke-width="${f(H)}" fill="none"${dashAttr(H)}/>`;
+  else if (kind === 'rect_outline') { const sw = Math.min(swA * scale, W / 2, H / 2); body = `<rect x="${f(sw / 2)}" y="${f(sw / 2)}" width="${f(Math.max(0, W - sw))}" height="${f(Math.max(0, H - sw))}" fill="none" stroke="${color}" stroke-width="${f(sw)}" stroke-linejoin="miter"${dashAttr(sw)}/>`; }
+  else if (kind === 'circle') {
+    if (p.fill === false) { const sw = Math.min(swA * scale, W / 2, H / 2); body = `<ellipse cx="${f(W / 2)}" cy="${f(H / 2)}" rx="${f(Math.max(0.5, W / 2 - sw / 2))}" ry="${f(Math.max(0.5, H / 2 - sw / 2))}" fill="none" stroke="${color}" stroke-width="${f(sw)}"${dashAttr(sw)}/>`; }
+    else body = `<ellipse cx="${f(W / 2)}" cy="${f(H / 2)}" rx="${f(W / 2)}" ry="${f(H / 2)}" fill="${color}"/>`;
+  } else {
+    let fill = color; let defs = '';
+    if (p.gradient && p.gradient.from && p.gradient.to) {
+      const a = ((p.gradient.angle ?? 0) * Math.PI) / 180; const c = Math.cos(a); const sn = Math.sin(a);
+      const half = (Math.abs(W * c) + Math.abs(H * sn)) / 2; const id = `sg${uid += 1}`;
+      defs = `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f(W / 2 - c * half)}" y1="${f(H / 2 - sn * half)}" x2="${f(W / 2 + c * half)}" y2="${f(H / 2 + sn * half)}"><stop offset="0" stop-color="${esc(p.gradient.from)}"/><stop offset="1" stop-color="${esc(p.gradient.to)}"/></linearGradient></defs>`;
+      fill = `url(#${id})`;
+    }
+    body = `${defs}<rect x="0" y="0" width="${f(W)}" height="${f(H)}" fill="${fill}"/>`;
+  }
+  return `<g opacity="${f(op)}" transform="${tr}">${body}</g>`;
+}
+
+// ============================================================================
 // Photo chrome: line borders (solid / dashed / dotted / double / gradient)
 // ============================================================================
 /**
@@ -743,16 +844,21 @@ export function textBlockSvg(tb, scale, category) {
  * photos only), `clipD` an optional mask path (preview px, absolute) the border
  * traces. Returns '' when there is nothing to draw.
  */
-export function photoChromeSvg({ border, rect, rotation, scale, mask, vignette, frameImage }) {
+export function photoChromeSvg({ border, rect, rotation, scale, mask, vignette, frameImage, fadeMask }) {
   let defs = ''; let body = '';
   const x = rect.x; const y = rect.y; const w = rect.w; const h = rect.h;
   const hasLine = border && border.style && border.style !== 'none' && border.style !== 'pattern' && border.width > 0;
+  // `mask` = a shape-mask OR polygon (diagonal cell) clip spec; borders trace it.
   const shapeD = mask ? `<path d="${mask.d}" transform="translate(${f(mask.tx)} ${f(mask.ty)})"` : null;
   if (vignette > 0) {
     const cx = w / 2; const cy = h / 2; const r = Math.sqrt(cx * cx + cy * cy);
     defs += `<radialGradient id="vgn" gradientUnits="userSpaceOnUse" cx="${f(x + cx)}" cy="${f(y + cy)}" r="${f(r)}"><stop offset="0.45" stop-color="rgba(0,0,0,0)" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="${f(0.85 * Math.min(1, vignette))}"/></radialGradient>`;
-    if (mask) { defs += `<clipPath id="vgc"><path d="${mask.d}" transform="translate(${f(mask.tx)} ${f(mask.ty)})"/></clipPath>`; body += `<g clip-path="url(#vgc)"><rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" fill="url(#vgn)"/></g>`; }
-    else body += `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f((border?.radius || 0) * scale)}" fill="url(#vgn)"/>`;
+    let vg;
+    if (mask) { defs += `<clipPath id="vgc"><path d="${mask.d}" transform="translate(${f(mask.tx)} ${f(mask.ty)})"/></clipPath>`; vg = `<g clip-path="url(#vgc)"><rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" fill="url(#vgn)"/></g>`; }
+    else vg = `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f((border?.radius || 0) * scale)}" fill="url(#vgn)"/>`;
+    // A fading photo's vignette fades with it (as the app).
+    if (fadeMask) { defs += fadeMask.defs; vg = `<g mask="url(#${fadeMask.id})">${vg}</g>`; }
+    body += vg;
   }
   if (hasLine) {
     const bw = border.width * scale;

@@ -59,6 +59,8 @@ const CATEGORY_OF: Record<string, StickerCategory> = {
   laurel_wreath: 'Elegant line art', pearl_strand: 'Elegant line art', bow_satin: 'Elegant line art',
   sparkle_gold: 'Elegant line art', gold_leaf_sprig: 'Elegant line art', eucalyptus_sprig: 'Elegant line art',
   babys_breath_sprig: 'Elegant line art', olive_branch: 'Elegant line art', lily_stem: 'Elegant line art',
+  butterfly_line: 'Elegant line art', hearts_linked: 'Elegant line art', script_underline: 'Elegant line art',
+  name_cartouche: 'Elegant line art', rose_stem_line: 'Elegant line art', sparkle_cluster: 'Elegant line art',
   cross_fine: 'Faith & ceremony', cross_floral: 'Faith & ceremony', dove_line: 'Faith & ceremony',
   chalice_host: 'Faith & ceremony', rosary_drop: 'Faith & ceremony', ihs_monogram: 'Faith & ceremony',
   candle_taper: 'Faith & ceremony', wheat_grapes: 'Faith & ceremony',
@@ -73,6 +75,8 @@ const LABEL_OF: Record<string, string> = {
   sketch_floral_arch: 'Floral Arch (sketch)', sketch_praying_hands: 'Praying Hands (sketch)',
   sketch_rose_corner: 'Rose Corner (sketch)', sketch_sisters: 'Two Sisters (sketch)',
   ihs_monogram: 'IHS Monogram', hairline_divider_dot: 'Hairline Divider', arch_frame_line: 'Arch Frame',
+  butterfly_line: 'Butterfly', hearts_linked: 'Linked Hearts', script_underline: 'Script Underline',
+  name_cartouche: 'Name Cartouche', rose_stem_line: 'Long-stem Rose', sparkle_cluster: 'Sparkle Cluster',
 };
 
 function categoryOf(id: string): StickerCategory {

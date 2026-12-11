@@ -273,6 +273,19 @@ export interface PageImage {
    *  frame (slotRect) or display box. Overrides the rectangular clip; ignored
    *  when a clipPolygon is present. */
   maskId?: MaskId;
+  /** Slant amount for the skewable masks (slant_* / parallelogram_* /
+   *  trapezoid / chevron), as a fraction of the mask box width, 0.05..0.45.
+   *  Absent = 0.2. Ignored by the other masks. */
+  maskSkew?: number;
+  /** Locked photo (e.g. a full-bleed page background): drawn normally but not
+   *  draggable/resizable on the canvas until unlocked. Absent = unlocked. */
+  locked?: boolean;
+  /** True for a full-bleed page BACKGROUND photo (page-size frame, lowest z). */
+  background?: boolean;
+  /** Shared id linking the two halves of a photo that runs ACROSS a facing
+   *  spread (left page + its twin on the right page, offset by −albumWidth).
+   *  Moving/zooming/effects on one half are mirrored to the other. */
+  spanId?: string;
   /**
    * Non-destructive ERASE MASK (PicsArt-style eraser). Project-relative path
    * (inside sourceFolder, under `.pebble_masks/`) of a PNG whose ALPHA channel
@@ -362,12 +375,23 @@ export interface ImageEffects {
   duotoneHighlight?: string;
   duotoneShadow?: string;
   lut?: string;
+  /** Edge FADE: a gradient alpha over the photo's visible box so it dissolves
+   *  into the page. side = which edge(s) fade; size = 0..1 fraction of the box
+   *  (per axis; radial = of the half-diagonal) that is faded. Applied on top
+   *  of the clip (clipPolygon > mask > frame), so it combines with every
+   *  shape. Absent/null = no fade. */
+  fade?: PhotoFade | null;
 }
+
+export type FadeSide = 'left' | 'right' | 'top' | 'bottom' | 'radial' | 'all';
+export interface PhotoFade { side: FadeSide; size: number }
 
 /** Shape-mask ids an image can be clipped to (PicsArt-style shape crop). */
 export type MaskId =
   | 'circle' | 'ellipse' | 'squircle' | 'heart' | 'star' | 'hexagon'
-  | 'diamond' | 'arch' | 'blob' | 'scallop';
+  | 'diamond' | 'arch' | 'blob' | 'scallop'
+  | 'slant_left' | 'slant_right' | 'parallelogram_left' | 'parallelogram_right'
+  | 'trapezoid' | 'diagonal_half_tl' | 'diagonal_half_br' | 'chevron';
 
 export interface BorderConfig {
   /** 'pattern' renders a decorative SVG frame (see `frameId`); the rest are
@@ -406,6 +430,34 @@ export interface Decoration {
   zIndex: number;
   visible: boolean;
   locked: boolean;
+}
+
+/**
+ * `type: 'shape'` decoration params (lines & shapes). Geometry lives in the
+ * decoration's `position` box {x, y, width, height, rotation} (top-left origin,
+ * rotation clockwise about the top-left — the same convention as stickers):
+ *  - line:  width = length, height = thickness (= strokeWidth); the line runs
+ *           along the box's horizontal centre line. MCP add_shape accepts
+ *           x1,y1,x2,y2 endpoints and converts them to this box.
+ *  - band:  a filled (optionally rotated) rectangle — solid `color` or a 2-stop
+ *           `gradient` (angle 0 = along the band, left→right).
+ *  - rect_outline: a stroked frame drawn INSIDE the box (stripe frames).
+ *  - circle: an ellipse in the box; filled with `color` unless `fill:false`,
+ *           then stroked.
+ * Opacity is the decoration's own `opacity`. `behind: true` draws the shape
+ * behind the photos (above the page background art); default is in front of
+ * the photos (below stickers and text).
+ */
+export type ShapeKind = 'line' | 'band' | 'rect_outline' | 'circle';
+export interface ShapeParams {
+  kind: ShapeKind;
+  color?: string;
+  strokeWidth?: number;
+  /** Dash pattern in album px, or a preset. Absent/'solid' = continuous. */
+  dash?: number[] | 'solid' | 'dashed' | 'dotted' | null;
+  gradient?: { from: string; to: string; angle?: number } | null;
+  fill?: boolean;
+  behind?: boolean;
 }
 
 export interface TextBlock {

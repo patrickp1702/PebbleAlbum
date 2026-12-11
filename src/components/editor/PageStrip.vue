@@ -3,21 +3,31 @@
  * PageStrip.vue — Left sidebar list of pages. Click to navigate, drag to
  * reorder, right-click for page actions. Shows type badge + proverb/lock icons.
  * The active page is marked by a 2px accent outline only (no glow).
+ *
+ * Image drops: dropping a photo ON a thumbnail assigns it to that page as "Not
+ * placed" (one undo step). Hovering a thumbnail with a photo for DWELL_MS opens
+ * that page, so the drag can continue onto its canvas — for HTML5 drags (tray,
+ * Not-placed tiles) here, and for canvas photo drags via `editor.crossDrag`
+ * (driven by AlbumCanvas; each item carries `data-page-index` for its hit-test).
  */
 import { ref, reactive, onMounted, watch } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
-import { useAppStore } from '@/stores/appStore';
 import { v4 as uuid } from 'uuid';
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { loadImageDataUrl } from '@/engine/imageLoader';
-import { movePayloadFromDrop, applyImageDropToPage } from '@/engine/dragMove';
+import { movePayloadFromDrop, isImageDrag } from '@/engine/dragMove';
+import { usePageImageActions } from '@/composables/usePageImageActions';
+import { useHistoryStore } from '@/stores/historyStore';
 import type { AlbumPage } from '@shared/pebble.types';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const project = useProjectStore();
 const editor = useEditorStore();
-const app = useAppStore();
+const actions = usePageImageActions();
+const history = useHistoryStore();
+/** Hover time over a page thumbnail (while dragging a photo) before it opens. */
+const DWELL_MS = 450;
 const dragFrom = ref<number | null>(null);
 const dropTarget = ref<number | null>(null);
 /** Floating context menu anchored at the cursor (rendered to <body> so it is
@@ -69,7 +79,9 @@ watch(() => editor.activePageIndex, (_n, old) => { if (old != null) enqueue(old)
 // so watch a cheap per-page signature of mask paths and enqueue just the pages
 // whose masks changed. (Mask files are unique per save, so a path change == a
 // pixel change.)
-const maskSig = (p: AlbumPage) => p.images.map((im) => `${im.eraseMask ?? ''}>${im.filterMask ?? ''}`).join('|');
+// The signature also carries each image's id + visibility, so a photo moved /
+// swapped / sent to Unused across pages (and its undo) re-thumbnails BOTH pages.
+const maskSig = (p: AlbumPage) => p.images.map((im) => `${im.id}:${im.visible ? 1 : 0}:${im.eraseMask ?? ''}>${im.filterMask ?? ''}`).join('|');
 watch(
   () => project.pages.map((p) => `${p.id}\n${maskSig(p)}`),
   (now, before) => {
@@ -89,22 +101,54 @@ watch(
   () => project.pages.forEach((_, i) => { if (!thumbs[project.pages[i].id]) enqueue(i); }),
 );
 
+// --- Dwell-to-open while an HTML5 image drag hovers a thumbnail -------------
+let dwellTimer: ReturnType<typeof setTimeout> | null = null;
+let dwellIndex: number | null = null;
+let lastOverAt = 0;
+function stopDwell() { if (dwellTimer) clearTimeout(dwellTimer); dwellTimer = null; dwellIndex = null; }
+function onDragOver(e: DragEvent, i: number) {
+  dropTarget.value = i;
+  if (!isImageDrag(e)) return; // page reorder: no dwell
+  lastOverAt = performance.now();
+  if (dwellIndex === i) return;
+  stopDwell();
+  if (i === editor.activePageIndex) return;
+  dwellIndex = i;
+  dwellTimer = setTimeout(() => {
+    // Still hovering this thumbnail? (dragover fires every ~50 ms while it is.)
+    if (dwellIndex === i && performance.now() - lastOverAt < 200 && dropTarget.value === i) editor.setPage(i);
+    dwellTimer = null;
+  }, DWELL_MS);
+}
+function onDragLeave(i: number) {
+  if (dropTarget.value === i) dropTarget.value = null;
+  if (dwellIndex === i && performance.now() - lastOverAt > 120) stopDwell();
+}
+
 /** Handle a drop on page index `to`: either an image move/place or a reorder. */
 function onDrop(e: DragEvent, to: number) {
   dropTarget.value = null;
+  stopDwell();
   const move = movePayloadFromDrop(e);
   if (move) {
-    const msg = applyImageDropToPage(project, move, to);
-    if (msg) { app.toast(msg, 'success', 1500); editor.requestRender(); enqueue(to); if (move.fromPageId) enqueue(project.pages.findIndex((p) => p.id === move.fromPageId)); }
+    actions.assignToPage(move, to); // undoable; thumbnails refresh via maskSig
     return;
   }
   if (dragFrom.value !== null && dragFrom.value !== to) {
-    // Keep the page that is open in the editor open after the reorder (the
-    // index alone would now point at a different page).
-    const openId = project.pages[editor.activePageIndex]?.id;
-    project.reorderPage(dragFrom.value, to);
-    const now = project.pages.findIndex((p) => p.id === openId);
-    if (now >= 0 && now !== editor.activePageIndex) editor.setPage(now);
+    // Undoable; keeps the page that is open in the editor open after the
+    // reorder (the index alone would now point at a different page). Moves by
+    // page id so undo/redo stay right even if indices shifted meanwhile.
+    const movedId = project.pages[dragFrom.value]?.id;
+    const from = dragFrom.value;
+    const moveTo = (idx: number) => {
+      const cur = project.pages.findIndex((p) => p.id === movedId);
+      if (cur < 0 || cur === idx) return;
+      const openId = project.pages[editor.activePageIndex]?.id;
+      project.reorderPage(cur, Math.min(idx, project.pages.length - 1));
+      const now = project.pages.findIndex((p) => p.id === openId);
+      if (now >= 0 && now !== editor.activePageIndex) editor.setPage(now);
+    };
+    history.run({ type: 'page', description: 'Reorder pages', execute: () => moveTo(to), undo: () => moveTo(from) });
   }
   dragFrom.value = null;
 }
@@ -138,14 +182,14 @@ function addPage() {
       <span class="pa-section">Pages</span>
       <span class="text-2xs text-pebble-text-dim tabular-nums">{{ project.pages.length }}</span>
     </div>
-    <div class="flex-1 overflow-auto p-2.5 space-y-2.5">
+    <div class="flex-1 overflow-auto p-2.5 space-y-2.5" data-page-strip-scroll>
       <div v-for="(p, i) in project.pages" :key="p.id"
-           draggable="true"
-           @dragstart="dragFrom = i" @dragover.prevent @dragenter="dropTarget = i" @dragleave="dropTarget = (dropTarget === i ? null : dropTarget)" @drop="onDrop($event, i)"
+           draggable="true" :data-page-index="i"
+           @dragstart="dragFrom = i" @dragover.prevent="onDragOver($event, i)" @dragenter="dropTarget = i" @dragleave="onDragLeave(i)" @drop="onDrop($event, i)" @dragend="stopDwell(); dropTarget = null"
            @click="editor.setPage(i)" @contextmenu.prevent="openMenu($event, i)"
            class="relative cursor-pointer group">
         <div :class="['relative aspect-[3/2] rounded overflow-hidden flex items-center justify-center text-pebble-text-off outline outline-2 outline-offset-2 transition-[outline-color]',
-                      dropTarget === i ? 'outline-pebble-accent-soft outline-dashed' :
+                      dropTarget === i || editor.crossDrag?.hoverPage === i ? (p.locked ? 'outline-pebble-danger outline-dashed' : 'outline-pebble-accent-soft outline-dashed') :
                       i === editor.activePageIndex ? 'outline-pebble-accent' : 'outline-transparent group-hover:outline-pebble-border-strong']"
              :style="{ background: p.backgroundColor || '#fff' }">
           <img v-if="thumbs[p.id]" :src="thumbs[p.id]" class="w-full h-full object-contain" :alt="`Page ${i + 1}`" />

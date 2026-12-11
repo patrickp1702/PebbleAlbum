@@ -81,6 +81,16 @@
     { "id": "ai_gold_filigree_frame", "group": "Elegant gold & greenery", "label": "Gold Filigree Frame", "type": "svg_overlay", "asset": "overlays/ai_gold_filigree_frame.svg",
       "mode": "full_frame", "tint": false, "opacity": 0.95 },
     { "id": "ai_rose_corner", "group": "Elegant gold & greenery", "label": "Sketched Rose Corner", "type": "svg_overlay", "asset": "overlays/ai_rose_corner.svg",
-      "positions": ["top-left", "bottom-right"], "scaleFactor": 0.26, "tint": false, "opacity": 0.95 }
+      "positions": ["top-left", "bottom-right"], "scaleFactor": 0.26, "tint": false, "opacity": 0.95 },
+    { "id": "lace_band_gold", "group": "Elegant gold & greenery", "label": "Gold Lace Band", "type": "svg_overlay", "asset": "overlays/lace_band_gold.svg",
+      "positions": ["top", "bottom"], "fit": true, "bandFactor": 0.09, "flipBottom": true, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "filigree_band_gold", "group": "Elegant gold & greenery", "label": "Gold Filigree Band", "type": "svg_overlay", "asset": "overlays/filigree_band_gold.svg",
+      "positions": ["top", "bottom"], "fit": true, "bandFactor": 0.035, "flipBottom": true, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "geo_corner_bracket", "group": "Elegant gold & greenery", "label": "Geometric Corner Bracket", "type": "svg_overlay", "asset": "overlays/geo_corner_bracket.svg",
+      "positions": ["top-left", "top-right", "bottom-left", "bottom-right"], "scaleFactor": 0.17, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "gold_ornate_frame", "group": "Elegant gold & greenery", "label": "Gold Ornate Frame", "type": "svg_overlay", "asset": "overlays/gold_ornate_frame.svg",
+      "mode": "full_frame", "fit": true, "color": "#B08D57", "opacity": 0.95 },
+    { "id": "champagne_bokeh_wash", "group": "Elegant gold & greenery", "label": "Champagne Bokeh Wash", "type": "image_overlay", "asset": "overlays/champagne_bokeh_wash.png",
+      "mode": "full_frame", "fit": true, "tint": false, "opacity": 0.4 }
   ]
 }

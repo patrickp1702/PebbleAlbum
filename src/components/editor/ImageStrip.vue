@@ -6,12 +6,17 @@
  *  • Drag an image → drop it on a page (left strip) or the canvas to place/move
  *    it. Images already on a page can be dragged to another page to move them.
  *  • Filter: All / Unused, and a search box.
+ *  • DROP a page photo here (a canvas photo dragged off the page, or a "Not
+ *    placed" tile) → it is taken off its page and shows as "Unused" again
+ *    (undoable; the source file is never touched). The root carries
+ *    `data-tray-drop` so the canvas's own (non-HTML5) drag can hit-test it.
  */
 import { ref, reactive, computed, watch } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useAppStore } from '@/stores/appStore';
-import { setMovePayload } from '@/engine/dragMove';
+import { setMovePayload, movePayloadFromDrop, isPageImageDrag } from '@/engine/dragMove';
+import { usePageImageActions } from '@/composables/usePageImageActions';
 import type { ImageRecord } from '@shared/pebble.types';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
@@ -21,6 +26,7 @@ const editor = useEditorStore();
 const app = useAppStore();
 const query = ref('');
 const filter = ref<'all' | 'unused'>('all');
+const actions = usePageImageActions();
 const FILTERS = [{ value: 'all', label: 'All' }, { value: 'unused', label: 'Unused' }] as const;
 
 const list = computed<ImageRecord[]>(() => {
@@ -54,6 +60,29 @@ function openImage(rec: ImageRecord) {
   if (pi) setTimeout(() => editor.requestSelect(pi.id), 60);
 }
 
+// --- Drop a page photo here → Unused -----------------------------------------
+const trayHover = ref(false);
+const root = ref<HTMLElement | null>(null);
+function onTrayDragOver(e: DragEvent) {
+  if (!isPageImageDrag(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  trayHover.value = true;
+}
+function onTrayDragLeave(e: DragEvent) {
+  const to = e.relatedTarget as Node | null;
+  if (!to || !root.value?.contains(to)) trayHover.value = false;
+}
+function onTrayDrop(e: DragEvent) {
+  trayHover.value = false;
+  const move = movePayloadFromDrop(e);
+  if (!move?.fromImageId) return;
+  e.preventDefault();
+  const pageId = move.fromPageId ?? project.findImage(move.fromImageId)?.page.id;
+  if (!pageId) return;
+  actions.sendToUnused(pageId, move.fromImageId);
+}
+
 function onDragStart(e: DragEvent, rec: ImageRecord) {
   // No source page id → dropping just assigns it to the target page.
   setMovePayload(e, { filename: rec.relativePath });
@@ -61,7 +90,13 @@ function onDragStart(e: DragEvent, rec: ImageRecord) {
 </script>
 
 <template>
-  <div class="h-full flex flex-col">
+  <div ref="root" class="relative h-full flex flex-col" data-tray-drop
+       @dragover="onTrayDragOver" @dragleave="onTrayDragLeave" @drop="onTrayDrop">
+    <!-- Drop zone highlight: a page photo dragged over the tray goes back to Unused. -->
+    <div v-if="trayHover || editor.crossDrag?.overTray"
+         class="absolute inset-1 z-10 rounded-lg border-2 border-dashed border-pebble-accent bg-pebble-surface/85 flex items-center justify-center gap-2 text-sm font-medium text-pebble-text pointer-events-none">
+      <AppIcon name="arrow-down" :size="16" />Drop to take it off the page — it goes back to Unused
+    </div>
     <div class="flex items-center gap-3 px-3 h-10 border-b border-pebble-border shrink-0">
       <AppSegmented v-model="filter" :options="FILTERS" class="w-36 shrink-0" />
       <label class="relative flex-1 max-w-xs min-w-0">

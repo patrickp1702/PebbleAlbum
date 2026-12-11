@@ -4,7 +4,10 @@
  *   • Background colour, fit-all (cover/contain), re-generate album.
  *   • Layering: the page's placed photos top→bottom with ↑/↓ to change z-index
  *     (which photo sits on top), and click to select.
- *   • Not placed: photos assigned to this page but not in the layout — click to add.
+ *   • Not placed: photos assigned to this page but not in the layout — click to add;
+ *     hover for "Place on this page" / "Send to Unused"; drag one onto the canvas
+ *     (placed at the drop point), onto a page in the left strip (assigned there)
+ *     or onto the Images tray (back to Unused).
  *   • ＋ Add photo (PicsArt-style): pick image file(s) from disk; each lands on the
  *     page as a FREE overlay photo (move / resize / rotate / erase). Undoable.
  * (The old right-side "All images" browser was removed; use the bottom Images tab.)
@@ -24,6 +27,8 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { boxForFit, coverBox } from '@/engine/collageComposer';
 import { useAddPhoto } from '@/composables/useAddPhoto';
+import { usePageImageActions } from '@/composables/usePageImageActions';
+import { setMovePayload } from '@/engine/dragMove';
 import { getLayout } from '@/engine/layoutSelector';
 import type { PageImage, ImageRecord } from '@shared/pebble.types';
 import AppColorPicker from '@/components/ui/AppColorPicker.vue';
@@ -37,10 +42,14 @@ import { PATTERNS } from '@/engine/decoEngine';
 import LayoutPicker from '@/components/editor/LayoutPicker.vue';
 import DecorationPanel from '@/components/editor/DecorationPanel.vue';
 import ProverbPanel from '@/components/editor/ProverbPanel.vue';
+import ShapePropertiesPanel from '@/components/editor/ShapePropertiesPanel.vue';
 
 const project = useProjectStore();
 const editor = useEditorStore();
 const page = computed(() => project.pages[editor.activePageIndex]);
+/** A selected line / shape decoration shows its properties in this panel. */
+const selectedShape = computed(() => (editor.propertiesOpen && editor.selectedType === 'decoration' && editor.selectedObjectId
+  ? page.value?.decorations.find((d) => d.id === editor.selectedObjectId && d.type === 'shape') ?? null : null));
 
 type PageTab = 'layers' | 'layout' | 'design' | 'proverb' | 'settings';
 const props = withDefaults(defineProps<{ variant?: 'album' | 'photo'; tab?: PageTab }>(), { variant: 'album' });
@@ -144,6 +153,15 @@ function fitAll(mode: 'cover' | 'contain') {
   project.markDirty(); editor.requestRender();
 }
 
+const pageActions = usePageImageActions();
+/** Not placed → Unused: take it off this page (undoable). */
+function sendToUnused(pi: PageImage) { if (page.value) pageActions.sendToUnused(page.value.id, pi.id); }
+/** Drag a Not-placed tile: canvas (place at drop) / page strip (assign) / tray (Unused). */
+function onNotPlacedDragStart(e: DragEvent, pi: PageImage) {
+  if (!page.value) return;
+  setMovePayload(e, { filename: pi.filename, fromPageId: page.value.id, fromImageId: pi.id });
+}
+
 function placeExisting(pi: PageImage) {
   if (!page.value || !project.meta) return;
   const layout = getLayout(page.value.layoutId) ?? getLayout('grid_4_equal')!;
@@ -177,7 +195,8 @@ const { adding, addPhotos } = useAddPhoto();
 </script>
 
 <template>
-  <div v-if="page" class="flex flex-col h-full">
+  <ShapePropertiesPanel v-if="page && selectedShape" />
+  <div v-else-if="page" class="flex flex-col h-full">
     <!-- What you are looking at -->
     <div class="px-3 h-12 flex flex-col justify-center border-b border-pebble-border shrink-0">
       <template v-if="isAlbum">
@@ -231,14 +250,30 @@ const { adding, addPhotos } = useAddPhoto();
         </div>
         <div v-if="notPlaced.length">
           <div class="pa-section !text-pebble-warning mb-1">Not placed ({{ notPlaced.length }})</div>
-          <p class="pa-hint mb-2">Assigned to this page but not in the layout. Click one to place it.</p>
+          <p class="pa-hint mb-2">Assigned to this page but not in the layout. Click one to place it, or drag it onto the page, another page or the Images tray.</p>
           <!-- auto-fill so a wider panel shows MORE thumbs. Math: content width 304-24 = 280px,
                gap 6px; 4 cols need 4m+18 <= 280 and 5 cols 5m+24 > 280 => m in (51.2, 65.5]; min 64px. -->
           <div class="grid gap-1.5" style="grid-template-columns: repeat(auto-fill, minmax(64px, 1fr))">
-            <button v-for="pi in notPlaced" :key="pi.id" class="relative rounded overflow-hidden aspect-square ring-1 ring-pebble-warning/50 hover:ring-2 hover:ring-pebble-warning transition-shadow" @click="placeExisting(pi)" :title="pi.filename">
-              <img v-if="src(pi)" :src="src(pi)" class="w-full h-full object-cover opacity-80" />
+            <div v-for="pi in notPlaced" :key="pi.id" role="button" tabindex="0" draggable="true" :aria-label="`Place ${pi.filename}`"
+                 class="group relative rounded overflow-hidden aspect-square ring-1 ring-pebble-warning/50 hover:ring-2 hover:ring-pebble-warning focus-visible:ring-2 focus-visible:ring-pebble-warning transition-shadow cursor-grab active:cursor-grabbing outline-none"
+                 data-not-placed
+                 @click="placeExisting(pi)" @keydown.enter.prevent="placeExisting(pi)" @dragstart="onNotPlacedDragStart($event, pi)">
+              <img v-if="src(pi)" :src="src(pi)" class="w-full h-full object-cover opacity-80 pointer-events-none" />
               <div v-else class="w-full h-full bg-pebble-surface-2 animate-pulse" />
-            </button>
+              <!-- Hover actions -->
+              <div class="absolute inset-x-0 bottom-0 flex justify-center gap-1 p-1 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                <AppTooltip text="Place on this page" placement="top">
+                  <button type="button" class="h-6 w-6 inline-flex items-center justify-center rounded bg-black/70 text-white hover:bg-pebble-accent" aria-label="Place on this page" @click.stop="placeExisting(pi)">
+                    <AppIcon name="plus" :size="13" :stroke="2.5" />
+                  </button>
+                </AppTooltip>
+                <AppTooltip text="Send to Unused (Images tray)" placement="top">
+                  <button type="button" class="h-6 w-6 inline-flex items-center justify-center rounded bg-black/70 text-white hover:bg-pebble-accent" aria-label="Send to Unused" data-send-unused @click.stop="sendToUnused(pi)">
+                    <AppIcon name="arrow-down" :size="13" :stroke="2.5" />
+                  </button>
+                </AppTooltip>
+              </div>
+            </div>
           </div>
         </div>
       </div>
