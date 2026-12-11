@@ -94,6 +94,8 @@ const api: PebbleApi = {
   enhanceTrashResult: (folder, abs) => ipcRenderer.invoke('enhance:trashResult', folder, abs),
   enhanceSaveEdited: (folder, sourceRel, dataUrl, meta) => ipcRenderer.invoke('enhance:saveEdited', folder, sourceRel, dataUrl, meta),
   enhanceRecords: (folder, rels) => ipcRenderer.invoke('enhance:records', folder, rels),
+  editorFaceLayer: (req) => ipcRenderer.invoke('editor:faceLayer', req),
+  editorAiEdit: (req) => ipcRenderer.invoke('editor:aiEdit', req),
   findProjectForFolder: (folder) => ipcRenderer.invoke('enhance:findProjectForFolder', folder),
 
   // Cutout Studio + custom stickers

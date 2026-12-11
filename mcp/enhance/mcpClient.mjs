@@ -193,10 +193,23 @@ export const MCP_TOOL_PRESETS = [
     imageArg: 'image',
     promptArg: 'prompt',
     followUpArg: 'chatId',
-    args: { format: 'png', maxDimension: 2048, timeoutSeconds: 85, output: 'inline', imageTool: true },
+    // 60 s < the connector's own 90 s request limit: a slow image comes back as "pending"
+    // with a chatId (which Pebble follows up) instead of the whole request timing out.
+    args: { format: 'png', maxDimension: 2048, timeoutSeconds: 60, output: 'inline', imageTool: true },
     maxImageKB: 700,
     timeoutSec: 300,
     note: 'Runs in your signed-in Gemini tab — every edit adds a chat to your Gemini history.',
+  },
+  {
+    match: /(^|__)ChatGPT__image$|^ChatGPT__image$/,
+    label: 'ChatGPT (TabBridge)',
+    imageArg: 'image',
+    promptArg: 'prompt',
+    followUpArg: 'chatId',
+    args: { format: 'png', timeoutSeconds: 75, output: 'inline' },
+    maxImageKB: 700,
+    timeoutSec: 420,
+    note: 'Runs in your signed-in ChatGPT tab (1–2 min per image) — each edit adds a chat to your ChatGPT history and counts against its image allowance.',
   },
 ];
 export function presetForTool(toolName) {

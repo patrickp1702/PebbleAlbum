@@ -21,6 +21,8 @@ export type PatternId =
 export type SlotPosition = 'left' | 'right' | 'top' | 'bottom' | 'center' | 'fill';
 export type ImageRole = 'cover' | 'hero' | 'thumb' | 'bg' | 'accent' | 'featured';
 export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light';
+/** Canvas blend modes a photo layer can use (Image Editor → Blend tab). */
+export type ImageBlendMode = BlendMode | 'hard-light' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity';
 export type ImageFlag =
   | 'newpage' | 'proverb' | 'skip' | 'noborder' | 'nocaption' | 'nofilter'
   | 'spotlight' | 'blurbg' | 'fullpage' | 'duotone' | 'vignette' | 'glow'
@@ -322,6 +324,8 @@ export interface PageImage {
   caption?: string;
   captionStyle?: TextStyle;
   opacity: number;
+  /** How the photo mixes with what is below it (canvas globalCompositeOperation). Absent = normal. */
+  blendMode?: ImageBlendMode;
   zIndex: number;
   visible: boolean;
 }

@@ -191,6 +191,10 @@ export interface PebbleApi {
   enhanceTrashResult: (folder: string, absolutePath: string) => Promise<void>;
   /** Image Editor output → <folder>/ai-edited/<stem>__editNN.<png|jpg>. */
   enhanceSaveEdited: (folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number }) => Promise<EnhanceResultFile>;
+  /** Image Editor → Blend: face of one photo, aligned + tone-matched onto another, as a new layer. */
+  editorFaceLayer: (req: FaceLayerRequest) => Promise<FaceLayerResult>;
+  /** Image Editor → Blend: AI edit of one photo with a prompt (saved Image API / MCP tool). */
+  editorAiEdit: (req: AiEditRequest) => Promise<AiEditResult>;
   /** ImageRecords for files of a folder (relative paths). */
   enhanceRecords: (folder: string, rels: string[]) => Promise<ImageRecordLite[]>;
   /** Pick a folder and return a project for it: the saved .pebble whose
@@ -360,6 +364,31 @@ export interface EnhanceResultFile {
   createdAt?: string;
   mtimeMs: number;
 }
+
+/** Image Editor → Blend → Face restore (electron/ipc/blend.ipc.ts). Paths relative to sourceFolder. */
+export interface FaceLayerRequest {
+  sourceFolder: string;
+  /** Photo whose face is used (the original). */
+  sourceRel: string;
+  /** Photo that receives it (the one below, e.g. the AI version). */
+  targetRel: string;
+  feather?: number; toneMatch?: number; expand?: number; maskTop?: number; pad?: number;
+}
+export interface FaceLayerResult {
+  ok: boolean;
+  error?: string;
+  /** The new face-patch layer file (under .pebble_work/). */
+  record?: import('./pebble.types').ImageRecord;
+  /** Patch box in the target photo's pixels. */
+  box?: { x: number; y: number; width: number; height: number };
+  targetWidth?: number;
+  targetHeight?: number;
+  /** Feathered face mask for the patch (alpha = keep), for the layer's erase mask. */
+  maskDataUrl?: string;
+  residualPx?: number; rotationDeg?: number; scale?: number;
+}
+export interface AiEditRequest { sourceFolder: string; rel: string; prompt: string }
+export interface AiEditResult { ok: boolean; error?: string; record?: import('./pebble.types').ImageRecord; elapsedMs?: number; note?: string }
 
 export interface EnhanceJobRequest {
   folder: string;

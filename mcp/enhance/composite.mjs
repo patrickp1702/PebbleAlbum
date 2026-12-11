@@ -304,3 +304,115 @@ export async function compositeFace({ sourcePath, sourceFace, variantPath, varia
     faceBox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
   };
 }
+
+/**
+ * Image Editor "Face restore": instead of baking the face into the target (compositeFace),
+ * build an EDITABLE layer — the source photo warped onto the target's face position and
+ * tone-matched, cropped to a padded box around the face — plus a feathered face MASK for
+ * that box (alpha = keep). The editor adds the patch as a photo layer and uses the mask as
+ * its non-destructive erase mask, so the Erase / Restore brush can trim or extend the
+ * face (hair, neck…) afterwards, and opacity / blend mode still apply.
+ *
+ * @param {object} o
+ * @param {string} o.sourcePath  photo whose face is used (the ORIGINAL)
+ * @param {{landmarks:number[][], width:number, height:number}} o.sourceFace  upright landmarks + dims
+ * @param {string} o.targetPath  photo that receives the face (the AI version)
+ * @param {{landmarks:number[][]}} o.targetFace  target landmarks (target pixel space)
+ * @param {number} [o.pad=0.9]   extra box around the face, × face width on each side
+ * @returns {Promise<{patch:Buffer, mask:Buffer, box:{x:number,y:number,width:number,height:number}, targetWidth:number, targetHeight:number, residualPx:number, scale:number, rotationDeg:number}>}
+ */
+export async function faceLayer({ sourcePath, sourceFace, targetPath, targetFace, feather = 0.14, toneMatch = 0.85, expand = 1.08, maskTop = 0.4, pad = 0.9 }) {
+  const { data: tdata, info: tinfo } = await sharp(targetPath).rotate().removeAlpha().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const W = tinfo.width; const H = tinfo.height;
+  const dstPts = fivePoints(targetFace.landmarks);
+  const { data: sdata, info: sinfo } = await sharp(sourcePath).rotate().resize(sourceFace.width, sourceFace.height, { fit: 'fill' }).removeAlpha().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const SW = sinfo.width; const SH = sinfo.height;
+  const T = similarityTransform(fivePoints(sourceFace.landmarks), dstPts);
+  const det = T.a * T.a + T.b * T.b;
+  const ia = T.a / det; const ib = T.b / det;
+
+  // Patch box: the target face box grown by `pad` × face width on every side.
+  let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+  for (const [x, y] of targetFace.landmarks) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+  const fw = maxX - minX; const fh = maxY - minY;
+  const bx = Math.max(0, Math.floor(minX - pad * fw)); const by = Math.max(0, Math.floor(minY - pad * 1.2 * fh));
+  const bw = Math.max(1, Math.min(W, Math.ceil(maxX + pad * fw)) - bx); const bh = Math.max(1, Math.min(H, Math.ceil(maxY + pad * fh)) - by);
+
+  // Feathered face mask in target space, re-cut to the patch box.
+  const fm = featheredFaceMask(targetFace.landmarks, W, H, { feather, expand, maskTop });
+  const maskAt = (x, y) => {
+    const mx = x - fm.bx; const my = y - fm.by;
+    return mx >= 0 && my >= 0 && mx < fm.bw && my < fm.bh ? fm.mask[my * fm.bw + mx] : 0;
+  };
+
+  const n = bw * bh;
+  const rgb = new Float32Array(n * 3);
+  const valid = new Uint8Array(n);
+  for (let y = 0; y < bh; y += 1) {
+    for (let x = 0; x < bw; x += 1) {
+      const qx = bx + x + 0.5 - T.tx; const qy = by + y + 0.5 - T.ty;
+      const px = ia * qx + ib * qy - 0.5; const py = -ib * qx + ia * qy - 0.5;
+      if (px < 0 || py < 0 || px > SW - 1 || py > SH - 1) continue;
+      const x0 = Math.floor(px); const y0 = Math.floor(py);
+      const x1 = Math.min(SW - 1, x0 + 1); const y1 = Math.min(SH - 1, y0 + 1);
+      const fx = px - x0; const fy = py - y0;
+      const o00 = (y0 * SW + x0) * 4; const o10 = (y0 * SW + x1) * 4; const o01 = (y1 * SW + x0) * 4; const o11 = (y1 * SW + x1) * 4;
+      const i = y * bw + x;
+      for (let c = 0; c < 3; c += 1) {
+        const top = sdata[o00 + c] * (1 - fx) + sdata[o10 + c] * fx;
+        const bot = sdata[o01 + c] * (1 - fx) + sdata[o11 + c] * fx;
+        rgb[i * 3 + c] = top * (1 - fy) + bot * fy;
+      }
+      valid[i] = 1;
+    }
+  }
+
+  // Reinhard Lab transfer, statistics over the face (mask > 0.5) only.
+  const tmp = [0, 0, 0];
+  const sSum = [0, 0, 0]; const sSq = [0, 0, 0]; const vSum = [0, 0, 0]; const vSq = [0, 0, 0]; let cnt = 0;
+  for (let y = 0; y < bh; y += 1) {
+    for (let x = 0; x < bw; x += 1) {
+      const i = y * bw + x;
+      if (!valid[i] || maskAt(bx + x, by + y) <= 0.5) continue;
+      rgbToLab(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], tmp);
+      for (let c = 0; c < 3; c += 1) { sSum[c] += tmp[c]; sSq[c] += tmp[c] * tmp[c]; }
+      const vo = ((by + y) * W + bx + x) * 4;
+      rgbToLab(tdata[vo], tdata[vo + 1], tdata[vo + 2], tmp);
+      for (let c = 0; c < 3; c += 1) { vSum[c] += tmp[c]; vSq[c] += tmp[c] * tmp[c]; }
+      cnt += 1;
+    }
+  }
+  const tm = Math.max(0, Math.min(1, toneMatch));
+  const doTone = cnt > 16 && tm > 0;
+  const muS = [0, 0, 0]; const muV = [0, 0, 0]; const ratio = [1, 1, 1];
+  if (doTone) {
+    for (let c = 0; c < 3; c += 1) {
+      muS[c] = sSum[c] / cnt; muV[c] = vSum[c] / cnt;
+      const sdS = Math.sqrt(Math.max(1e-6, sSq[c] / cnt - muS[c] ** 2));
+      const sdV = Math.sqrt(Math.max(1e-6, vSq[c] / cnt - muV[c] ** 2));
+      ratio[c] = Math.max(0.7, Math.min(1.4, sdV / sdS));
+    }
+  }
+  const patch = Buffer.alloc(n * 4);
+  const mask = Buffer.alloc(n * 4);
+  for (let y = 0; y < bh; y += 1) {
+    for (let x = 0; x < bw; x += 1) {
+      const i = y * bw + x;
+      if (!valid[i]) continue;
+      let r = rgb[i * 3]; let g = rgb[i * 3 + 1]; let b = rgb[i * 3 + 2];
+      if (doTone) {
+        rgbToLab(r, g, b, tmp);
+        labToRgb((tmp[0] - muS[0]) * ratio[0] + muV[0], (tmp[1] - muS[1]) * ratio[1] + muV[1], (tmp[2] - muS[2]) * ratio[2] + muV[2], tmp);
+        r = r * (1 - tm) + tmp[0] * tm; g = g * (1 - tm) + tmp[1] * tm; b = b * (1 - tm) + tmp[2] * tm;
+      }
+      patch[i * 4] = Math.round(r); patch[i * 4 + 1] = Math.round(g); patch[i * 4 + 2] = Math.round(b); patch[i * 4 + 3] = 255;
+      mask[i * 4 + 3] = Math.round(maskAt(bx + x, by + y) * 255);
+    }
+  }
+  return {
+    patch: await sharp(patch, { raw: { width: bw, height: bh, channels: 4 } }).png().toBuffer(),
+    mask: await sharp(mask, { raw: { width: bw, height: bh, channels: 4 } }).png().toBuffer(),
+    box: { x: bx, y: by, width: bw, height: bh }, targetWidth: W, targetHeight: H,
+    residualPx: Math.round(T.residual * 100) / 100, scale: Math.round(T.scale * 1000) / 1000, rotationDeg: Math.round(T.rotationDeg * 100) / 100,
+  };
+}

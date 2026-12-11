@@ -3,7 +3,7 @@
  * PropertiesPanel.vue — Context panel for the selected image. PicsArt-style
  * editing surface: Move (transform) · Adjust (light/colour/detail sliders,
  * live) · Filters (preset thumbnails on YOUR photo + strength) · Frame
- * (borders + shape masks) · Shadow · Caption. Every change marks the project
+ * (borders + shape masks) · Shadow · Caption · Blend (BlendPanel). Every change marks the project
  * dirty (→ autosave). Slider edits apply IN PLACE on the canvas (no rebuild).
  */
 import { ref, computed, watch } from 'vue';
@@ -23,6 +23,7 @@ import { useHistoryStore } from '@/stores/historyStore';
 import { BORDER_FRAME_GROUPS } from '@/engine/borderFrames';
 import { borderFramePreview, FRAME_PREVIEW_ASPECT } from '@/engine/decoPreview';
 import CollapsibleSection from '@/components/ui/CollapsibleSection.vue';
+import BlendPanel from '@/components/editor/BlendPanel.vue';
 import HoverPreview from '@/components/ui/HoverPreview.vue';
 import { useCollapseState } from '@/components/ui/useCollapseState';
 import { useHoverPreview } from '@/components/ui/useHoverPreview';
@@ -41,7 +42,7 @@ const frameGroups = useCollapseState('frameStyleCollapsed');
 const rootEl = ref<HTMLElement | null>(null);
 const framePreview = useHoverPreview((id) => borderFramePreview(
   id, img.value?.border?.color || project.theme?.colors.accent || '#B8945A', project.theme?.colors.background || '#FFFFFF'));
-const tab = ref<'transform' | 'adjust' | 'filters' | 'border' | 'shadow' | 'caption'>('transform');
+const tab = ref<'transform' | 'adjust' | 'filters' | 'border' | 'shadow' | 'caption' | 'blend'>('transform');
 const TABS = [
   { id: 'transform', label: 'Move', icon: 'move' },
   { id: 'adjust', label: 'Adjust', icon: 'sliders' },
@@ -49,7 +50,13 @@ const TABS = [
   { id: 'border', label: 'Frame', icon: 'frame' },
   { id: 'shadow', label: 'Shadow', icon: 'shadow' },
   { id: 'caption', label: 'Caption', icon: 'caption' },
+  { id: 'blend', label: 'Blend', icon: 'layers' },
 ] as const;
+// Another view (e.g. Pixart opened from AI Enhance) can ask for a tab.
+watch(() => editor.propertiesTabRequest, (t) => {
+  if (t && TABS.some((x) => x.id === t)) tab.value = t as typeof tab.value;
+  if (t) editor.propertiesTabRequest = null;
+}, { immediate: true });
 // Option lists for the segmented controls (presentation only).
 const FIT_OPTIONS = [{ value: 'cover', label: 'Fill frame' }, { value: 'contain', label: 'Fit whole' }] as const;
 const BORDER_KINDS = [{ value: 'line', label: 'Line' }, { value: 'frame', label: 'Decorative frame' }] as const;
@@ -365,6 +372,9 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
                         : 'Apply a filter or adjustment first, then brush it on or off parts of the photo.' }}
         </p>
       </section>
+
+      <!-- Blend: modes, paint in/out, align, face restore, AI edit -->
+      <BlendPanel v-if="tab === 'blend'" />
 
       <!-- Move / Transform -->
       <template v-if="tab === 'transform'">

@@ -121,6 +121,8 @@ export const useEditorStore = defineStore('editor', () => {
 
   /** While true, the canvas temporarily shows images WITHOUT effects (hold-to-compare). */
   const compareOriginal = ref(false);
+  /** Ask PropertiesPanel to switch to a tab (e.g. 'blend'); it clears the request. */
+  const propertiesTabRequest = ref<string | null>(null);
 
   /** Open Cutout Studio for a source photo (optionally bound to a page image).
    *  `mode` 'filter' opens the same brush studio as the Filter brush (edits
@@ -168,7 +170,7 @@ export const useEditorStore = defineStore('editor', () => {
   return {
     canvasRevision, requestRender, selectionRequest, requestSelect, propertiesOpen,
     liveUpdateRequest, requestLiveUpdate,
-    effectsUpdateRequest, requestEffectsUpdate, compareOriginal,
+    effectsUpdateRequest, requestEffectsUpdate, compareOriginal, propertiesTabRequest,
     cutoutRequest, openCutout, closeCutout, setEraseMask, setFilterMask,
     activePageIndex, selectedObjectId, selectedType, selectedIds, zoom, tool, bottomPanel,
     cropMode, cropImageId, guides, crossDrag, isAnimatingPageTurn, hasSelection, zoomPercent,

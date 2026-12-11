@@ -1,0 +1,107 @@
+/**
+ * blend.ipc.ts — heavy helpers for the Image Editor's Blend tab (PropertiesPanel).
+ * -----------------------------------------------------------------------------
+ *  • editor:faceLayer — "Face restore": the selected photo's face, aligned (5-point
+ *    similarity) and skin-tone matched onto the photo below it, as a NEW layer file
+ *    `<sourceFolder>/.pebble_work/<stem>__face_<ts>.png` + a feathered face mask
+ *    (alpha = keep) that the editor uses as that layer's erase mask. Runs
+ *    mcp/enhance/faceLayerCli.mjs in a child process (Electron as Node) because
+ *    face detection is CPU-heavy and must not stall the UI.
+ *  • editor:aiEdit — send one photo + a prompt to the saved Image API / MCP tool
+ *    (same provider as AI Enhance) and get the result back as a new layer file
+ *    `<sourceFolder>/.pebble_work/<stem>__aiedit_<ts>.<ext>`.
+ * `.pebble_work/` is skipped by album folder scans (folder.ipc.ts).
+ */
+import { ipcMain, app } from 'electron';
+import { spawn } from 'node:child_process';
+import { promises as fs, existsSync } from 'node:fs';
+import path from 'node:path';
+import sharp from 'sharp';
+import { buildImageRecord } from './folder.ipc';
+import { pebbleRoot } from './project.ipc';
+import { readProviderConfig } from '../../mcp/enhance/providerConfig';
+import { generateImage } from '../../mcp/enhance/providers';
+import { stemOf } from '../../mcp/enhance/aiFiles';
+import type { FaceLayerRequest, FaceLayerResult, AiEditRequest, AiEditResult } from '../../src/types/ipc.types';
+
+const WORK_DIR = '.pebble_work';
+
+function cliPath(): string {
+  const candidates = [
+    path.join(app.getAppPath(), 'mcp', 'enhance', 'faceLayerCli.mjs'),
+    path.join(process.resourcesPath || '', 'mcp', 'enhance', 'faceLayerCli.mjs'),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? candidates[0];
+}
+
+/** Resolve a project-relative path strictly inside the folder. */
+function inside(folder: string, rel: string): string {
+  const root = path.resolve(folder);
+  const abs = path.resolve(root, rel);
+  if (abs !== root && !abs.startsWith(root + path.sep)) throw new Error('Refused: path outside the photo folder.');
+  return abs;
+}
+
+function runCli(args: Record<string, unknown>, timeoutMs = 120_000): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath(), JSON.stringify(args)], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEBBLE_APP_ROOT: app.getAppPath() },
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    let out = ''; let err = '';
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Face restore took too long (timed out).')); }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('exit', () => {
+      clearTimeout(timer);
+      const line = out.split('\n').reverse().find((l) => l.startsWith('@@RESULT '));
+      if (!line) { reject(new Error(`Face restore failed${err ? `: ${err.trim().split('\n').slice(-2).join(' ')}` : '.'}`)); return; }
+      try { resolve(JSON.parse(line.slice(9))); } catch { reject(new Error('Face restore returned an unreadable result.')); }
+    });
+  });
+}
+
+export function registerBlendIpc(): void {
+  ipcMain.handle('editor:faceLayer', async (_e, req: FaceLayerRequest): Promise<FaceLayerResult> => {
+    const folder = path.resolve(req.sourceFolder);
+    const sourcePath = inside(folder, req.sourceRel);
+    const targetPath = inside(folder, req.targetRel);
+    const rel = `${WORK_DIR}/${stemOf(req.sourceRel)}__face_${Date.now()}.png`;
+    const outPath = inside(folder, rel);
+    const r = await runCli({ sourcePath, targetPath, outPath, feather: req.feather, toneMatch: req.toneMatch, expand: req.expand, maskTop: req.maskTop, pad: req.pad });
+    if (!r.ok) return { ok: false, error: String(r.error || 'Face restore failed.') };
+    const record = await buildImageRecord(folder, outPath);
+    record.relativePath = rel;
+    return {
+      ok: true, record, box: r.box as FaceLayerResult['box'], targetWidth: Number(r.targetWidth), targetHeight: Number(r.targetHeight),
+      maskDataUrl: `data:image/png;base64,${r.maskPng as string}`, residualPx: Number(r.residualPx), rotationDeg: Number(r.rotationDeg), scale: Number(r.scale),
+    };
+  });
+
+  ipcMain.handle('editor:aiEdit', async (_e, req: AiEditRequest): Promise<AiEditResult> => {
+    const t0 = Date.now();
+    try {
+      if (!String(req.prompt || '').trim()) return { ok: false, error: 'Describe the change first.' };
+      const cfg = await readProviderConfig(pebbleRoot());
+      if (!cfg) return { ok: false, error: 'No Image API saved — set one up in AI Enhance (Image API card).' };
+      const folder = path.resolve(req.sourceFolder);
+      const src = inside(folder, req.rel);
+      const mime = cfg.provider === 'gemini' || cfg.provider === 'mcp' ? 'image/jpeg' : 'image/png';
+      let pipe = sharp(src).rotate().resize(2048, 2048, { fit: 'inside', withoutEnlargement: true }).removeAlpha();
+      pipe = mime === 'image/jpeg' ? pipe.jpeg({ quality: 92 }) : pipe.png();
+      const gen = await generateImage(cfg, { image: await pipe.toBuffer(), mime, prompt: req.prompt.trim() }, { home: pebbleRoot() });
+      const ext = /jpe?g/i.test(gen.mime) ? 'jpg' : /webp/i.test(gen.mime) ? 'webp' : 'png';
+      const rel = `${WORK_DIR}/${stemOf(req.rel)}__aiedit_${Date.now()}.${ext}`;
+      const abs = inside(folder, rel);
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, gen.buffer);
+      const record = await buildImageRecord(folder, abs);
+      record.relativePath = rel;
+      return { ok: true, record, elapsedMs: Date.now() - t0, note: gen.note };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message || String(e), elapsedMs: Date.now() - t0 };
+    }
+  });
+}

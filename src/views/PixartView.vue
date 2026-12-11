@@ -28,13 +28,21 @@
  * workspace is `meta.sourceFolder`). Edits live only in memory — kept until the
  * user leaves Pixart or opens another photo (no session-resume file in v1).
  *
+ * **From AI Enhance** (`/pixart?folder=…&source=<photo>&base=<ai version>`): the
+ * page is built in the PHOTO folder itself (sourceFolder = that folder) with the AI
+ * version as the base and the original on top — aligned, with a fully painted-out
+ * erase mask, selected, Blend tab open — so the AI version shows and the original
+ * is ready for Paint in / Face restore. "Save to ai-edited" writes
+ * `<folder>/ai-edited/<stem>__editNN.<png|jpg>`; "‹ AI Enhance" goes back to the
+ * studio's compare window on that photo.
+ *
  * Any album open in the shared project store is stashed on entry and restored on
  * leave — together with ITS undo/redo stacks, so Pixart commands can never be
  * applied to the album (nor album commands to the Pixart page) and the album's
  * history is intact on return.
  */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
 import { v4 as uuid } from 'uuid';
 import { useAppStore } from '@/stores/appStore';
 import { useProjectStore, createDefaultMeta } from '@/stores/projectStore';
@@ -59,6 +67,7 @@ import PagePanel from '@/components/editor/PagePanel.vue';
 import CutoutEditor from '@/components/editor/CutoutEditor.vue';
 
 const router = useRouter();
+const route = useRoute();
 const app = useAppStore();
 const project = useProjectStore();
 const editor = useEditorStore();
@@ -88,6 +97,11 @@ function openPageTab(t: 'proverb' | 'design') {
   editor.requestRender();
   pageTab.value = t;
 }
+
+/** Opened from AI Enhance: the photo folder, the original and the AI version used as base. */
+const enhanceCtx = ref<{ folder: string; source: string; base: string | null } | null>(null);
+const lastSaved = ref<string | null>(null);
+const saveFormat = ref<'png' | 'jpg'>('png');
 
 const sizeLabel = computed(() => (project.meta ? `${project.meta.albumWidth} × ${project.meta.albumHeight}px` : ''));
 
@@ -191,6 +205,77 @@ async function openPhoto() {
   } finally { opening.value = false; }
 }
 
+/** A fully transparent erase mask (photo hidden until painted in), ≤ 2048 px. */
+function emptyMaskDataUrl(rec: ImageRecord | undefined): string {
+  const w0 = rec?.width || 2048; const h0 = rec?.height || 2048;
+  const k = Math.min(1, 2048 / Math.max(w0, h0));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w0 * k)); c.height = Math.max(1, Math.round(h0 * k));
+  return c.toDataURL('image/png');
+}
+
+/** AI Enhance → "Open in Image Editor": AI version as the base, the original on top. */
+async function openFromEnhance(folder: string, source: string, base: string | null) {
+  opening.value = true;
+  try {
+    const rels = base ? [base, source] : [source];
+    const recs = await window.pebble.enhanceRecords(folder, rels);
+    if (recs.length < rels.length) throw new Error('Could not read the photos (moved or deleted?).');
+    build(recs, folder);
+    enhanceCtx.value = { folder, source, base };
+    baseName.value = source.split('/').pop() || source;
+    if (!base) return;
+    const page = project.pages[0]; const meta = project.meta;
+    const orig = page?.images.find((i) => i.id !== baseId.value);
+    if (!page || !meta || !orig) return;
+    // Same box as the base when the framing matches (AI versions keep it), else fit inside.
+    const rec = recs[1]; const W = meta.albumWidth; const H = meta.albumHeight;
+    const ar = rec.width && rec.height ? rec.width / rec.height : W / H;
+    let w = W; let h = H;
+    if (Math.abs(ar - W / H) > 0.02) { if (ar > W / H) h = W / ar; else w = H * ar; }
+    orig.position = { ...orig.position, x: (W - w) / 2, y: (H - h) / 2, width: w, height: h, rotation: 0 };
+    const { relativePath } = await window.pebble.saveEraseMask(folder, orig.id, emptyMaskDataUrl(rec), 'erase');
+    orig.eraseMask = relativePath;
+    project.dirty = false;
+    editor.requestRender();
+    editor.propertiesTabRequest = 'blend';
+    setTimeout(() => editor.requestSelect(orig.id, true), 150);
+    app.toast('The original is on top, painted out. Blend → Paint in, or Face restore.', 'info', 5000);
+  } catch (e) {
+    app.toast(`Couldn't open in the Image Editor: ${(e as Error).message || e}`, 'error', 6000);
+  } finally { opening.value = false; }
+}
+
+/** PNG data URL → JPEG (white behind transparency) for the standalone Save image. */
+async function toJpeg(dataUrl: string, quality = 0.92): Promise<string> {
+  const img = new Image();
+  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = dataUrl; });
+  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const ctx = c.getContext('2d')!; ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0);
+  return c.toDataURL('image/jpeg', quality);
+}
+
+async function saveToEnhance() {
+  const ctx = enhanceCtx.value; const page = project.pages[0];
+  if (!ctx || !page || !project.meta || !project.theme || saving.value) return;
+  saving.value = true;
+  try {
+    const dataUrl = await renderPageStatic(page, project.meta, project.theme, reader, 1);
+    const saved = await window.pebble.enhanceSaveEdited(ctx.folder, ctx.source, dataUrl, { from: ctx.base ?? ctx.source, format: saveFormat.value, quality: 92 });
+    lastSaved.value = saved.relativePath;
+    project.dirty = false;
+    app.toast(`Saved ${saved.relativePath}`, 'success', 4000);
+  } catch (e) { app.toast(`Save failed: ${(e as Error).message}`, 'error'); }
+  finally { saving.value = false; }
+}
+
+function backToEnhance() {
+  const ctx = enhanceCtx.value;
+  // eslint-disable-next-line no-alert
+  if (project.dirty && !window.confirm('Go back without saving? Your changes in the editor will be discarded.')) return;
+  void router.push({ path: '/enhance', query: { from: 'pixart', photo: ctx?.source ?? '', ...(lastSaved.value || ctx?.base ? { show: lastSaved.value ?? ctx?.base ?? '' } : {}) } });
+}
+
 /** Full-resolution source for export (registry absolutePath; never the thumbnail). */
 function reader(filename: string): Promise<string> {
   const rec = project.images.find((r) => r.relativePath === filename);
@@ -202,9 +287,10 @@ async function saveImage() {
   if (!page || !project.meta || !project.theme || saving.value) return;
   saving.value = true;
   try {
-    const dataUrl = await renderPageStatic(page, project.meta, project.theme, reader, 1);
+    let dataUrl = await renderPageStatic(page, project.meta, project.theme, reader, 1);
+    if (saveFormat.value === 'jpg') dataUrl = await toJpeg(dataUrl);
     const stem = (baseName.value.replace(/\.[^.]+$/, '') || 'photo').replace(/[^a-z0-9_\- ]/gi, '');
-    const saved = await window.pebble.saveImage(dataUrl, `${stem || 'photo'}_pixart.png`);
+    const saved = await window.pebble.saveImage(dataUrl, `${stem || 'photo'}_pixart.${saveFormat.value}`);
     if (saved) app.toast(`Saved ${saved}`, 'success', 4000);
   } catch (e) { app.toast(`Save failed: ${(e as Error).message}`, 'error'); }
   finally { saving.value = false; }
@@ -212,6 +298,7 @@ async function saveImage() {
 
 /** ‹ Home — edits only live in memory, so ask before dropping an edited photo. */
 function goHome() {
+  if (enhanceCtx.value) { backToEnhance(); return; }
   // eslint-disable-next-line no-alert
   if (phase.value === 'edit' && project.dirty && !window.confirm('Leave Pixart? Your current edit will be discarded — save the image first to keep it.')) return;
   void router.push('/');
@@ -279,6 +366,8 @@ function restoreStashed() {
 
 onMounted(() => {
   window.addEventListener('keydown', onKey);
+  const q = route.query;
+  if (typeof q.folder === 'string' && typeof q.source === 'string') void openFromEnhance(q.folder, q.source, typeof q.base === 'string' ? q.base : null);
   void ensureWorkspace().catch(() => {});
 });
 onBeforeUnmount(() => {
@@ -312,8 +401,8 @@ onBeforeUnmount(() => {
     <!-- ─────────────────────────── EDIT PHASE ──────────────────────────── -->
     <template v-else>
       <header class="pa-topbar">
-        <AppIconButton icon="home" label="Back to home" @click="goHome" />
-        <span class="font-semibold">Pixart</span>
+        <AppIconButton :icon="enhanceCtx ? 'chevron-left' : 'home'" :label="enhanceCtx ? 'Back to AI Enhance' : 'Back to home'" @click="goHome" />
+        <span class="font-semibold">{{ enhanceCtx ? 'Image Editor' : 'Pixart' }}</span>
         <span class="text-pebble-text-dim text-xs truncate max-w-[16rem]" :title="baseName">{{ baseName }} · {{ sizeLabel }}</span>
 
         <div class="flex items-center ml-3">
@@ -331,9 +420,15 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex-1" />
-        <AppButton size="sm" variant="ghost" icon="folder" :disabled="opening"
+        <AppButton v-if="!enhanceCtx" size="sm" variant="ghost" icon="folder" :disabled="opening"
                    title="Open a different photo (asks before discarding this edit)" @click="openPhoto">Open another…</AppButton>
-        <AppButton size="sm" icon="download" :disabled="saving" title="Save as a full-resolution PNG" @click="saveImage">{{ saving ? 'Saving…' : 'Save image' }}</AppButton>
+        <AppButton v-else size="sm" variant="ghost" icon="chevron-left" title="Back to the AI Enhance compare window" @click="backToEnhance">AI Enhance</AppButton>
+        <select v-model="saveFormat" class="pa-input !h-8 !py-0 w-20 text-xs" title="File format">
+          <option value="png">PNG</option><option value="jpg">JPG</option>
+        </select>
+        <AppButton v-if="enhanceCtx" size="sm" icon="save" :disabled="saving" title="Save the result into the photo folder's ai-edited/ (photo__edit01…)" @click="saveToEnhance">{{ saving ? 'Saving…' : 'Save to ai-edited' }}</AppButton>
+        <AppButton v-if="enhanceCtx" size="sm" variant="ghost" icon="download" :disabled="saving" title="Save a copy anywhere" @click="saveImage">Save as…</AppButton>
+        <AppButton v-else size="sm" icon="download" :disabled="saving" title="Save at full resolution" @click="saveImage">{{ saving ? 'Saving…' : 'Save image' }}</AppButton>
       </header>
 
       <div class="flex-1 flex min-h-0">

@@ -19,7 +19,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: T): void }>();
 <template>
   <nav class="flex border-b border-pebble-border shrink-0" role="tablist">
     <button v-for="t in tabs" :key="t.id" type="button" role="tab" :aria-selected="modelValue === t.id"
-            :class="['pa-tab', stacked ? 'flex-1 flex-col !gap-1 !h-[52px] !px-1 !text-2xs' : '', modelValue === t.id ? 'is-active' : '']"
+            :class="['pa-tab', stacked ? 'flex-1 flex-col !gap-1 !h-[52px] !px-0 !text-2xs' : '', modelValue === t.id ? 'is-active' : '']"
             @click="emit('update:modelValue', t.id)">
       <AppIcon v-if="t.icon" :name="t.icon" :size="stacked ? 17 : 15"
                :class="modelValue === t.id ? 'text-pebble-accent-soft' : ''" />

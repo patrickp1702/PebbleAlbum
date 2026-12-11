@@ -1,0 +1,282 @@
+<script setup lang="ts">
+/**
+ * BlendPanel.vue — the "Blend" tab of PropertiesPanel (selected photo layer).
+ *
+ * Works in every editor that uses PropertiesPanel (Pixart / Image Editor, album
+ * editor, collage), on the selected photo and the photo directly BELOW it:
+ *  • Blend mode + opacity + send to back — how this layer mixes with what is below.
+ *  • Align to the photo below (same box) · Swap order.
+ *  • Face restore — this photo's face, aligned (5 landmarks) and skin-tone matched
+ *    onto the photo below, added as a NEW layer with a soft face mask (refine it
+ *    with Erase / Restore); this layer moves to the back. One undo step.
+ *  • Paint in / paint out — reveal this layer only where you brush (Restore brush
+ *    on a fully-hidden mask), or brush parts away.
+ *  • AI edit — this photo + a prompt to the saved Image API / MCP tool (the same
+ *    provider as AI Enhance), result added as a new layer on top, same box.
+ * Heavy work runs in the main process (electron/ipc/blend.ipc.ts).
+ */
+import { ref, computed } from 'vue';
+import { v4 as uuid } from 'uuid';
+import { useProjectStore } from '@/stores/projectStore';
+import { useEditorStore } from '@/stores/editorStore';
+import { useHistoryStore } from '@/stores/historyStore';
+import { useAppStore } from '@/stores/appStore';
+import { computeImagePlacement } from '@/engine/pageRenderer';
+import { defaultEffects } from '@/engine/collageComposer';
+import AppSlider from '@/components/ui/AppSlider.vue';
+import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import type { AlbumPage, ImageBlendMode, ImageRecord, PageImage } from '@shared/pebble.types';
+
+const project = useProjectStore();
+const editor = useEditorStore();
+const history = useHistoryStore();
+const app = useAppStore();
+
+const sel = computed(() => (editor.selectedObjectId ? project.findImage(editor.selectedObjectId) : null));
+const img = computed(() => sel.value?.image ?? null);
+const page = computed<AlbumPage | null>(() => sel.value?.page ?? null);
+const folder = computed(() => project.meta?.sourceFolder ?? '');
+const recOf = (pi: PageImage): ImageRecord | undefined => project.images.find((r) => r.relativePath === pi.filename);
+
+/** The visible photo directly below the selected one (highest zIndex under it). */
+const below = computed<PageImage | null>(() => {
+  const pi = img.value; const pg = page.value;
+  if (!pi || !pg) return null;
+  return [...pg.images].filter((i) => i.id !== pi.id && i.visible !== false && i.zIndex <= pi.zIndex)
+    .sort((a, b) => b.zIndex - a.zIndex)[0] ?? null;
+});
+const belowName = computed(() => (below.value ? below.value.filename.split('/').pop() : ''));
+
+const MODES: { value: ImageBlendMode; label: string; hint: string }[] = [
+  { value: 'normal', label: 'Normal', hint: 'Covers what is below' },
+  { value: 'multiply', label: 'Multiply', hint: 'Darkens — whites disappear' },
+  { value: 'screen', label: 'Screen', hint: 'Lightens — blacks disappear' },
+  { value: 'overlay', label: 'Overlay', hint: 'Contrast mix' },
+  { value: 'soft-light', label: 'Soft light', hint: 'Gentle contrast mix' },
+  { value: 'hard-light', label: 'Hard light', hint: 'Strong contrast mix' },
+  { value: 'darken', label: 'Darken', hint: 'Keeps the darker pixel' },
+  { value: 'lighten', label: 'Lighten', hint: 'Keeps the lighter pixel' },
+  { value: 'color-dodge', label: 'Colour dodge', hint: 'Bright glow' },
+  { value: 'color-burn', label: 'Colour burn', hint: 'Deep burn' },
+  { value: 'difference', label: 'Difference', hint: 'Shows what changed' },
+  { value: 'exclusion', label: 'Exclusion', hint: 'Softer difference' },
+  { value: 'hue', label: 'Hue', hint: 'Hue of this layer only' },
+  { value: 'saturation', label: 'Saturation', hint: 'Saturation of this layer only' },
+  { value: 'color', label: 'Colour', hint: 'Colour of this layer, light of below' },
+  { value: 'luminosity', label: 'Luminosity', hint: 'Light of this layer, colour of below' },
+];
+
+/** One undoable change of a layer's fields. */
+function change(pi: PageImage, next: Partial<PageImage>, description: string) {
+  const prev: Partial<PageImage> = {};
+  for (const k of Object.keys(next) as (keyof PageImage)[]) (prev as Record<string, unknown>)[k] = JSON.parse(JSON.stringify(pi[k] ?? null));
+  const apply = (v: Partial<PageImage>) => {
+    for (const [k, val] of Object.entries(v)) {
+      if (val === null || val === undefined) delete (pi as unknown as Record<string, unknown>)[k];
+      else (pi as unknown as Record<string, unknown>)[k] = JSON.parse(JSON.stringify(val));
+    }
+    project.markDirty(); editor.requestRender();
+  };
+  history.run({ type: 'blend', description, execute: () => apply(next), undo: () => apply(prev) });
+}
+function setMode(m: ImageBlendMode) { if (img.value) change(img.value, { blendMode: m === 'normal' ? undefined : m }, `Blend: ${m}`); }
+let opTimer: ReturnType<typeof setTimeout> | null = null;
+function setOpacity(v: number) {
+  const pi = img.value; if (!pi) return;
+  pi.opacity = v / 100; project.markDirty();
+  editor.requestLiveUpdate(pi.id);
+  if (opTimer) clearTimeout(opTimer);
+  opTimer = setTimeout(() => editor.requestRender(), 250);
+}
+/** Send a layer to the very back (behind everything) — "hidden" but still in Layers, alignment kept. */
+function sendToBack(pi: PageImage) {
+  const pg = page.value; if (!pg) return;
+  const minZ = Math.min(...pg.images.map((i) => i.zIndex));
+  if (pi.zIndex <= minZ && pg.images.filter((i) => i.zIndex === minZ).length === 1) return;
+  change(pi, { zIndex: minZ - 1 }, 'Send layer to back');
+}
+
+/** Display box of a layer on the page (un-clipped, rotation ignored). */
+function boxOf(pi: PageImage) {
+  const r = recOf(pi);
+  const w = r?.width || pi.position.width; const h = r?.height || pi.position.height;
+  const { scale, left, top } = computeImagePlacement(pi, w, h);
+  return { x: left, y: top, width: w * Math.abs(scale), height: h * Math.abs(scale), w, h, scale: Math.abs(scale) };
+}
+const canAlign = computed(() => !!img.value && !!below.value && !!img.value.free);
+function alignToBelow() {
+  const pi = img.value; const b = below.value; if (!pi || !b) return;
+  const bb = boxOf(b); const rec = recOf(pi);
+  const ar = rec?.width && rec?.height ? rec.width / rec.height : bb.width / bb.height;
+  // Same box when the aspect matches (AI versions keep the framing); else fit inside it.
+  let w = bb.width; let h = bb.height;
+  if (Math.abs(ar - bb.width / bb.height) > 0.02) { if (ar > bb.width / bb.height) h = w / ar; else w = h * ar; }
+  change(pi, { position: { ...pi.position, x: bb.x + (bb.width - w) / 2, y: bb.y + (bb.height - h) / 2, width: w, height: h, rotation: 0 }, manual: true }, 'Align to photo below');
+}
+function swapOrder() {
+  const pi = img.value; const b = below.value; if (!pi || !b) return;
+  const za = pi.zIndex; const zb = b.zIndex;
+  const set = (a: number, c: number) => { pi.zIndex = a; b.zIndex = c; project.markDirty(); editor.requestRender(); };
+  history.run({ type: 'blend', description: 'Swap layer order', execute: () => set(za === zb ? zb - 1 : zb, za), undo: () => set(za, zb) });
+}
+
+// ── Face restore ───────────────────────────────────────────────────────────
+const feather = ref(14);
+const tone = ref(85);
+const faceSize = ref(108);
+const forehead = ref(40);
+const faceBusy = ref(false);
+const showFaceOpts = ref(false);
+const lastFace = ref<{ newId: string; srcId: string } | null>(null);
+/**
+ * One undo step: add `pi` on top; optionally send one layer behind everything (the face
+ * source — kept in Layers with its alignment, unlike "not placed") and drop another
+ * (the face layer a re-run replaces).
+ */
+function addLayer(pi: PageImage, backId: string | null, description: string, removeId: string | null = null) {
+  const pg = page.value!;
+  const back = backId ? pg.images.find((i) => i.id === backId) ?? null : null;
+  const oldZ = back?.zIndex ?? 0;
+  const removed = removeId ? pg.images.find((i) => i.id === removeId) ?? null : null;
+  const sync = (selectId: string | null) => { if (project.project) project.syncUsage(project.project); project.markDirty(); editor.selectObject(selectId); editor.requestRender(); };
+  history.run({
+    type: 'blend', description,
+    execute: () => {
+      pg.images = pg.images.filter((i) => i.id !== removed?.id).concat(pi);
+      if (back) back.zIndex = Math.min(...pg.images.filter((i) => i.id !== back.id).map((i) => i.zIndex)) - 1;
+      sync(pi.id);
+    },
+    undo: () => { pg.images = pg.images.filter((i) => i.id !== pi.id); if (removed) pg.images.push(removed); if (back) back.zIndex = oldZ; sync(back?.id ?? null); },
+  });
+}
+function newFreeLayer(rec: ImageRecord, box: { x: number; y: number; width: number; height: number }, z: number): PageImage {
+  return {
+    id: uuid(), filename: rec.relativePath, slotId: 'free', free: true,
+    position: { x: box.x, y: box.y, width: box.width, height: box.height, rotation: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false },
+    crop: { x: 0, y: 0, width: 1, height: 1 }, parsedLabels: rec.parsedLabels ?? {}, overrides: {}, effects: defaultEffects(),
+    border: null, shadow: null, opacity: 1, zIndex: z, visible: true,
+  };
+}
+function register(rec: ImageRecord) {
+  const reg = project.project?.imageRegistry;
+  if (reg && !reg.some((r) => r.relativePath === rec.relativePath)) reg.push(rec);
+}
+async function faceRestore() {
+  const pi = img.value; const b = below.value; const pg = page.value;
+  if (!pi || !b || !pg || !folder.value || faceBusy.value) return;
+  faceBusy.value = true;
+  try {
+    const r = await window.pebble.editorFaceLayer({
+      sourceFolder: folder.value, sourceRel: pi.filename, targetRel: b.filename,
+      feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
+    });
+    if (!r.ok || !r.record || !r.box || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 6000); return; }
+    const bb = boxOf(b);
+    const k = bb.width / r.targetWidth; // target photo px → page px
+    const top = Math.max(...pg.images.map((i) => i.zIndex)) + 1;
+    register(r.record);
+    const layer = newFreeLayer(r.record, { x: bb.x + r.box.x * k, y: bb.y + r.box.y * k, width: r.box.width * k, height: r.box.height * k }, top);
+    const { relativePath } = await window.pebble.saveEraseMask(folder.value, layer.id, r.maskDataUrl!, 'erase');
+    layer.eraseMask = relativePath;
+    // Re-running with new settings replaces the previous face layer made from this photo.
+    const prev = lastFace.value && lastFace.value.srcId === pi.id ? pg.images.find((i) => i.id === lastFace.value!.newId) : null;
+    addLayer(layer, pi.id, prev ? 'Face restore again' : 'Face restore', prev?.id ?? null);
+    lastFace.value = { newId: layer.id, srcId: pi.id };
+    app.toast(`Face restored${r.residualPx != null ? ` (alignment error ${r.residualPx}px)` : ''} — refine the edge with Erase / restore.`, 'success', 4000);
+  } catch (e) { app.toast(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''), 'error', 6000); }
+  finally { faceBusy.value = false; }
+}
+const faceSource = computed(() => (lastFace.value ? page.value?.images.find((i) => i.id === lastFace.value!.srcId) ?? null : null));
+const isFaceLayer = computed(() => !!img.value && img.value.filename.includes('__face_'));
+
+// ── Paint in / out ─────────────────────────────────────────────────────────
+async function paintIn() {
+  const pi = img.value; if (!pi || !folder.value) return;
+  const rec = recOf(pi);
+  const k = Math.min(1, 2048 / Math.max(rec?.width || 2048, rec?.height || 2048));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round((rec?.width || 2048) * k)); c.height = Math.max(1, Math.round((rec?.height || 2048) * k));
+  const { relativePath } = await window.pebble.saveEraseMask(folder.value, pi.id, c.toDataURL('image/png'), 'erase');
+  editor.setEraseMask(pi, relativePath, 'Hide layer to paint it in');
+  editor.openCutout(pi.filename, pi.id);
+  app.toast('The layer is hidden — choose Restore and paint where it should show.', 'info', 4500);
+}
+function paintOut() { const pi = img.value; if (pi) editor.openCutout(pi.filename, pi.id); }
+
+// ── AI edit ────────────────────────────────────────────────────────────────
+const aiPrompt = ref('');
+const aiBusy = ref(false);
+async function aiEdit() {
+  const pi = img.value; const pg = page.value;
+  if (!pi || !pg || !folder.value || aiBusy.value || !aiPrompt.value.trim()) return;
+  aiBusy.value = true;
+  try {
+    const r = await window.pebble.editorAiEdit({ sourceFolder: folder.value, rel: pi.filename, prompt: aiPrompt.value.trim() });
+    if (!r.ok || !r.record) { app.toast(r.error || 'AI edit failed.', 'error', 7000); return; }
+    register(r.record);
+    const bb = boxOf(pi);
+    const top = Math.max(...pg.images.map((i) => i.zIndex)) + 1;
+    addLayer(newFreeLayer(r.record, { x: bb.x, y: bb.y, width: bb.width, height: bb.height }, top), null, 'AI edit');
+    app.toast(`AI edit added as a new layer${r.elapsedMs ? ` (${Math.round(r.elapsedMs / 1000)} s)` : ''}.`, 'success', 3500);
+  } catch (e) { app.toast(String((e as Error).message || e), 'error', 6000); }
+  finally { aiBusy.value = false; }
+}
+</script>
+
+<template>
+  <div v-if="img" class="space-y-4">
+    <section class="space-y-2">
+      <div class="pa-section">Blend mode</div>
+      <select class="pa-input w-full" :value="img.blendMode ?? 'normal'" @change="setMode(($event.target as HTMLSelectElement).value as ImageBlendMode)">
+        <option v-for="m in MODES" :key="m.value" :value="m.value">{{ m.label }} — {{ m.hint }}</option>
+      </select>
+      <AppSlider label="Opacity" :min="0" :max="100" :reset-to="100" :model-value="Math.round(img.opacity * 100)" unit="%" @update:model-value="setOpacity" />
+      <button type="button" class="pa-btn w-full" title="Put this layer behind everything — it stays in Layers, drag it up there to bring it back" @click="sendToBack(img)">
+        <AppIcon name="arrow-down" :size="14" />Send to back
+      </button>
+    </section>
+
+    <section class="space-y-2">
+      <div class="pa-section">Paint it in or out</div>
+      <div class="flex gap-2">
+        <button type="button" class="pa-btn flex-1" title="Hide this layer, then paint it back only where you want it (Restore brush)" @click="paintIn"><AppIcon name="brush" :size="14" />Paint in</button>
+        <button type="button" class="pa-btn flex-1" title="Brush parts of this layer away (Erase brush) — restore anytime" @click="paintOut"><AppIcon name="eraser" :size="14" />Paint out</button>
+      </div>
+      <p class="pa-hint">Blend two versions by hand: put one on top, then paint where it shows.</p>
+    </section>
+
+    <section class="space-y-2">
+      <div class="pa-section">With the photo below</div>
+      <template v-if="below">
+        <p class="pa-hint truncate" :title="below.filename">Below: <b class="text-pebble-text">{{ belowName }}</b></p>
+        <div class="flex gap-2">
+          <button type="button" class="pa-btn flex-1" :disabled="!canAlign" :title="canAlign ? 'Same position and size as the photo below' : 'Only for photos placed on top (free photos)'" @click="alignToBelow"><AppIcon name="align-center" :size="14" />Align</button>
+          <button type="button" class="pa-btn flex-1" title="Swap this layer with the one below" @click="swapOrder"><AppIcon name="layers" :size="14" />Swap order</button>
+        </div>
+        <AppButton class="w-full" icon="sparkles" :disabled="faceBusy || isFaceLayer"
+                   :title="isFaceLayer ? 'This layer is already a restored face' : 'Put THIS photo\'s face onto the photo below — aligned, skin tone matched, soft edge'"
+                   @click="faceRestore">{{ faceBusy ? 'Finding faces…' : lastFace && faceSource?.id === img.id ? 'Restore face again' : 'Face restore onto photo below' }}</AppButton>
+        <button type="button" class="flex items-center gap-1 text-2xs text-pebble-text-dim hover:text-pebble-text" @click="showFaceOpts = !showFaceOpts">
+          <AppIcon :name="showFaceOpts ? 'chevron-down' : 'chevron-right'" :size="12" />Face options
+        </button>
+        <div v-if="showFaceOpts" class="space-y-1.5 pl-3">
+          <AppSlider label="Soft edge" :min="0" :max="40" :reset-to="14" v-model="feather" unit="%" />
+          <AppSlider label="Skin tone match" :min="0" :max="100" :reset-to="85" v-model="tone" unit="%" />
+          <AppSlider label="Face area" :min="85" :max="150" :reset-to="108" v-model="faceSize" unit="%" />
+          <AppSlider label="Forehead" :min="0" :max="80" :reset-to="40" v-model="forehead" unit="%" />
+          <p class="pa-hint">Change, then “Restore face again” — it replaces the previous face layer.</p>
+        </div>
+        <p class="pa-hint">Needs a face in both photos. The face becomes a new layer with a soft mask (refine it with Erase / restore); this photo moves to the back.</p>
+      </template>
+      <p v-else class="pa-hint">Put this photo on top of another one to align, swap or restore a face.</p>
+    </section>
+
+    <section class="space-y-2">
+      <div class="pa-section">AI edit</div>
+      <textarea v-model="aiPrompt" class="pa-input w-full min-h-[60px] resize-y text-xs" placeholder="e.g. make the sky a dramatic sunset · remove the people in the background" />
+      <AppButton class="w-full" variant="secondary" icon="sparkles" :disabled="aiBusy || !aiPrompt.trim()" @click="aiEdit">{{ aiBusy ? 'Editing… (up to a minute)' : 'AI edit → new layer' }}</AppButton>
+      <p class="pa-hint">Uses the Image API / MCP tool saved in AI Enhance. The result lands on top, same size — blend it with the tools above.</p>
+    </section>
+  </div>
+</template>

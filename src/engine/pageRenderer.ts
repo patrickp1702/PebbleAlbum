@@ -369,6 +369,8 @@ export async function buildImageObject(pi: PageImage, dataUrl: string, maskUrl?:
     flipX: !!position.flipX, flipY: !!position.flipY,
     angle: position.rotation,
     opacity: pi.opacity,
+    // Blend tab: how the photo mixes with what is below ('source-over' = normal).
+    globalCompositeOperation: pi.blendMode && pi.blendMode !== 'normal' ? pi.blendMode : 'source-over',
     originX: 'left',
     originY: 'top',
   });
