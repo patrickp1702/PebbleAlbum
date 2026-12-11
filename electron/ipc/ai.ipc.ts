@@ -67,22 +67,29 @@ Workflow — follow it exactly, keep previews small:
 
 Rules: never alter identity in your prompts; never exceed {{MAX_ATTEMPTS}} generations per photo; previews are deliberately low-res — do not request full-size images; do not touch album pages unless I ask. If an \`enhance_generate\` call times out, do NOT retry blindly: call \`enhance_get_queue\` first — the attempt usually landed and still counts.`;
 
+/** Script path + env the Pebble MCP server needs (shared by the agent config and the
+ *  studio's own in-app runs in enhance.ipc.ts). */
+export function pebbleMcpLaunch(): { serverPath: string; env: Record<string, string> } {
+  const serverPath = resolveServerPath();
+  // A plain Node process can't read inside an asar; in a packaged build point
+  // the server at the unpacked resources copies of config/assets/skills.
+  const res = process.resourcesPath || '';
+  const env: Record<string, string> = {
+    PEBBLE_HOME: pebbleRoot(),
+    PEBBLE_APP_ROOT: app.getAppPath(),
+    PEBBLE_CONFIG_DIR: app.isPackaged ? path.join(res, 'config') : path.join(app.getAppPath(), 'src', 'config'),
+    PEBBLE_ASSETS_DIR: app.isPackaged ? path.join(res, 'assets') : path.join(app.getAppPath(), 'assets'),
+    PEBBLE_SKILLS_DIR: path.join(path.dirname(serverPath), 'skills'),
+  };
+  return { serverPath, env };
+}
+
 export function registerAiIpc(): void {
   ipcMain.handle('ai:mcpConfig', (): McpConnectInfo => {
-    const serverPath = resolveServerPath();
+    const { serverPath, env } = pebbleMcpLaunch();
     const home = pebbleRoot();
     const command = 'node';
     const args = [serverPath];
-    // A plain Node process can't read inside an asar; in a packaged build point
-    // the server at the unpacked resources copies of config/assets/skills.
-    const res = process.resourcesPath || '';
-    const env: Record<string, string> = {
-      PEBBLE_HOME: home,
-      PEBBLE_APP_ROOT: app.getAppPath(),
-      PEBBLE_CONFIG_DIR: app.isPackaged ? path.join(res, 'config') : path.join(app.getAppPath(), 'src', 'config'),
-      PEBBLE_ASSETS_DIR: app.isPackaged ? path.join(res, 'assets') : path.join(app.getAppPath(), 'assets'),
-      PEBBLE_SKILLS_DIR: path.join(path.dirname(serverPath), 'skills'),
-    };
     const config = { mcpServers: { 'pebble-album': { command, args, env } } };
     return {
       serverPath,

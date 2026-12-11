@@ -17,7 +17,10 @@ import type { RecentProject } from '../../src/types/editor.types';
  * alongside. This is a visible, predictable location (not a hidden home dir).
  */
 export function pebbleRoot(): string {
-  return path.join(app.getPath('documents'), 'Pebble');
+  // PEBBLE_HOME (the same variable the MCP server reads) lets a test instance use a
+  // scratch folder instead of the real ~/Documents/Pebble.
+  const override = process.env.PEBBLE_HOME?.trim();
+  return override ? path.resolve(override) : path.join(app.getPath('documents'), 'Pebble');
 }
 function recentsFile(): string { return path.join(pebbleRoot(), '.recent-projects.json'); }
 

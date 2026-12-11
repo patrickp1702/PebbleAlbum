@@ -164,6 +164,23 @@ export interface PebbleApi {
   /** Cheap live check of the given (or saved) config, e.g. list models. */
   testAiProvider: (cfg?: AiProviderConfig) => Promise<AiProviderTestResult>;
   clearAiProviderConfig: () => Promise<void>;
+  /** Pebble's own MCP server list (Image API → MCP tab). */
+  listMcpServers: () => Promise<McpServerList>;
+  /** Parse pasted JSON / a command line, connect, list tools, store. Returns the added servers. */
+  addMcpServer: (text: string, name?: string) => Promise<McpServerSummary[]>;
+  removeMcpServer: (name: string) => Promise<McpServerList>;
+  /** Connect and re-run tools/list (cached on the server entry). */
+  refreshMcpTools: (name: string) => Promise<McpServerSummary>;
+  /** A detected server (TabBridge Gemini) to prefill the Add box, or null. */
+  suggestMcpServer: () => Promise<McpServerSuggestion | null>;
+  /** Defaults for a known image tool, or null. */
+  mcpToolPreset: (tool: string) => Promise<McpToolPreset | null>;
+  /** One real edit of a tiny built-in test image with the given (unsaved) config. */
+  sampleAiProvider: (cfg: AiProviderConfig) => Promise<AiProviderTestResult>;
+  /** Run ONE enhance_generate (the saved provider) on a photo of a saved project, without the agent. */
+  enhanceTry: (projectPath: string, filename: string, prompt: string) => Promise<EnhanceTryResult>;
+  /** Run enhance_composite (original face back onto the attempt) for a photo, without the agent. */
+  enhanceComposite: (projectPath: string, filename: string, variant?: number) => Promise<EnhanceTryResult>;
   /** Pick a folder and return a project for it: the saved .pebble whose
    *  sourceFolder matches, or null when none exists (the view then creates one). */
   findProjectForFolder: (folder: string) => Promise<string | null>;
@@ -208,10 +225,37 @@ export interface PebbleApi {
 
 /** Image-generation backends the Enhance studio can call. `mock` is an offline
  *  test provider (returns the input re-tinted) used by the smoke tests. */
-export type AiProviderKind = 'openai' | 'gemini' | 'openai_compatible' | 'mock';
+export type AiProviderKind = 'openai' | 'gemini' | 'openai_compatible' | 'mock' | 'mcp';
+/** The kinds the "API key" tab offers. */
+export type AiApiProviderKind = Exclude<AiProviderKind, 'mcp'>;
+
+/** Image editing through an MCP server's tool (Enhance → Image API → MCP tab). */
+export interface McpProviderSettings {
+  /** Server name in <Pebble>/mcp-servers.json. */
+  server: string;
+  tool: string;
+  /** Tool argument that receives the photo (data: URL or raw base64). */
+  imageArg: string;
+  /** Tool argument that receives the prompt. */
+  promptArg: string;
+  /** Argument used to re-call the tool while it answers "pending" (e.g. chatId). '' = no polling. */
+  followUpArg?: string;
+  /** Other arguments sent with every call (e.g. format, maxDimension, timeoutSeconds). */
+  args?: Record<string, string | number | boolean>;
+  /** Shrink the photo so its base64 stays under this (KB). Default 700. */
+  maxImageKB?: number;
+  /** Total time for one edit, follow-ups included (s). Default 300. */
+  timeoutSec?: number;
+  imageEncoding?: 'dataUrl' | 'base64';
+}
 
 export interface AiProviderConfig {
+  /** The ACTIVE provider ('mcp' = the MCP tab). */
   provider: AiProviderKind;
+  /** When provider is 'mcp': the kind last chosen in the API-key tab (its values are kept). */
+  apiProvider?: AiApiProviderKind;
+  /** The MCP tab's settings (kept even while an API provider is active). */
+  mcp?: McpProviderSettings;
   apiKey: string;
   /** Model id, e.g. gpt-image-2.5-sunburst / gemini-3.1-flash-image (defaults in mcp/enhance/providerConfig.mjs). */
   model: string;
@@ -235,9 +279,56 @@ export interface AiProviderStatus {
   supportsMask: boolean;
   /** Absolute path of the config file. */
   file: string;
+  /** provider 'mcp' only. */
+  mcpServer?: string | null;
+  mcpTool?: string | null;
 }
 
-export interface AiProviderTestResult { ok: boolean; message: string; latencyMs?: number }
+export interface McpToolSchemaProp { type?: string | string[]; description?: string; enum?: unknown[]; default?: unknown; items?: unknown }
+export interface McpToolInfo {
+  name: string;
+  description?: string;
+  inputSchema?: { type?: string; properties?: Record<string, McpToolSchemaProp>; required?: string[] };
+}
+/** A server in Pebble's own MCP list — env VALUES never reach the renderer. */
+export interface McpServerSummary {
+  name: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  envKeys: string[];
+  addedAt?: string;
+  /** Cached tools/list (refreshed by Test connection / Refresh tools). */
+  tools: McpToolInfo[];
+  toolsAt: string | null;
+}
+export interface McpServerList { servers: McpServerSummary[]; last: string }
+/** A detected server to prefill "Add MCP server" with (e.g. the TabBridge Gemini connector). */
+export interface McpServerSuggestion { name: string; source: string; text: string }
+/** Defaults for a known image tool (e.g. Gemini__image), from mcp/enhance/mcpClient.mjs. */
+export interface McpToolPreset {
+  label: string;
+  imageArg: string;
+  promptArg: string;
+  followUpArg: string;
+  args: Record<string, string | number | boolean>;
+  maxImageKB: number;
+  timeoutSec: number;
+  note: string;
+}
+
+export interface AiProviderTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+  /** MCP test: the fresh tools/list (also cached on the server). */
+  tools?: McpToolInfo[];
+  /** Sample edit / try: a small preview (data: URL) of the returned image. */
+  previewDataUrl?: string;
+}
+
+/** Result of running ONE enhance_generate from the studio (no agent). */
+export interface EnhanceTryResult { ok: boolean; message: string; previewDataUrl?: string; attempt?: number; elapsedMs?: number }
 
 /** A slideshow music track (bundled default or user library). */
 export interface MusicTrack { path: string; name: string; source: 'bundled' | 'library' }

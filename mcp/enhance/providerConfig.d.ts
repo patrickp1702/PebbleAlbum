@@ -1,6 +1,9 @@
-import type { AiProviderConfig, AiProviderKind, AiProviderStatus } from '../../src/types/ipc.types';
+import type { AiApiProviderKind, AiProviderConfig, AiProviderKind, AiProviderStatus, McpProviderSettings } from '../../src/types/ipc.types';
 export const PROVIDER_FILE: string;
 export const PROVIDER_KINDS: AiProviderKind[];
+export const API_PROVIDER_KINDS: AiApiProviderKind[];
+export const MCP_DEFAULTS: { followUpArg: string; maxImageKB: number; timeoutSec: number; imageEncoding: 'dataUrl' | 'base64' };
+export function normalizeMcpSettings(m: Partial<McpProviderSettings> | undefined, strict: boolean): McpProviderSettings | undefined;
 export const PROVIDER_DEFAULTS: Record<AiProviderKind, { label: string; model: string; baseUrl: string; supportsMask: boolean; size: string; quality: string }>;
 export function providerConfigPath(home: string): string;
 export function normalizeProviderConfig(cfg: Partial<AiProviderConfig>): AiProviderConfig;

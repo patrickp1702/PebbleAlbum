@@ -34,6 +34,7 @@ const THRESH = { yaw: 8, pitch: 8, roll: 6 };
 const MODELS_NOTE = 'openai: GPT Image models via /images/edits (mask supported → the face is kept pixel-exact during generation). '
   + 'gemini: Gemini image models via generateContent (no mask → identity text is appended; the face is restored by enhance_composite). '
   + 'openai_compatible: any host speaking the OpenAI images/edits format. mock: offline test provider (re-tinted copy). '
+  + 'mcp: an image tool of an MCP server the user added in the studio (e.g. the TabBridge Gemini connector\'s Gemini__image) — no mask, identity text appended; a call can take 1–3 min while the tool finishes (pending results are polled automatically). '
   + `Defaults: openai ${PROVIDER_DEFAULTS.openai.model}, gemini ${PROVIDER_DEFAULTS.gemini.model} — the user can change the model in the Enhance studio.`;
 
 function toBool(v) {
@@ -291,7 +292,7 @@ export function registerEnhanceTools(ctx) {
       const relOut = `${dirRel}/attempt-${n}.png`;
 
       // Upright, ≤ 2048 px copy to send. Dims from the resize info (EXIF-rotated).
-      const sendMime = cfg.provider === 'gemini' ? 'image/jpeg' : 'image/png';
+      const sendMime = cfg.provider === 'gemini' || cfg.provider === 'mcp' ? 'image/jpeg' : 'image/png';
       let pipe = sharp(src).rotate().resize(SEND_MAX, SEND_MAX, { fit: 'inside', withoutEnlargement: true }).removeAlpha();
       pipe = sendMime === 'image/jpeg' ? pipe.jpeg({ quality: 92 }) : pipe.png();
       const { data: sendBuf, info: sendInfo } = await pipe.toBuffer({ resolveWithObject: true });
@@ -315,7 +316,7 @@ export function registerEnhanceTools(ctx) {
       await saveProject(filePath, proj);
       let gen; let genMs; let png; let meta; let metrics;
       try {
-        gen = await generateImage(cfg, { image: sendBuf, mime: sendMime, mask, prompt: fullPrompt, size: size || cfg.size, quality: quality || cfg.quality });
+        gen = await generateImage(cfg, { image: sendBuf, mime: sendMime, mask, prompt: fullPrompt, size: size || cfg.size, quality: quality || cfg.quality }, { home: PEBBLE_HOME, onStatus: (m) => log?.(`enhance_generate: ${m}`) });
         genMs = Date.now() - t0;
         await ensureOutDir(ctx, proj, dirRel);
         const outAbs = outFile(ctx, proj, relOut);

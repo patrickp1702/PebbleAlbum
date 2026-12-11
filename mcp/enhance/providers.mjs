@@ -4,9 +4,12 @@
  * -----------------------------------------------------------------------------
  * CONTRACT (both the MCP server and electron/ipc/enhance.ipc.ts import this):
  *
- *   generateImage(cfg, { image, mime, mask?, prompt, size?, quality? })
+ *   generateImage(cfg, { image, mime, mask?, prompt, size?, quality? }, { home?, onStatus? }?)
  *     → { buffer, mime, width?, height?, model, note? }
- *   testProvider(cfg) → { ok, message, latencyMs? }
+ *   testProvider(cfg, { home? }?) → { ok, message, latencyMs? }
+ *
+ * `home` (PEBBLE_HOME) is needed by the `mcp` provider only: it resolves
+ * `cfg.mcp.server` in <home>/mcp-servers.json (mcp/enhance/mcpServers.mjs).
  *
  * `image` is a Buffer (PNG/JPEG, already downscaled by the caller, long side ≤
  * 2048). `mask` (optional, PNG, SAME dimensions as image): transparent = REGENERATE,
@@ -17,7 +20,11 @@
  * Uses only Node 22 globals (fetch, FormData, Blob, AbortController) + sharp.
  */
 import sharp from 'sharp';
+import os from 'node:os';
+import path from 'node:path';
 import { PROVIDER_DEFAULTS } from './providerConfig.mjs';
+import { getServer } from './mcpServers.mjs';
+import { mcpGenerate, withMcpClient } from './mcpClient.mjs';
 
 export function providerSupportsMask(cfg) { return !!(PROVIDER_DEFAULTS[cfg?.provider] || {}).supportsMask; }
 
@@ -116,6 +123,38 @@ async function geminiGenerate(cfg, req) {
   return { buffer, mime: inl.mimeType || inl.mime_type || 'image/png', ...(await dims(buffer)), model: cfg.model, note: req.mask ? 'mask ignored (Gemini has no mask input)' : undefined };
 }
 
+// ---- MCP tool (e.g. the TabBridge Gemini connector) ----------------------
+const defaultHome = () => process.env.PEBBLE_HOME || path.join(os.homedir(), 'Documents', 'Pebble');
+
+async function resolveMcpServer(cfg, home) {
+  const name = cfg?.mcp?.server;
+  if (!name) throw new Error('No MCP server chosen — pick one in the Enhance studio (Image API → MCP).');
+  const server = await getServer(home || defaultHome(), name);
+  if (!server) throw new Error(`MCP server "${name}" is not in Pebble's server list any more — add it again in the Enhance studio (Image API → MCP).`);
+  return server;
+}
+
+async function mcpProviderGenerate(cfg, req, opts) {
+  const server = await resolveMcpServer(cfg, opts?.home);
+  const out = await mcpGenerate(cfg.mcp, server, { image: req.image, prompt: req.prompt }, opts?.onStatus);
+  const buffer = out.buffer;
+  const m = await sharp(buffer).metadata().catch(() => ({}));
+  const mime = m.format ? `image/${m.format === 'jpeg' ? 'jpeg' : m.format}` : out.mime;
+  return { buffer, mime, width: m.width, height: m.height, model: `${server.name} · ${cfg.mcp.tool}`, note: [out.note, req.mask ? 'mask ignored (MCP tools take no mask)' : ''].filter(Boolean).join(' · ') || undefined };
+}
+
+/** Connect + tools/list: the tool exists and has the chosen arguments. No image is sent. */
+async function mcpProviderTest(cfg, opts) {
+  const server = await resolveMcpServer(cfg, opts?.home);
+  const tools = await withMcpClient(server, (c) => c.listTools());
+  const tool = tools.find((t) => t.name === cfg.mcp.tool);
+  if (!tool) throw new Error(`Connected to "${server.name}", but it has no tool "${cfg.mcp.tool}" (it has: ${tools.map((t) => t.name).join(', ') || 'none'}).`);
+  const props = Object.keys(tool.inputSchema?.properties || {});
+  const missing = [cfg.mcp.imageArg, cfg.mcp.promptArg, cfg.mcp.followUpArg].filter((a) => a && props.length && !props.includes(a));
+  if (missing.length) throw new Error(`Tool "${tool.name}" has no argument ${missing.map((a) => `"${a}"`).join(', ')} (it has: ${props.join(', ')}).`);
+  return { tools, message: `Connected to "${server.name}" — ${tools.length} tool${tools.length === 1 ? '' : 's'}; "${tool.name}" takes the image as "${cfg.mcp.imageArg}" and the prompt as "${cfg.mcp.promptArg}".` };
+}
+
 // ---- Mock (offline) ----------------------------------------------------------
 /** Re-tinted (+warmth, −8% brightness) and 1.5% zoomed copy of the input, as PNG. */
 async function mockGenerate(cfg, req) {
@@ -133,7 +172,7 @@ async function mockGenerate(cfg, req) {
   return { buffer, mime: 'image/png', width: W, height: H, model: cfg?.model || 'mock', note: `mock provider: re-tinted, 1.5% zoomed copy${req.mask ? ' (mask received)' : ''}` };
 }
 
-export async function generateImage(cfg, req) {
+export async function generateImage(cfg, req, opts = {}) {
   if (!cfg || !cfg.provider) throw new Error('No image provider configured.');
   if (!req || !Buffer.isBuffer(req.image)) throw new Error('generateImage: `image` must be a Buffer.');
   if (!String(req.prompt || '').trim()) throw new Error('generateImage: a prompt is required.');
@@ -142,14 +181,19 @@ export async function generateImage(cfg, req) {
     case 'openai_compatible': return openaiGenerate(cfg, req);
     case 'gemini': return geminiGenerate(cfg, req);
     case 'mock': return mockGenerate(cfg, req);
+    case 'mcp': return mcpProviderGenerate(cfg, req, opts);
     default: throw new Error(`Unknown provider "${cfg.provider}".`);
   }
 }
 
-export async function testProvider(cfg) {
+export async function testProvider(cfg, opts = {}) {
   if (!cfg || !cfg.provider) return { ok: false, message: 'No provider configured.' };
   const t0 = Date.now();
   try {
+    if (cfg.provider === 'mcp') {
+      const r = await mcpProviderTest(cfg, opts);
+      return { ok: true, message: r.message, latencyMs: Date.now() - t0, tools: r.tools };
+    }
     if (cfg.provider === 'mock') return { ok: true, message: 'Mock provider (offline): returns a re-tinted copy of the photo. Nothing is uploaded.', latencyMs: 0 };
     if (cfg.provider === 'openai' || cfg.provider === 'openai_compatible') {
       const what = cfg.provider === 'openai' ? 'OpenAI' : 'OpenAI-compatible endpoint';

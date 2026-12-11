@@ -74,6 +74,15 @@ const api: PebbleApi = {
   saveAiProviderConfig: (cfg) => ipcRenderer.invoke('enhance:providerSave', cfg),
   testAiProvider: (cfg) => ipcRenderer.invoke('enhance:providerTest', cfg),
   clearAiProviderConfig: () => ipcRenderer.invoke('enhance:providerClear'),
+  listMcpServers: () => ipcRenderer.invoke('enhance:mcpServers'),
+  addMcpServer: (text, name) => ipcRenderer.invoke('enhance:mcpAdd', text, name),
+  removeMcpServer: (name) => ipcRenderer.invoke('enhance:mcpRemove', name),
+  refreshMcpTools: (name) => ipcRenderer.invoke('enhance:mcpRefresh', name),
+  suggestMcpServer: () => ipcRenderer.invoke('enhance:mcpSuggest'),
+  mcpToolPreset: (tool) => ipcRenderer.invoke('enhance:mcpPreset', tool),
+  sampleAiProvider: (cfg) => ipcRenderer.invoke('enhance:providerSample', cfg),
+  enhanceTry: (projectPath, filename, prompt) => ipcRenderer.invoke('enhance:try', projectPath, filename, prompt),
+  enhanceComposite: (projectPath, filename, variant) => ipcRenderer.invoke('enhance:composite', projectPath, filename, variant),
   findProjectForFolder: (folder) => ipcRenderer.invoke('enhance:findProjectForFolder', folder),
 
   // Cutout Studio + custom stickers

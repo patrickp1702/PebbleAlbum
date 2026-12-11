@@ -10,5 +10,6 @@ export interface GenerateRequest {
 }
 export interface GenerateResult { buffer: Buffer; mime: string; width?: number; height?: number; model: string; note?: string }
 export function providerSupportsMask(cfg: AiProviderConfig | null | undefined): boolean;
-export function generateImage(cfg: AiProviderConfig, req: GenerateRequest): Promise<GenerateResult>;
-export function testProvider(cfg: AiProviderConfig): Promise<AiProviderTestResult>;
+export interface ProviderOptions { home?: string; onStatus?: (msg: string) => void }
+export function generateImage(cfg: AiProviderConfig, req: GenerateRequest, opts?: ProviderOptions): Promise<GenerateResult>;
+export function testProvider(cfg: AiProviderConfig, opts?: ProviderOptions): Promise<AiProviderTestResult>;

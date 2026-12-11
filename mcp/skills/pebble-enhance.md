@@ -8,8 +8,10 @@ framing match the original** — the composite takes care of the face.
 
 The user sets everything up in the app's **AI Enhance** studio: the queue (ticked
 photos), the scene wish, the identity paragraph, and the image provider (OpenAI,
-Gemini, an OpenAI-compatible host, or `mock` for offline tests). The API key stays
-in `ai-provider.json` on their machine — you never see it.
+Gemini, an OpenAI-compatible host, `mock` for offline tests, or `mcp` — an image
+tool of an MCP server they added, e.g. the TabBridge Gemini connector's
+`Gemini__image`). The API key stays in `ai-provider.json` on their machine — you
+never see it.
 
 ## Privacy & cost (why previews are small)
 - `enhance_generate` sends the photo (upright, long side ≤ 2048 px) **only** to the
@@ -86,3 +88,7 @@ in `ai-provider.json` on their machine — you never see it.
   Only `final.jpg` is registered; place it with `place_image` only if the user asks.
 - No face in the source → composite is impossible; mark it `skipped` or ask.
 - `mock` provider = offline test: returns a re-tinted, slightly zoomed copy.
+- `mcp` provider: no mask (identity text is appended); one `enhance_generate` can
+  take 1–3 minutes because Pebble re-asks the tool while it answers "pending". With
+  the Gemini connector every generation also adds a chat to the user's Gemini history,
+  so keep retries to what the thresholds require.
