@@ -47,7 +47,7 @@ import { usePageImageActions } from '@/composables/usePageImageActions';
 import { useAppStore } from '@/stores/appStore';
 import type { PageImage, Decoration } from '@shared/pebble.types';
 import type { FabricObject } from 'fabric';
-import { computeSnap, type Box, type GuideLine } from '@/engine/snapGuides';
+import { computeSnap, computeResizeSnap, type Box, type GuideLine, type GuideLabel } from '@/engine/snapGuides';
 import { useCanvasGuides } from '@/composables/useCanvasGuides';
 
 const project = useProjectStore();
@@ -198,7 +198,7 @@ async function render() {
         const editable = !page.value.locked && !pi.locked;
         handle = new Rect({
           left: fr.x, top: fr.y, width: fr.width, height: fr.height,
-          fill: 'rgba(0,0,0,0.001)', stroke: 'transparent',
+          fill: 'rgba(0,0,0,0.001)', stroke: 'transparent', strokeWidth: 0,
           selectable: !page.value.locked, hasControls: editable, objectCaching: false,
         });
         // A LOCKED photo (e.g. the full-bleed page background) is click-through:
@@ -1061,7 +1061,7 @@ function fitFrameTo(frame: unknown, x: number, y: number, w: number, h: number, 
 const { gridOnDrag, smartGuides } = useCanvasGuides();
 /** Screen px within which an edge / centre snaps (independent of zoom). */
 const SNAP_PX = 6;
-type GuideState = { grid: boolean; lines: GuideLine[]; vpt: number[]; w: number; h: number };
+type GuideState = { grid: boolean; lines: GuideLine[]; labels?: GuideLabel[]; vpt: number[]; w: number; h: number };
 const guides = shallowRef<GuideState | null>(null);
 let snapTargets: Box[] | null = null;
 
@@ -1104,20 +1104,93 @@ function dragAids(target: FabricObject, ev: MouseEvent | undefined) {
   const vpt = canvas.viewportTransform;
   let lines: GuideLine[] = [];
   if (smartGuides.value) {
-    if (!snapTargets) {
-      const members = isActiveSelection(target) ? target.getObjects() : [target];
-      snapTargets = collectSnapTargets(new Set(members.map((m) => (m as unknown as { pebbleId?: string }).pebbleId).filter((x): x is string => !!x)));
-    }
     target.setCoords();
     const b = target.getBoundingRect();
     const free = !!ev && (ev.metaKey || ev.ctrlKey);
-    const res = computeSnap({ left: b.left, top: b.top, width: b.width, height: b.height }, snapTargets,
+    const res = computeSnap({ left: b.left, top: b.top, width: b.width, height: b.height }, gestureTargets(target),
       { width: project.meta.albumWidth, height: project.meta.albumHeight, margin: project.meta.safeMargin || 0 },
       SNAP_PX / (vpt[0] || 1), !free);
     if (res.dx || res.dy) { target.set({ left: target.left + res.dx, top: target.top + res.dy }); target.setCoords(); }
     lines = res.lines;
   }
   guides.value = { grid: gridOnDrag.value, lines, vpt: [...vpt], w: canvas.getWidth(), h: canvas.getHeight() };
+}
+
+/** Snap targets for this gesture (collected once; the moving item(s) excluded). */
+function gestureTargets(target: FabricObject): Box[] {
+  if (!snapTargets) {
+    const members = isActiveSelection(target) ? target.getObjects() : [target];
+    snapTargets = collectSnapTargets(new Set(members.map((m) => (m as unknown as { pebbleId?: string }).pebbleId).filter((x): x is string => !!x)));
+  }
+  return snapTargets;
+}
+
+type ResizeTransform = { corner?: string; originX?: string | number; originY?: string | number };
+/**
+ * During a RESIZE (corner / side handle; `mode` 'width' = a Textbox side handle,
+ * which changes width instead of scale): the dragged edge(s) snap to other
+ * items / the page, to a neighbour's size ("Same width / height") or to an even
+ * gap. A locked-aspect corner applies ONE factor to both axes (best candidate on
+ * either axis), always about the fixed anchor (opposite corner / edge), never
+ * below the minimum size and never flipped. Fabric recomputes the raw size from
+ * the pointer on every move, so snapping is stateless (no drift / jitter).
+ * Off for rotated items (their box is not the edge being dragged), centred
+ * (Alt) scaling, crop mode; ⌘ / Ctrl held = resize freely.
+ */
+function resizeAids(target: FabricObject, ev: MouseEvent | undefined, tr: ResizeTransform | undefined, mode: 'scale' | 'width') {
+  if (!canvas || !project.meta) return;
+  const t = target as unknown as { pebbleGhost?: boolean };
+  if (editor.cropImageId || t.pebbleGhost || (!gridOnDrag.value && !smartGuides.value)) { hideGuides(); return; }
+  const vpt = canvas.viewportTransform; const z = vpt[0] || 1;
+  let lines: GuideLine[] = []; let labels: GuideLabel[] = [];
+  const angle = (((target.angle || 0) % 360) + 360) % 360;
+  const corner = tr?.corner ?? '';
+  const ox = tr?.originX; const oy = tr?.originY;
+  const axisX = /[lr]/.test(corner); const axisY = mode === 'scale' && /[tb]/.test(corner);
+  const dir = (o: unknown, lo: string, hi: string): -1 | 0 | 1 => (o === lo ? 1 : o === hi ? -1 : 0);
+  const moveX = axisX ? dir(ox, 'left', 'right') : 0; const moveY = axisY ? dir(oy, 'top', 'bottom') : 0;
+  const straight = angle < 0.01 || angle > 359.99;
+  const centred = (axisX && !moveX) || (axisY && !moveY);
+  if (smartGuides.value && straight && !centred && (moveX || moveY)) {
+    const uniform = mode === 'scale' && axisX && axisY && canvas.uniformScaling !== !!(ev as MouseEvent | undefined)?.shiftKey;
+    target.setCoords();
+    const b = target.getBoundingRect();
+    const box: Box = { left: b.left, top: b.top, width: b.width, height: b.height };
+    const free = !!ev && (ev.metaKey || ev.ctrlKey);
+    const res = computeResizeSnap({ box, moveX, moveY, uniform, minSize: 8 / z }, gestureTargets(target),
+      { width: project.meta.albumWidth, height: project.meta.albumHeight, margin: project.meta.safeMargin || 0 },
+      SNAP_PX / z, !free);
+    if (res.kx !== 1 || res.ky !== 1) applyResize(target, box, res.kx, res.ky, String(ox), String(oy), mode);
+    lines = res.lines; labels = res.labels;
+  }
+  guides.value = { grid: gridOnDrag.value, lines, labels, vpt: [...vpt], w: canvas.getWidth(), h: canvas.getHeight() };
+}
+
+/**
+ * Re-size `target` so its box becomes (box.width·kx × box.height·ky), keeping the
+ * anchor (transform origin) fixed. The box grows linearly with the scale but may
+ * carry a constant (non-scaling stroke / padding), so one measured correction
+ * makes the snapped edge exact.
+ */
+function applyResize(target: FabricObject, box: Box, kx: number, ky: number, ox: string, oy: string, mode: 'scale' | 'width') {
+  const o = target as unknown as { scaleX: number; scaleY: number; width: number; initDimensions?: () => void };
+  const anchor = target.getPointByOrigin(ox as never, oy as never);
+  const sx0 = o.scaleX; const sy0 = o.scaleY; const w0 = o.width;
+  const set = (fx: number, fy: number) => {
+    if (mode === 'width') { target.set({ width: Math.max(1, w0 * fx) }); o.initDimensions?.(); }
+    else target.set({ scaleX: sx0 * fx, scaleY: sy0 * fy });
+    target.setPositionByOrigin(anchor, ox as never, oy as never);
+    target.setCoords();
+  };
+  set(kx, ky);
+  const nb = target.getBoundingRect();
+  const fix = (k: number, s0: number, s1: number) => {
+    if (Math.abs(k - 1) < 1e-6) return k;
+    const a = (s1 - s0) / (k - 1); const c = s0 - a; // box(k) = a·k + c
+    return a > 1e-9 ? (s0 * k - c) / a : k;
+  };
+  const fx = fix(kx, box.width, nb.width); const fy = mode === 'width' ? 1 : fix(ky, box.height, nb.height);
+  if (Math.abs(fx - kx) > 1e-7 || Math.abs(fy - ky) > 1e-7) set(fx, fy);
 }
 
 /** Overlay geometry in screen px (crisp 1px lines on half pixels). */
@@ -1137,16 +1210,21 @@ const guideView = computed(() => {
       out.push({ x1: X(0), y1: Y((H * i) / 12), x2: X(W), y2: Y((H * i) / 12), cls });
     }
   }
-  const k = 5; // equal-gap end ticks (screen px)
+  const k = 5; // equal-gap / same-size end ticks (screen px)
   for (const l of g.lines) {
-    const cls = l.kind === 'gap' ? 'g-gap' : 'g-smart';
+    const marker = l.kind === 'gap' || l.kind === 'size';
+    const cls = marker ? 'g-gap' : 'g-smart';
     if (l.axis === 'v') out.push({ x1: X(l.pos), y1: Y(l.from), x2: X(l.pos), y2: Y(l.to), cls });
     else out.push({ x1: X(l.from), y1: Y(l.pos), x2: X(l.to), y2: Y(l.pos), cls });
-    if (l.kind !== 'gap') continue;
+    if (!marker) continue;
     if (l.axis === 'h') out.push({ x1: X(l.from), y1: Y(l.pos) - k, x2: X(l.from), y2: Y(l.pos) + k, cls }, { x1: X(l.to), y1: Y(l.pos) - k, x2: X(l.to), y2: Y(l.pos) + k, cls });
     else out.push({ x1: X(l.pos) - k, y1: Y(l.from), x2: X(l.pos) + k, y2: Y(l.from), cls }, { x1: X(l.pos) - k, y1: Y(l.to), x2: X(l.pos) + k, y2: Y(l.to), cls });
   }
-  return { w: g.w, h: g.h, lines: out };
+  // "Same width / height" tags (screen px, kept inside the canvas).
+  const labels = (g.labels ?? []).map((t) => ({
+    x: Math.min(g.w - 40, Math.max(40, Math.round(t.x * z + ox))), y: Math.min(g.h - 10, Math.max(12, Math.round(t.y * z + oy) + 12)), text: t.text,
+  }));
+  return { w: g.w, h: g.h, lines: out, labels };
 });
 
 function bindEvents() {
@@ -1175,7 +1253,15 @@ function bindEvents() {
     const sp = canvas!.getScenePoint(e.e);
     pickTry = { cx: ev.clientX, cy: ev.clientY, x: sp.x, y: sp.y };
   });
-  canvas.on('object:scaling', (e) => live(e.target));
+  canvas.on('object:scaling', (e) => {
+    // Snap the dragged edge(s) BEFORE the dependents follow the new size.
+    if (e.target) resizeAids(e.target, e.e as MouseEvent, (e as unknown as { transform?: ResizeTransform }).transform, 'scale');
+    live(e.target);
+  });
+  // Textbox side handles change WIDTH (not scale): same edge snapping.
+  canvas.on('object:resizing', (e) => {
+    if (e.target) resizeAids(e.target, e.e as MouseEvent, (e as unknown as { transform?: ResizeTransform }).transform, 'width');
+  });
   canvas.on('object:rotating', (e) => { hideGuides(); live(e.target); });
   canvas.on('mouse:up', (e) => {
     setSwapHighlight(null); // never leave a stale swap highlight
@@ -1703,6 +1789,10 @@ watch(() => editor.compareOriginal, (on) => {
       <svg v-show="guideView" class="pa-drag-guides absolute left-0 top-0 pointer-events-none z-10" data-drag-guides
            :width="guideView?.w ?? 0" :height="guideView?.h ?? 0" aria-hidden="true">
         <line v-for="(l, i) in guideView?.lines ?? []" :key="i" :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2" :class="l.cls" />
+        <g v-for="(t, i) in guideView?.labels ?? []" :key="'t' + i" class="g-label">
+          <rect :x="t.x - 34" :y="t.y - 9" width="68" height="18" rx="4" />
+          <text :x="t.x" :y="t.y + 4" text-anchor="middle">{{ t.text }}</text>
+        </g>
       </svg>
     </div>
     <div v-if="loadingCount > 0" class="absolute top-4 left-1/2 -translate-x-1/2 pa-chip">Rendering…</div>
@@ -1734,4 +1824,6 @@ watch(() => editor.compareOriginal, (on) => {
 .pa-drag-guides .g-center { stroke: rgba(43, 102, 246, 0.85); stroke-width: 1; stroke-dasharray: 6 4; }
 .pa-drag-guides .g-smart { stroke: #ff2d87; stroke-width: 1; filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.9)); }
 .pa-drag-guides .g-gap { stroke: #ff2d87; stroke-width: 1; }
+.pa-drag-guides .g-label rect { fill: #ff2d87; }
+.pa-drag-guides .g-label text { fill: #fff; font: 600 10px system-ui, sans-serif; }
 </style>
