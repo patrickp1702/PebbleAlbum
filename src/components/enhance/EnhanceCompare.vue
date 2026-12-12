@@ -134,7 +134,7 @@ const promptDraft = ref(props.prompt);
 watch(() => props.prompt, (p) => { if (!promptOpen.value) promptDraft.value = p; });
 function commitPrompt() { if (promptDraft.value.trim() !== props.prompt.trim()) emit('set-prompt', promptDraft.value.trim()); }
 const variations = ref(1);
-const labelOf = (v: EnhanceResultFile) => `${v.kind === 'ai' ? 'AI' : 'Edit'} ${String(v.n).padStart(2, '0')}`;
+const labelOf = (v: EnhanceResultFile) => `${v.merged?.length ? 'Merged ' : ''}${v.kind === 'ai' ? 'AI' : 'Edit'} ${String(v.n).padStart(2, '0')}`;
 const aiCount = computed(() => props.versions.filter((v) => v.kind === 'ai').length);
 const editCount = computed(() => props.versions.filter((v) => v.kind === 'edit').length);
 const fromLabel = computed(() => {

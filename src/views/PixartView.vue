@@ -246,36 +246,52 @@ function emptyMaskDataUrl(rec: ImageRecord | undefined): string {
   return c.toDataURL('image/png');
 }
 
-/** AI Enhance → "Open in Image Editor": AI version as the base, the original on top. */
+/** AI Enhance → "Open in Image Editor": AI version as the base, the original on top.
+ *  A MERGED picture (merged-…) brings EVERY photo it was made from: photo 1 on top (selected),
+ *  the others stacked under it, all painted out — face restore finds each person in any of them. */
 async function openFromEnhance(folder: string, source: string, base: string | null, album?: string) {
   opening.value = true;
   try {
-    const rels = base ? [base, source] : [source];
+    let extras: string[] = [];
+    if (base) {
+      const results = await window.pebble.enhanceResults(folder).catch(() => []);
+      const merged = results.find((r) => r.relativePath === base)?.merged ?? [];
+      extras = merged.filter((m, k) => m !== source && merged.indexOf(m) === k);
+    }
+    // Stack order = rels order: base, the other photos, then photo 1 on top.
+    const rels = base ? [base, ...extras, source] : [source];
     const recs = await window.pebble.enhanceRecords(folder, rels);
-    if (recs.length < rels.length) throw new Error('Could not read the photos (moved or deleted?).');
+    if (recs[0]?.relativePath !== rels[0] || !recs.some((r) => r.relativePath === source)) throw new Error('Could not read the photos (moved or deleted?).');
     build(recs, folder);
     enhanceCtx.value = { folder, source, base, album };
     baseName.value = source.split('/').pop() || source;
     if (!base) return;
     const page = project.pages[0]; const meta = project.meta;
-    const orig = page?.images.find((i) => i.id !== baseId.value);
-    if (!page || !meta || !orig) return;
+    if (!page || !meta) return;
     // The AI version is the final picture: lock it as the page background — only the
     // original's faces go on top of it. (Move → Unlock if it ever needs nudging.)
     const baseImg = page.images.find((i) => i.id === baseId.value);
     if (baseImg) { baseImg.background = true; baseImg.locked = true; }
-    // Same box as the base when the framing matches (AI versions keep it), else fit inside.
-    const rec = recs[1]; const W = meta.albumWidth; const H = meta.albumHeight;
-    const ar = rec.width && rec.height ? rec.width / rec.height : W / H;
-    let w = W; let h = H;
-    if (Math.abs(ar - W / H) > 0.02) { if (ar > W / H) h = W / ar; else w = H * ar; }
-    orig.position = { ...orig.position, x: (W - w) / 2, y: (H - h) / 2, width: w, height: h, rotation: 0 };
-    const { relativePath } = await window.pebble.saveEraseMask(folder, orig.id, emptyMaskDataUrl(rec), 'erase');
-    orig.eraseMask = relativePath;
+    const W = meta.albumWidth; const H = meta.albumHeight;
+    for (const orig of page.images.filter((i) => i.id !== baseId.value)) {
+      const rec = recs.find((r) => r.relativePath === orig.filename);
+      // Same box as the base when the framing matches (AI versions keep it), else fit inside.
+      const ar = rec?.width && rec?.height ? rec.width / rec.height : W / H;
+      let w = W; let h = H;
+      if (Math.abs(ar - W / H) > 0.02) { if (ar > W / H) h = W / ar; else w = H * ar; }
+      orig.position = { ...orig.position, x: (W - w) / 2, y: (H - h) / 2, width: w, height: h, rotation: 0 };
+      // eslint-disable-next-line no-await-in-loop
+      const { relativePath } = await window.pebble.saveEraseMask(folder, orig.id, emptyMaskDataUrl(rec), 'erase');
+      orig.eraseMask = relativePath;
+    }
+    // Several source photos → the several-people face restore (it searches all of them).
+    if (extras.length) localStorage.setItem('pebble.blend.severalPeople', '1');
     project.dirty = false;
     editor.requestRender();
     void focusFaces();
-    app.toast('AI version locked as the background; the original is on top, painted out. Blend → Face restore (Several people for groups) or Paint in.', 'info', 6000);
+    app.toast(extras.length
+      ? `Merged picture locked as the background; all ${extras.length + 1} photos it was made from are stacked on top, painted out. Blend → Restore all faces finds each person in whichever photo has them.`
+      : 'AI version locked as the background; the original is on top, painted out. Blend → Face restore (Several people for groups) or Paint in.', 'info', 7000);
   } catch (e) {
     app.toast(`Couldn't open in the Image Editor: ${(e as Error).message || e}`, 'error', 6000);
   } finally { opening.value = false; }
@@ -300,7 +316,7 @@ async function saveToEnhance() {
     lastSaved.value = saved.relativePath;
     project.dirty = false;
     // Other windows (the album, AI Enhance) refresh their AI versions.
-    await window.pebble.blendSaved({ folder: ctx.folder, source: ctx.source, relativePath: saved.relativePath, album: ctx.album }).catch(() => {});
+    await window.pebble.blendSaved({ folder: ctx.folder, source: ctx.source, relativePath: saved.relativePath, album: ctx.album, from: ctx.base }).catch(() => {});
     if (detached) {
       // Blend Studio's job is done: close it and bring the album / AI Enhance back (they show the result).
       window.onbeforeunload = null;

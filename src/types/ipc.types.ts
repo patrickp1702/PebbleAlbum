@@ -197,6 +197,9 @@ export interface PebbleApi {
   editorFaceLayers: (req: FaceLayersRequest) => Promise<FaceLayersResult>;
   /** Image Editor → Blend: match a face layer's lighting / temperature / saturation to the AI image. */
   editorFaceRelight: (req: FaceRelightRequest) => Promise<FaceRelightResult>;
+  /** Blend Studio → "Change photo" of a face: pick an image file. Inside the photo folder it is
+   *  used in place; anywhere else it is copied to `.pebble_work/uploads/`. null = cancelled. */
+  editorPickFacePhoto: (sourceFolder: string) => Promise<string | null>;
   /** Blend Studio — the AI-version + original-faces editor in its own window (one per photo + version). */
   openBlendWindow: (req: BlendWindowRequest) => Promise<{ reused: boolean }>;
   /** Blend Studio saved a result → every other window is told (onBlendSaved). */
@@ -368,6 +371,8 @@ export interface EnhanceResultFile {
   n: number;
   /** Source photo (relative path), from the sidecar. */
   source?: string;
+  /** Merged picture (`merged-…`): every photo it was made from, in order (photo 1 = source). */
+  merged?: string[];
   prompt?: string;
   provider?: string;
   /** Edited files: which result they were made from. */
@@ -404,7 +409,7 @@ export interface FaceLayerResult {
   residualPx?: number; rotationDeg?: number; scale?: number;
 }
 export interface BlendWindowRequest { folder: string; source: string; base?: string | null; album?: string }
-export interface BlendSavedInfo { folder: string; source: string; relativePath: string; album?: string }
+export interface BlendSavedInfo { folder: string; source: string; relativePath: string; album?: string; /** The picture the blend was made on. */ from?: string | null }
 /** Several people: `sourceRels` = the original photo(s); `count` = people the user says are there (0 = find them). */
 export interface FaceLayersRequest {
   sourceFolder: string;
@@ -413,6 +418,9 @@ export interface FaceLayersRequest {
   count?: number;
   /** Only the ONE face inside this box (fractions of the photo below) — "Restore a face in an area". */
   region?: { x: number; y: number; width: number; height: number };
+  /** "Change photo": the person may look very different — when nobody is recognised, use the
+   *  most similar face in the photo(s) (the only face, for a portrait) instead of failing. */
+  anyFace?: boolean;
   feather?: number; toneMatch?: number; expand?: number; maskTop?: number; pad?: number;
 }
 export interface FaceLayersResult {
@@ -427,8 +435,9 @@ export interface FaceLayersResult {
     maskDataUrl: string;
     residualPx: number;
     sourceRel: string;
-    /** 'face' = recognised by identity, 'position' = by place in the photo (AI changed the face too much). */
-    matchedBy: 'face' | 'position';
+    /** 'face' = recognised by identity, 'position' = by place in the photo (AI changed the face too much),
+     *  'closest' = not recognised, the most similar face of the chosen photo (anyFace). */
+    matchedBy: 'face' | 'position' | 'closest';
     distance: number;
   }>;
   facesBelow?: number;

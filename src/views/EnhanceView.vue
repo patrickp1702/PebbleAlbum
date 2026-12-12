@@ -43,7 +43,7 @@ import { useProjectStore, createDefaultMeta } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { generateAlbum, DEFAULT_GENERATOR_CONFIG } from '@/engine/albumGenerator';
-import { isResultPath, stemOf } from '@/engine/aiVersions';
+import { isResultPath, isMergedFile, stemOf } from '@/engine/aiVersions';
 import type { EnhanceConfig, EnhanceItem, EnhanceStatus, ImageRecord, PebbleProject } from '@shared/pebble.types';
 import type {
   AiApiProviderKind, AiProviderConfig, AiProviderStatus, AiProviderTestResult, McpConnectInfo, McpProviderSettings,
@@ -193,7 +193,7 @@ async function openFolder() {
 const enh = computed<EnhanceConfig | null>(() => project.project?.enhance ?? null);
 const itemsByName = computed(() => new Map((enh.value?.items ?? []).map((i) => [i.filename, i])));
 /** Queue candidates: every registry photo except the agent's own outputs. */
-const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !isResultPath(r.relativePath) && !r.relativePath.startsWith('enhanced/') && !r.relativePath.startsWith('.pebble_work/'))); // + the old agent's finals
+const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !isResultPath(r.relativePath) && !isMergedFile(r.relativePath) && !r.relativePath.startsWith('enhanced/') && !r.relativePath.startsWith('.pebble_work/'))); // + the old agent's finals
 const show = ref<'all' | 'queued'>('all');
 const shown = computed(() => (show.value === 'queued' ? photos.value.filter((r) => itemsByName.value.has(r.relativePath)) : photos.value));
 const queuedCount = computed(() => enh.value?.items.length ?? 0);
@@ -1142,7 +1142,7 @@ onBeforeUnmount(() => {
                   <AppButton class="w-full" variant="secondary" icon="layers" :disabled="!!mergeBlocker || starting" :title="mergeBlocker || 'Send the selected photos TOGETHER with the prompt — one new picture'" @click="startMerge">
                     {{ starting ? 'Starting…' : `Merge ${mergeOrder.length >= 2 && mergeOrder.length <= MERGE_MAX ? mergeOrder.length + ' photos' : 'photos'} into one${variations > 1 ? ` × ${variations}` : ''}` }}
                   </AppButton>
-                  <p class="pa-hint">{{ mergeBlocker || 'Photos are numbered in the order you ticked them — say e.g. “the girl from photo 1 standing in the middle of photo 2”.' }} Saved to ai-merged/ as a NEW photo — it shows in the album as Unused; place it anywhere.</p>
+                  <p class="pa-hint">{{ mergeBlocker || 'Photos are numbered in the order you ticked them — say e.g. “the girl from photo 1 standing in the middle of photo 2”.' }} Saved to ai-generated/ as merged-&lt;photo names&gt;__ai01 — here it is a version of photo 1 (compare, Blend Studio with every photo's faces); in the album it is a photo of its own, in Unused.</p>
                 </div>
                 <div v-if="myJob" class="flex items-center gap-1.5 text-xs border-t border-pebble-border pt-2">
                   <AppIcon :name="myJob.failed || myJob.state === 'failed' ? 'alert' : 'check-circle'" :size="14" :class="myJob.failed || myJob.state === 'failed' ? 'text-pebble-warning' : 'text-pebble-success'" />

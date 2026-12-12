@@ -8,7 +8,8 @@
  * it comes back. Progress is broadcast to every window as `enhance:job`.
  *
  * "Merge" sends 2–6 selected photos together with one prompt (one task, one request) and
- * writes `<folder>/ai-merged/<photo1>__mergeNN.<ext>` — a new photo, not a version.
+ * writes `<folder>/ai-generated/merged-<photo1>+<photo2>+…__aiNN.<ext>` — in AI Enhance a
+ * version of photo 1; in the album a photo of its own (Unused).
  *
  * Each result is written straight into `<folder>/ai-generated/<stem>__aiNN.<ext>`
  * (mcp/enhance/aiFiles.mjs) with a sidecar entry (source photo, prompt, provider).
@@ -26,7 +27,7 @@ import { pebbleRoot } from './project.ipc';
 import { buildImageRecord } from './folder.ipc';
 import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { generateImage } from '../../mcp/enhance/providers';
-import { GEN_DIR, EDIT_DIR, MERGE_DIR, stemOf, reserveName, updateSidecar, listResults, writeResultFile } from '../../mcp/enhance/aiFiles';
+import { GEN_DIR, EDIT_DIR, stemOf, mergeStem, isMergedName, parseResultName, readSidecar, reserveName, updateSidecar, listResults, writeResultFile } from '../../mcp/enhance/aiFiles';
 import type { AiProviderConfig, EnhanceJobRequest, EnhanceJobState, EnhanceResultFile, ImageRecordLite } from '../../src/types/ipc.types';
 import type { ImageRecord } from '../../src/types/pebble.types';
 
@@ -76,10 +77,10 @@ async function generateOne(cfg: AiProviderConfig, folder: string, filename: stri
     onStatus: (m) => { if (job?.current) { job.current.message = m; broadcast(); } },
   });
   const ext = /jpe?g/i.test(gen.mime) ? 'jpg' : /webp/i.test(gen.mime) ? 'webp' : 'png';
-  // A merge is a NEW photo (ai-merged/<photo1>__mergeNN), not a version of photo 1.
-  const dir = merge ? MERGE_DIR : GEN_DIR;
+  // A merge: ai-generated/merged-<photo1>+<photo2>+…__aiNN — every source in the name.
+  const dir = GEN_DIR;
   const dirAbs = path.join(folder, dir);
-  const { abs, file } = await reserveName(dirAbs, stemOf(filename), merge ? 'merge' : 'ai', ext);
+  const { abs, file } = await reserveName(dirAbs, merge ? mergeStem(sources!) : stemOf(filename), 'ai', ext);
   await writeResultFile(abs, gen.buffer); // temp + rename: a scan never sees it half-written
   await updateSidecar(dirAbs, (files: Record<string, unknown>) => {
     files[file] = { source: filename, prompt: prompt.trim(), identity: !!identityText.trim(), provider: providerLabel(cfg), model: gen.model, width: gen.width, height: gen.height, ...(merge ? { merged: sources } : {}), ...(album ? { album } : {}), createdAt: new Date().toISOString() };
@@ -191,12 +192,20 @@ export function registerEnhanceJobIpc(): void {
       ? await sharp(buf).flatten({ background: '#ffffff' }).jpeg({ quality: Math.max(50, Math.min(100, Math.round(meta?.quality ?? 92))), chromaSubsampling: '4:4:4' }).toBuffer()
       : await sharp(buf).png().toBuffer();
     const dirAbs = path.join(path.resolve(folder), EDIT_DIR);
-    const { abs, file, n } = await reserveName(dirAbs, stemOf(sourceRel), 'edit', format);
+    // An edit of a MERGED picture keeps its name (merged-<photo1>+<photo2>…__editNN) and sources.
+    let stem = stemOf(sourceRel); let merged: string[] | undefined;
+    if (meta?.from && isMergedName(meta.from)) {
+      stem = parseResultName(meta.from)?.stem ?? stem;
+      const side = await readSidecar(path.dirname(path.resolve(folder, meta.from)));
+      const m = side.files[path.basename(meta.from)]?.merged;
+      if (Array.isArray(m)) merged = m.map(String);
+    }
+    const { abs, file, n } = await reserveName(dirAbs, stem, 'edit', format);
     await writeResultFile(abs, buf);
     const createdAt = new Date().toISOString();
     const album = typeof meta?.album === 'string' && meta.album.trim() ? meta.album.trim().slice(0, 200) : undefined;
-    await updateSidecar(dirAbs, (files: Record<string, unknown>) => { files[file] = { source: sourceRel, from: meta?.from, ...(album ? { album } : {}), createdAt }; });
-    return { kind: 'edit', file, relativePath: `${EDIT_DIR}/${file}`, absolutePath: abs, stem: stemOf(sourceRel), n, source: sourceRel, from: meta?.from, album, createdAt, mtimeMs: Date.now() };
+    await updateSidecar(dirAbs, (files: Record<string, unknown>) => { files[file] = { source: sourceRel, from: meta?.from, ...(merged ? { merged } : {}), ...(album ? { album } : {}), createdAt }; });
+    return { kind: 'edit', file, relativePath: `${EDIT_DIR}/${file}`, absolutePath: abs, stem, n, source: sourceRel, ...(merged ? { merged } : {}), from: meta?.from, album, createdAt, mtimeMs: Date.now() };
   });
 
   /** ImageRecords for given files of a folder (paths relative to it). */

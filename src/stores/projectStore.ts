@@ -15,7 +15,7 @@ import { resolveTheme } from '@/engine/themeEngine';
 import { injectThemeVars } from '@/engine/themeEngine';
 import { generateAlbum, type GeneratorConfig } from '@/engine/albumGenerator';
 import { facingPageIndex } from '@/engine/spreads';
-import { syncAiVersions, versionsByPhoto, isResultPath } from '@/engine/aiVersions';
+import { syncAiVersions, versionsByPhoto, isResultPath, isMergedFile } from '@/engine/aiVersions';
 import type { EnhanceResultFile } from '@shared/ipc.types';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
@@ -78,7 +78,25 @@ export const useProjectStore = defineStore('project', () => {
     let results: EnhanceResultFile[];
     try { results = await window.pebble.enhanceResults(folder); } catch { return false; }
     if (project.value !== p || aiScanFor !== scan) return false; // another album opened meanwhile
-    return applyAiResults(results);
+    const changed = applyAiResults(results);
+    return (await addMergedPhotos(p, folder, results, scan)) || changed;
+  }
+  /**
+   * Merged pictures (`merged-…`, AI Enhance → Merge, and their Blend Studio edits) made for
+   * THIS album are photos of their own: any not in the registry yet join it as Unused.
+   */
+  async function addMergedPhotos(p: PebbleProject, folder: string, results: EnhanceResultFile[], scan: string): Promise<boolean> {
+    const known = new Set(p.imageRegistry.map((r) => r.relativePath));
+    const missing = results.filter((f) => isMergedFile(f.relativePath) && f.album === p.meta.name && !known.has(f.relativePath)).map((f) => f.relativePath);
+    if (!missing.length) return false;
+    let recs: ImageRecord[];
+    try { recs = await window.pebble.enhanceRecords(folder, missing); } catch { return false; }
+    if (project.value !== p || aiScanFor !== scan) return false;
+    const fresh = recs.filter((r) => !p.imageRegistry.some((x) => x.relativePath === r.relativePath));
+    if (!fresh.length) return false;
+    p.imageRegistry.push(...fresh.map((r) => ({ ...r, parsedLabels: r.parsedLabels ?? {}, usedOnPages: [] })));
+    syncUsage(p); markDirty();
+    return true;
   }
 
   function setProject(p: PebbleProject, path: string | null): void {

@@ -8,6 +8,7 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import type { PageImage } from '@shared/pebble.types';
+import { isMergedFile } from '@/engine/aiVersions';
 import AppToast from '@/components/ui/AppToast.vue';
 
 const app = useAppStore();
@@ -23,6 +24,9 @@ onMounted(() => {
   offBlend = window.pebble.onBlendSaved?.((info) => {
     // Only a real album (Blend Studio / Pixart hold an in-memory page with autoSave off).
     if (project.meta?.sourceFolder !== info.folder || project.meta.autoSave === false) return;
+    // A blend of a MERGED picture is a photo of its own (merged-…__editNN): it joins the
+    // album (Unused), and where the merged picture it was made on is placed, it takes its spot.
+    if (isMergedFile(info.relativePath)) { void showMergedEdit(info.relativePath, info.from ?? null); return; }
     void project.refreshAiVersions().then(() => {
       if (!project.aiVersionsBy.get(info.source)?.some((f) => f.relativePath === info.relativePath)) return;
       // The album shows the blended picture as ONE photo wherever the original is placed
@@ -40,8 +44,8 @@ onMounted(() => {
       app.toast(`Blend Studio saved ${info.relativePath.split('/').pop()} — the album now shows it (${targets.length} place${targets.length === 1 ? '' : 's'}).`, 'success', 4500);
     });
   }) ?? null;
-  // AI Enhance → Merge finished: the new picture (ai-merged/…) joins the open album as a
-  // photo of its own (Unused in the photo tray) — it is never a version of one photo.
+  // AI Enhance → Merge finished: the new picture (ai-generated/merged-…) joins the open album
+  // as a photo of its own (Unused in the photo tray) — in the album it is never a version of photo 1.
   offJob = window.pebble.onEnhanceJob?.((st) => {
     const meta = project.meta; const p = project.project;
     if (!st || !meta || !p || meta.autoSave === false || st.folder !== meta.sourceFolder) return;
@@ -59,6 +63,30 @@ onMounted(() => {
   }) ?? null;
 });
 onBeforeUnmount(() => { offBlend?.(); offJob?.(); });
+
+async function showMergedEdit(rel: string, from: string | null) {
+  const p = project.project; const folder = project.meta?.sourceFolder;
+  if (!p || !folder) return;
+  if (!p.imageRegistry.some((r) => r.relativePath === rel)) {
+    const recs = await window.pebble.enhanceRecords(folder, [rel]).catch(() => []);
+    if (project.project !== p || !recs.length) return;
+    if (!p.imageRegistry.some((r) => r.relativePath === rel)) p.imageRegistry.push(...recs.map((r) => ({ ...r, parsedLabels: r.parsedLabels ?? {}, usedOnPages: [] })));
+  }
+  const targets: PageImage[] = [];
+  if (from) for (const pg of p.pages) for (const pi of pg.images) if (pi.filename === from) targets.push(pi);
+  const done = () => { project.syncUsage(p); project.markDirty(); useEditorStore().requestRender(); };
+  if (!targets.length) {
+    done();
+    app.toast(`Blend Studio saved ${rel.split('/').pop()} — it's in the album's photos (Unused); drag it onto any page.`, 'success', 6000);
+    return;
+  }
+  useHistoryStore().run({
+    type: 'version', description: 'Show the Blend Studio result',
+    execute: () => { for (const pi of targets) pi.filename = rel; done(); },
+    undo: () => { for (const pi of targets) pi.filename = from!; done(); },
+  });
+  app.toast(`Blend Studio saved ${rel.split('/').pop()} — it replaces the merged picture in ${targets.length} place${targets.length === 1 ? '' : 's'} (undo to go back; the merged picture stays in Unused).`, 'success', 6000);
+}
 </script>
 
 <template>

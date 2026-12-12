@@ -97,6 +97,7 @@ const api: PebbleApi = {
   editorFaceLayer: (req) => ipcRenderer.invoke('editor:faceLayer', req),
   editorFaceLayers: (req) => ipcRenderer.invoke('editor:faceLayers', req),
   editorFaceRelight: (req) => ipcRenderer.invoke('editor:faceRelight', req),
+  editorPickFacePhoto: (folder) => ipcRenderer.invoke('editor:pickFacePhoto', folder),
   openBlendWindow: (req) => ipcRenderer.invoke('blend:openWindow', req),
   blendSaved: (info) => ipcRenderer.invoke('blend:saved', info),
   focusMainWindow: () => ipcRenderer.invoke('blend:focusMain'),

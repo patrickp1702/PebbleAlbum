@@ -16,8 +16,10 @@
  *  3. For each match: its own 5-point alignment, mask and skin-tone match
  *     (composite.mjs faceLayer) → one patch PNG per person.
  *
- *   faceLayersCli.mjs '<json>'  json = { sources: string[], targetPath, outBase, count?, region?, feather?, toneMatch?, expand?, maskTop?, pad? }
+ *   faceLayersCli.mjs '<json>'  json = { sources: string[], targetPath, outBase, count?, region?, anyFace?, feather?, toneMatch?, expand?, maskTop?, pad? }
  *   region = {x,y,width,height} as fractions of the photo below → only the ONE face in that box.
+ *   anyFace (with region — "Change photo"): nobody recognised → the most similar face of the
+ *   source photo(s) is used anyway (matchedBy 'closest'); the user picked that photo for this person.
  *
  * Writes `<outBase>_<n>.png` per person and prints ONE line `@@RESULT {json}`:
  *   { ok, targetWidth, targetHeight, detected: { target, sources: number[] },
@@ -139,7 +141,17 @@ async function main() {
   sources = await loadSources(!!rg);
   let matches = sources.some((s) => s.faces.length) ? matchFaces(target, sources) : [];
   if (rg && !matches.some((m) => m.matchedBy === 'face')) { sources = await loadSources(false); matches = matchFaces(target, sources); }
-  if (!sources.some((s) => s.faces.length)) throw new Error('No faces found in the original photo(s).');
+  if (!sources.some((s) => s.faces.length)) throw new Error(a.anyFace ? 'No face found in that photo — pick one where the face is clear.' : 'No faces found in the original photo(s).');
+  if (a.anyFace && !matches.some((m) => m.matchedBy === 'face')) {
+    // "Change photo": the user chose this photo for this person — the most similar face wins
+    // (for a portrait, its only face), not a guess by position.
+    let best = null;
+    sources.forEach((src, s) => src.faces.forEach((sf, j) => {
+      const d = descriptorDistance(target.faces[0].descriptor, sf.descriptor);
+      if (!best || d < best.d) best = { s, j, d };
+    }));
+    if (best) matches = [{ t: 0, s: best.s, j: best.j, matchedBy: 'closest', distance: Math.round(best.d * 1000) / 1000 }];
+  }
   if (!matches.length) throw new Error('Could not match any person in the photo below to the original photo(s).');
 
   const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };

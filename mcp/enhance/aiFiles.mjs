@@ -3,6 +3,13 @@
  * -----------------------------------------------------------------------------
  *   <folder>/ai-generated/<stem>__ai01.png   every generated variation (many per photo)
  *   <folder>/ai-edited/<stem>__edit01.png    what the Image Editor saves (blend, face restore…)
+ *   <folder>/ai-generated/merged-<stem1>+<stem2>+…__ai01.png   AI Enhance → Merge (several photos)
+ *   <folder>/ai-edited/merged-<stem1>+<stem2>+…__edit01.png    Blend Studio on a merged picture
+ *
+ * MERGED pictures (prefix `merged-`, every source photo in the name): in AI Enhance they
+ * are versions of photo 1 like any AI result (compare, Blend Studio — with the other
+ * source photos at hand for faces). The ALBUM treats them differently: each is a photo
+ * of its own (Unused until placed), never shown in place of photo 1.
  *
  * <stem> = the photo's relative path without extension, with folder separators turned
  * into "_" (so `trip/IMG_1.jpg` → `trip_IMG_1`). The FOLDER is the source of truth:
@@ -18,9 +25,10 @@ import path from 'node:path';
 
 export const GEN_DIR = 'ai-generated';
 export const EDIT_DIR = 'ai-edited';
-/** AI Enhance → Merge: new pictures made from SEVERAL photos. Not versions of any one photo —
- *  ordinary album photos (the folder scan includes them; they start Unused). */
+/** Old builds saved merges to `ai-merged/` (scanned as ordinary photos — still are). */
 export const MERGE_DIR = 'ai-merged';
+/** Name prefix of a picture made from several photos (in ai-generated / ai-edited). */
+export const MERGE_PREFIX = 'merged-';
 export const SIDECAR = '.pebble-ai.json';
 const IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 const NAME_RE = /^(.*)__(ai|edit)(\d+)\.(png|jpe?g|webp)$/i;
@@ -30,6 +38,18 @@ export function stemOf(relPath) {
   const noExt = String(relPath).replace(/\.[^./\\]+$/, '');
   const s = noExt.split(/[\\/]+/).filter(Boolean).join('_').replace(/[^A-Za-z0-9._\- ]+/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100);
   return s || 'photo';
+}
+
+/** Is this file a merged picture (`merged-…`)? */
+export function isMergedName(relPath) {
+  return path.basename(String(relPath)).startsWith(MERGE_PREFIX);
+}
+
+/** File stem of a merge: `merged-<stem1>+<stem2>+…` (each shortened so the name stays < ~150). */
+export function mergeStem(sources) {
+  const stems = (sources || []).map(stemOf);
+  const each = Math.max(12, Math.floor(140 / Math.max(1, stems.length)));
+  return MERGE_PREFIX + stems.map((s) => s.slice(0, each).replace(/[.\s]+$/, '')).join('+');
 }
 
 /** Parse `<stem>__ai03.png` → { stem, kind: 'ai', n: 3 } | null. */
@@ -117,7 +137,7 @@ export async function listResults(folder) {
       out.push({
         kind: p?.kind === 'edit' || kind === 'edit' ? 'edit' : 'ai', file: f, relativePath: `${dir}/${f}`, absolutePath: abs,
         stem: p?.stem ?? f.replace(IMAGE_RE, ''), n: p?.n ?? 0,
-        source: meta.source, prompt: meta.prompt, provider: meta.provider, from: meta.from, album: typeof meta.album === 'string' ? meta.album : undefined, createdAt: meta.createdAt, mtimeMs: st.mtimeMs,
+        source: meta.source, ...(Array.isArray(meta.merged) ? { merged: meta.merged.map(String) } : {}), prompt: meta.prompt, provider: meta.provider, from: meta.from, album: typeof meta.album === 'string' ? meta.album : undefined, createdAt: meta.createdAt, mtimeMs: st.mtimeMs,
         width, height,
       });
     }
@@ -148,6 +168,8 @@ export async function writeResultFile(abs, buf) {
 // ── Versions shown IN PLACE of their photo (PageImage.version) ──────────────
 // = src/engine/aiVersions.ts (the app). Kept in step by hand: same rules, same names.
 const RESULT_AT_ANY_DEPTH = /(^|[\\/])(ai-generated|ai-edited)[\\/]/;
+/** A version of ONE photo (merged pictures are album photos of their own). */
+const isVersionRel = (rel) => RESULT_AT_ANY_DEPTH.test(rel) && !isMergedName(rel);
 const timeOf = (f) => (f.createdAt ? Date.parse(f.createdAt) || f.mtimeMs : f.mtimeMs);
 /** Versions an album shows AUTOMATICALLY: made for it, or for no album in particular. */
 export function autoFor(list, album) {
@@ -168,12 +190,13 @@ export function syncVersions(proj, results) {
   let changed = 0;
   const album = proj?.meta?.name;
   const reg = proj.imageRegistry || [];
-  const originals = reg.map((r) => r.relativePath).filter((r) => !RESULT_AT_ANY_DEPTH.test(r));
+  const originals = reg.map((r) => r.relativePath).filter((r) => !isVersionRel(r));
   const known = new Set(originals);
   const byStem = new Map();
   for (const rel of originals) if (!byStem.has(stemOf(rel))) byStem.set(stemOf(rel), rel);
   const by = new Map(); const ownerOf = new Map();
   for (const f of results) {
+    if (isMergedName(f.relativePath)) continue; // its own photo in the album
     const src = f.source && known.has(f.source) ? f.source : byStem.get(f.stem);
     if (!src) continue;
     if (!by.has(src)) by.set(src, []);
@@ -181,7 +204,7 @@ export function syncVersions(proj, results) {
   }
   for (const pg of (proj.pages || [])) {
     for (const pi of (pg.images || [])) {
-      if (RESULT_AT_ANY_DEPTH.test(pi.filename)) {
+      if (isVersionRel(pi.filename)) {
         const orig = ownerOf.get(pi.filename);
         if (orig) { pi.version = pi.filename; pi.filename = orig; pi.versionPinned = true; changed++; }
         continue;
@@ -198,6 +221,6 @@ export function syncVersions(proj, results) {
   const placed = new Set();
   for (const pg of (proj.pages || [])) for (const pi of (pg.images || [])) placed.add(pi.filename);
   const before = reg.length;
-  proj.imageRegistry = reg.filter((r) => !RESULT_AT_ANY_DEPTH.test(r.relativePath) || placed.has(r.relativePath));
+  proj.imageRegistry = reg.filter((r) => !isVersionRel(r.relativePath) || placed.has(r.relativePath));
   return changed + (before - proj.imageRegistry.length);
 }

@@ -11,14 +11,23 @@
  * Default (unpinned): a photo shows its newest edit, else its newest AI version, and
  * follows new versions as they appear. A version (or the original) the user picks is
  * pinned and kept. Folder names / stem rules = mcp/enhance/aiFiles.mjs.
+ *
+ * MERGED pictures (`merged-<photo1>+<photo2>…__aiNN` / `__editNN`, AI Enhance → Merge) are
+ * the exception: the album treats each as a photo of its OWN (Unused until placed), never
+ * as a version of photo 1. AI Enhance still lists them under photo 1 (`includeMerged`).
  */
 import type { PebbleProject, PageImage } from '@shared/pebble.types';
 import type { EnhanceResultFile } from '@shared/ipc.types';
 
-/** True for a file inside a result folder (at any depth). (The old agent's `enhanced/`
- *  finals were registered as album photos — they stay ordinary photos.) */
+/** A merged picture (made from several photos) — an album photo of its own. */
+export function isMergedFile(rel: string): boolean {
+  return (rel.split(/[\\/]+/).pop() ?? '').startsWith('merged-');
+}
+
+/** True for a VERSION file: inside a result folder (at any depth), not a merged picture.
+ *  (The old agent's `enhanced/` finals were registered as album photos — they stay ordinary photos.) */
 export function isResultPath(rel: string): boolean {
-  return /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(rel);
+  return /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(rel) && !isMergedFile(rel);
 }
 
 /** = stemOf() in mcp/enhance/aiFiles.mjs: `trip/IMG_1.jpg` → `trip_IMG_1`. */
@@ -33,13 +42,15 @@ export function displayFile(pi: Pick<PageImage, 'filename' | 'version'>): string
   return pi.version && isResultPath(pi.version) && !pi.version.split(/[\\/]+/).includes('..') ? pi.version : pi.filename;
 }
 
-/** Original photo relativePath → its versions (sidecar source wins, else the stem). */
-export function versionsByPhoto(originals: readonly string[], results: readonly EnhanceResultFile[]): Map<string, EnhanceResultFile[]> {
+/** Original photo relativePath → its versions (sidecar source wins, else the stem).
+ *  Merged pictures only with `includeMerged` (AI Enhance: under photo 1). */
+export function versionsByPhoto(originals: readonly string[], results: readonly EnhanceResultFile[], includeMerged = false): Map<string, EnhanceResultFile[]> {
   const known = new Set(originals);
   const byStem = new Map<string, string>();
   for (const rel of originals) if (!byStem.has(stemOf(rel))) byStem.set(stemOf(rel), rel);
   const m = new Map<string, EnhanceResultFile[]>();
   for (const f of results) {
+    if (!includeMerged && isMergedFile(f.relativePath)) continue;
     const src = f.source && known.has(f.source) ? f.source : byStem.get(f.stem);
     if (!src) continue;
     const list = m.get(src) ?? [];

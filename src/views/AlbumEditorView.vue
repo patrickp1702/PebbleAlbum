@@ -17,6 +17,7 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useAppStore } from '@/stores/appStore';
+import { isMergedFile } from '@/engine/aiVersions';
 import AlbumCanvas from '@/components/canvas/AlbumCanvas.vue';
 import PageTurnScene from '@/components/canvas/PageTurnScene.vue';
 import PageStrip from '@/components/editor/PageStrip.vue';
@@ -422,6 +423,13 @@ const enhanceTitle = computed(() => (selectedPhoto.value
   : 'AI Enhance — re-imagine scene and wardrobe with your agent, keeping the real faces (select a photo first to open it directly)'));
 function openEnhance() {
   const pi = selectedPhoto.value;
+  // A merged picture (merged-…): in AI Enhance it is a version of its photo 1 → that photo's
+  // compare window, showing this picture (Blend Studio from there).
+  if (pi && isMergedFile(pi.filename)) {
+    const f = project.aiResults.find((r) => r.relativePath === pi.filename);
+    const photo1 = f?.merged?.[0] ?? f?.source;
+    if (photo1) { void router.push({ path: '/enhance', query: { from: 'editor', photo: photo1, show: pi.filename } }); return; }
+  }
   void router.push({ path: '/enhance', query: pi ? { from: 'editor', photo: pi.filename, show: pi.version ?? '' } : { from: 'editor' } });
 }
 

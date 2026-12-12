@@ -12,7 +12,7 @@
  *    `<sourceFolder>/.pebble_work/<stem>__aiedit_<ts>.<ext>`.
  * `.pebble_work/` is skipped by album folder scans (folder.ipc.ts).
  */
-import { ipcMain, app } from 'electron';
+import { ipcMain, app, dialog, BrowserWindow } from 'electron';
 import { spawn } from 'node:child_process';
 import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
@@ -88,12 +88,12 @@ export function registerBlendIpc(): void {
     const targetPath = inside(folder, req.targetRel);
     const base = `${WORK_DIR}/${stemOf(req.sourceRels[0])}__face_${Date.now()}`;
     const r = await runCli({
-      sources, targetPath, outBase: inside(folder, base), count: req.count, region: req.region,
+      sources, targetPath, outBase: inside(folder, base), count: req.count, region: req.region, anyFace: !!req.anyFace,
       feather: req.feather, toneMatch: req.toneMatch, expand: req.expand, maskTop: req.maskTop, pad: req.pad,
     }, 300_000, 'faceLayersCli.mjs');
     if (!r.ok) return { ok: false, error: String(r.error || 'Face restore failed.') };
     const layers: NonNullable<FaceLayersResult['layers']> = [];
-    for (const l of r.layers as Array<{ file: string; box: { x: number; y: number; width: number; height: number }; maskPng: string; residualPx: number; source: number; matchedBy: 'face' | 'position'; distance: number }>) {
+    for (const l of r.layers as Array<{ file: string; box: { x: number; y: number; width: number; height: number }; maskPng: string; residualPx: number; source: number; matchedBy: 'face' | 'position' | 'closest'; distance: number }>) {
       const abs = inside(folder, path.relative(folder, l.file));
       const record = await buildImageRecord(folder, abs);
       record.relativePath = path.relative(folder, abs).split(path.sep).join('/');
@@ -101,6 +101,29 @@ export function registerBlendIpc(): void {
     }
     const det = r.detected as { target: number; sources: number[] };
     return { ok: true, targetWidth: Number(r.targetWidth), targetHeight: Number(r.targetHeight), layers, facesBelow: det.target, facesInSources: det.sources, unmatched: Number(r.unmatched) };
+  });
+
+  /**
+   * "Change photo" of a face layer: pick an image. A file inside the photo folder is used in
+   * place; anything else is copied to `.pebble_work/uploads/` (hidden from the album).
+   */
+  ipcMain.handle('editor:pickFacePhoto', async (e, sourceFolder: string): Promise<string | null> => {
+    const folder = path.resolve(sourceFolder);
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Change photo — pick a photo of this person', defaultPath: folder, properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'tif', 'tiff'] }],
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || !res.filePaths[0]) return null;
+    const abs = path.resolve(res.filePaths[0]);
+    if (abs.startsWith(folder + path.sep)) return path.relative(folder, abs).split(path.sep).join('/');
+    const dir = path.join(folder, WORK_DIR, 'uploads');
+    await fs.mkdir(dir, { recursive: true });
+    const ext = path.extname(abs).toLowerCase();
+    const name = `${path.basename(abs, path.extname(abs)).replace(/[^A-Za-z0-9._\- ]+/g, '_').slice(0, 80) || 'photo'}_${Date.now()}${ext}`;
+    await fs.copyFile(abs, path.join(dir, name));
+    return `${WORK_DIR}/uploads/${name}`;
   });
 
   /**
