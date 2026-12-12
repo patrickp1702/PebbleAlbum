@@ -415,6 +415,10 @@ function onKey(e: KeyboardEvent) {
 /** AI Enhance versions: show each photo's chosen version in place (rescanned when the
  *  window regains focus, so versions generated meanwhile appear). */
 function refreshVersions() { void project.refreshAiVersions().then((changed) => { if (changed) editor.requestRender(); }); }
+/** A photo placed, moved, swapped or regenerated shows its version at once (last scan). */
+watch(() => project.pages.map((p) => p.images.map((i) => `${i.filename}|${i.version ?? ''}|${i.versionPinned ? 1 : 0}`).join(',')).join(';'), () => {
+  if (project.aiResults.length && project.applyAiResults(project.aiResults)) editor.requestRender();
+});
 onMounted(() => {
   if (!project.project) { router.replace('/'); return; }
   window.addEventListener('keydown', onKey);

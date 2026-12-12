@@ -15,9 +15,10 @@
 import type { PebbleProject, PageImage } from '@shared/pebble.types';
 import type { EnhanceResultFile } from '@shared/ipc.types';
 
-/** True for a file inside a result folder (at any depth), or the legacy `enhanced/`. */
+/** True for a file inside a result folder (at any depth). (The old agent's `enhanced/`
+ *  finals were registered as album photos — they stay ordinary photos.) */
 export function isResultPath(rel: string): boolean {
-  return /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(rel) || rel.startsWith('enhanced/');
+  return /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(rel);
 }
 
 /** = stemOf() in mcp/enhance/aiFiles.mjs: `trip/IMG_1.jpg` → `trip_IMG_1`. */
@@ -29,7 +30,7 @@ export function stemOf(rel: string): string {
 
 /** The file a placed photo is DRAWN from: its version when set (and a result file), else the original. */
 export function displayFile(pi: Pick<PageImage, 'filename' | 'version'>): string {
-  return pi.version && isResultPath(pi.version) && !pi.version.includes('..') ? pi.version : pi.filename;
+  return pi.version && isResultPath(pi.version) && !pi.version.split(/[\\/]+/).includes('..') ? pi.version : pi.filename;
 }
 
 /** Original photo relativePath → its versions (sidecar source wins, else the stem). */

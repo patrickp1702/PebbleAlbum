@@ -363,6 +363,9 @@ export interface EnhanceResultFile {
   from?: string;
   createdAt?: string;
   mtimeMs: number;
+  /** Pixel size (sidecar, else the file header). */
+  width?: number;
+  height?: number;
 }
 
 /** Image Editor → Blend → Face restore (electron/ipc/blend.ipc.ts). Paths relative to sourceFolder. */

@@ -8,6 +8,7 @@
  * The actual Fabric.js → dataURL rendering lives in the canvas component; this
  * module is the glue + validation layer so it stays testable.
  */
+import { displayFile } from './aiVersions';
 import type { PebbleProject, AlbumPage } from '@shared/pebble.types';
 import { ensureFontsLoaded } from './fontLoader';
 import type { ExportPageData, PDFExportOptions, ImageExportOptions } from '@shared/ipc.types';
@@ -58,7 +59,8 @@ export function runPrintChecklist(
   const targetDpi = project.meta.dpi;
   project.pages.forEach((page, pi) => {
     page.images.forEach((img) => {
-      const rec = byName.get(img.filename);
+      // The file actually printed: the photo's AI version when it shows one.
+      const rec = byName.get(displayFile(img)) ?? byName.get(img.filename);
       if (!rec || rec.missing) {
         warns.push({ page: pi + 1, kind: 'missing', message: `Missing source image: ${img.filename}` });
         return;

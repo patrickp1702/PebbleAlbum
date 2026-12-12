@@ -85,15 +85,19 @@ export async function reserveName(dirAbs, stem, kind, ext) {
 }
 
 /**
- * Every result file of a photo folder.
- * @returns {Promise<Array<{kind:'ai'|'edit', file:string, relativePath:string, absolutePath:string, stem:string, n:number, source?:string, prompt?:string, provider?:string, from?:string, createdAt?:string, mtimeMs:number}>>}
+ * Every result file of a photo folder (with pixel size: sidecar, else the file header).
+ * THROWS when the photo folder itself (or a result folder that exists) can't be read —
+ * an offline drive must not look like "no versions" (callers would drop the user's picks).
+ * @returns {Promise<Array<{kind:'ai'|'edit', file:string, relativePath:string, absolutePath:string, stem:string, n:number, source?:string, prompt?:string, provider?:string, from?:string, createdAt?:string, mtimeMs:number, width?:number, height?:number}>>}
  */
 export async function listResults(folder) {
+  const root = await fs.stat(folder);
+  if (!root.isDirectory()) throw new Error(`Not a folder: ${folder}`);
   const out = [];
   for (const [dir, kind] of [[GEN_DIR, 'ai'], [EDIT_DIR, 'edit']]) {
     const dirAbs = path.join(folder, dir);
     let names = [];
-    try { names = await fs.readdir(dirAbs); } catch { continue; }
+    try { names = await fs.readdir(dirAbs); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') continue; throw e; }
     const side = await readSidecar(dirAbs);
     for (const f of names) {
       if (!IMAGE_RE.test(f) || f.startsWith('.')) continue;
@@ -104,12 +108,88 @@ export async function listResults(folder) {
       if (!st.isFile() || st.size === 0) continue; // a reserved name still being written
       const p = parseResultName(f);
       const meta = side.files[f] || {};
+      let width = Number(meta.width) || undefined; let height = Number(meta.height) || undefined;
+      // eslint-disable-next-line no-await-in-loop
+      if (!width || !height) ({ width, height } = await imageSize(abs));
       out.push({
         kind: p?.kind === 'edit' || kind === 'edit' ? 'edit' : 'ai', file: f, relativePath: `${dir}/${f}`, absolutePath: abs,
         stem: p?.stem ?? f.replace(IMAGE_RE, ''), n: p?.n ?? 0,
         source: meta.source, prompt: meta.prompt, provider: meta.provider, from: meta.from, createdAt: meta.createdAt, mtimeMs: st.mtimeMs,
+        width, height,
       });
     }
   }
   return out.sort((a, b) => (a.stem === b.stem ? (a.kind === b.kind ? a.n - b.n : a.kind === 'ai' ? -1 : 1) : a.stem.localeCompare(b.stem)));
+}
+
+/** Oriented pixel size from the file header ({} when unreadable). */
+async function imageSize(abs) {
+  try {
+    const sharp = (await import('sharp')).default;
+    const m = await sharp(abs).metadata();
+    const swap = (m.orientation || 1) >= 5;
+    return { width: (swap ? m.height : m.width) || undefined, height: (swap ? m.width : m.height) || undefined };
+  } catch { return {}; }
+}
+
+/**
+ * Write a result file so a scan never sees it half-written: temp file, then rename
+ * over the name `reserveName` reserved (the empty reserved file is skipped by scans).
+ */
+export async function writeResultFile(abs, buf) {
+  const tmp = `${abs}.part`;
+  try { await fs.writeFile(tmp, buf); await fs.rename(tmp, abs); }
+  catch (e) { await fs.unlink(tmp).catch(() => {}); await fs.unlink(abs).catch(() => {}); throw e; }
+}
+
+// ── Versions shown IN PLACE of their photo (PageImage.version) ──────────────
+// = src/engine/aiVersions.ts (the app). Kept in step by hand: same rules, same names.
+const RESULT_AT_ANY_DEPTH = /(^|[\\/])(ai-generated|ai-edited)[\\/]/;
+const timeOf = (f) => (f.createdAt ? Date.parse(f.createdAt) || f.mtimeMs : f.mtimeMs);
+/** The newest edit, else the newest AI version (null when none). */
+export function preferredVersion(list) {
+  if (!list || !list.length) return null;
+  const pick = (k) => list.filter((f) => f.kind === k).sort((a, b) => timeOf(b) - timeOf(a) || b.n - a.n)[0];
+  return pick('edit') || pick('ai') || null;
+}
+/**
+ * Bring a project in line with the result folders (mutates; returns the number of changes):
+ * placed result files become their original showing that version (pinned); unplaced
+ * result records leave the registry; unpinned photos follow their preferred version.
+ */
+export function syncVersions(proj, results) {
+  let changed = 0;
+  const reg = proj.imageRegistry || [];
+  const originals = reg.map((r) => r.relativePath).filter((r) => !RESULT_AT_ANY_DEPTH.test(r));
+  const known = new Set(originals);
+  const byStem = new Map();
+  for (const rel of originals) if (!byStem.has(stemOf(rel))) byStem.set(stemOf(rel), rel);
+  const by = new Map(); const ownerOf = new Map();
+  for (const f of results) {
+    const src = f.source && known.has(f.source) ? f.source : byStem.get(f.stem);
+    if (!src) continue;
+    if (!by.has(src)) by.set(src, []);
+    by.get(src).push(f); ownerOf.set(f.relativePath, src);
+  }
+  for (const pg of (proj.pages || [])) {
+    for (const pi of (pg.images || [])) {
+      if (RESULT_AT_ANY_DEPTH.test(pi.filename)) {
+        const orig = ownerOf.get(pi.filename);
+        if (orig) { pi.version = pi.filename; pi.filename = orig; pi.versionPinned = true; changed++; }
+        continue;
+      }
+      const list = by.get(pi.filename);
+      if (pi.versionPinned) {
+        if (pi.version && !(list || []).some((f) => f.relativePath === pi.version)) { delete pi.version; changed++; }
+        continue;
+      }
+      const want = preferredVersion(list)?.relativePath;
+      if ((pi.version ?? undefined) !== want) { if (want) pi.version = want; else delete pi.version; changed++; }
+    }
+  }
+  const placed = new Set();
+  for (const pg of (proj.pages || [])) for (const pi of (pg.images || [])) placed.add(pi.filename);
+  const before = reg.length;
+  proj.imageRegistry = reg.filter((r) => !RESULT_AT_ANY_DEPTH.test(r.relativePath) || placed.has(r.relativePath));
+  return changed + (before - proj.imageRegistry.length);
 }

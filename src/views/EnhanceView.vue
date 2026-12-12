@@ -193,7 +193,7 @@ async function openFolder() {
 const enh = computed<EnhanceConfig | null>(() => project.project?.enhance ?? null);
 const itemsByName = computed(() => new Map((enh.value?.items ?? []).map((i) => [i.filename, i])));
 /** Queue candidates: every registry photo except the agent's own outputs. */
-const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !isResultPath(r.relativePath)));
+const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !isResultPath(r.relativePath) && !r.relativePath.startsWith('enhanced/'))); // + the old agent's finals
 const show = ref<'all' | 'queued'>('all');
 const shown = computed(() => (show.value === 'queued' ? photos.value.filter((r) => itemsByName.value.has(r.relativePath)) : photos.value));
 const queuedCount = computed(() => enh.value?.items.length ?? 0);

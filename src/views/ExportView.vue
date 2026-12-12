@@ -32,7 +32,11 @@ const progress = reactive({ pct: 0, step: '' });
 
 const warnings = computed(() => {
   if (!project.project) return [];
-  return runPrintChecklist(project.project, project.images.map((r) => ({ filename: r.relativePath, width: r.width, height: r.height })));
+  return runPrintChecklist(project.project, [
+    ...project.images.map((r) => ({ filename: r.relativePath, width: r.width, height: r.height })),
+    // AI versions shown in place of their photo — checked at their own size.
+    ...project.aiResults.filter((f) => f.width && f.height).map((f) => ({ filename: f.relativePath, width: f.width!, height: f.height! })),
+  ]);
 });
 
 onMounted(async () => {

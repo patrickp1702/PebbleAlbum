@@ -23,7 +23,7 @@ import { pebbleRoot } from './project.ipc';
 import { buildImageRecord } from './folder.ipc';
 import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { generateImage } from '../../mcp/enhance/providers';
-import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, listResults } from '../../mcp/enhance/aiFiles';
+import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, listResults, writeResultFile } from '../../mcp/enhance/aiFiles';
 import type { AiProviderConfig, EnhanceJobRequest, EnhanceJobState, EnhanceResultFile, ImageRecordLite } from '../../src/types/ipc.types';
 import type { ImageRecord } from '../../src/types/pebble.types';
 
@@ -64,7 +64,7 @@ async function generateOne(cfg: AiProviderConfig, folder: string, filename: stri
   const ext = /jpe?g/i.test(gen.mime) ? 'jpg' : /webp/i.test(gen.mime) ? 'webp' : 'png';
   const dirAbs = path.join(folder, GEN_DIR);
   const { abs, file } = await reserveName(dirAbs, stemOf(filename), 'ai', ext);
-  try { await fs.writeFile(abs, gen.buffer); } catch (e) { await fs.unlink(abs).catch(() => {}); throw e; }
+  await writeResultFile(abs, gen.buffer); // temp + rename: a scan never sees it half-written
   await updateSidecar(dirAbs, (files: Record<string, unknown>) => {
     files[file] = { source: filename, prompt: prompt.trim(), identity: !!identityText.trim(), provider: providerLabel(cfg), model: gen.model, width: gen.width, height: gen.height, createdAt: new Date().toISOString() };
   });
@@ -171,7 +171,7 @@ export function registerEnhanceJobIpc(): void {
       : await sharp(buf).png().toBuffer();
     const dirAbs = path.join(path.resolve(folder), EDIT_DIR);
     const { abs, file, n } = await reserveName(dirAbs, stemOf(sourceRel), 'edit', format);
-    try { await fs.writeFile(abs, buf); } catch (e) { await fs.unlink(abs).catch(() => {}); throw e; }
+    await writeResultFile(abs, buf);
     const createdAt = new Date().toISOString();
     await updateSidecar(dirAbs, (files: Record<string, unknown>) => { files[file] = { source: sourceRel, from: meta?.from, createdAt }; });
     return { kind: 'edit', file, relativePath: `${EDIT_DIR}/${file}`, absolutePath: abs, stem: stemOf(sourceRel), n, source: sourceRel, from: meta?.from, createdAt, mtimeMs: Date.now() };

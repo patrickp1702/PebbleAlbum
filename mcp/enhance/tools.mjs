@@ -23,7 +23,7 @@ import { readProviderConfig, providerStatus, PROVIDER_DEFAULTS } from './provide
 import { generateImage, providerSupportsMask } from './providers.mjs';
 import { detectFace, compareMetrics } from './face.mjs';
 import { compositeFace, keepFaceMaskPng } from './composite.mjs';
-import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar } from './aiFiles.mjs';
+import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, writeResultFile } from './aiFiles.mjs';
 
 export const DEFAULT_IDENTITY_TEXT = "Use the exact person/people from the attached photo as the identity reference. Preserve their face with full accuracy — facial features, face shape, jawline, nose, eyes, eyebrows, lips, and their natural expression exactly as in the reference. Keep the original skin tone, complexion, and any distinguishing marks unchanged. Maintain the original hairstyle's length, color, and texture realistically. Keep body proportions true to the reference. Keep the same head direction, gaze and camera angle. Do not beautify, slim, smooth, age, de-age, reshape, or otherwise reinterpret the identity in any way. The person must remain instantly recognizable as the same individual. Only the scene, wardrobe, lighting, and setting described may change — the identity must not.";
 export const POSE_LOCK = 'Keep the same head direction, gaze and framing as the input photo.';
@@ -308,7 +308,7 @@ export function registerEnhanceTools(ctx) {
         const out = await reserveOut(ctx, proj, GEN_DIR, item, 'ai', 'png');
         relOut = out.rel;
         const outAbs = out.abs;
-        try { await fs.writeFile(outAbs, png); } catch (werr) { await fs.unlink(outAbs).catch(() => {}); throw werr; }
+        await writeResultFile(outAbs, png);
         await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, prompt: String(prompt).trim(), provider: cfg.provider, model: gen.model || cfg.model, agent: true, createdAt: nowIso() }; }).catch(() => {});
         meta = await sharp(png).metadata();
         const varDet = await detectFace(outAbs);
@@ -384,7 +384,7 @@ export function registerEnhanceTools(ctx) {
       const out = await reserveOut(ctx, proj, EDIT_DIR, item, 'edit', 'jpg');
       const relFinal = out.rel;
       const finalAbs = out.abs;
-      try { await fs.writeFile(finalAbs, res.buffer); } catch (werr) { await fs.unlink(finalAbs).catch(() => {}); throw werr; }
+      await writeResultFile(finalAbs, res.buffer);
       await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, from: att.path, kind: 'face-composite', agent: true, createdAt: nowIso() }; }).catch(() => {});
 
       const fresh = await loadProject(project);

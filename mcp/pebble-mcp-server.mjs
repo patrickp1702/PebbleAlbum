@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import * as RF from './render-fidelity.mjs';
 import sharp from 'sharp';
 import { registerEnhanceTools } from './enhance/tools.mjs';
+import { listResults, syncVersions } from './enhance/aiFiles.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = process.env.PEBBLE_APP_ROOT || path.join(HERE, '..');
@@ -185,8 +186,21 @@ async function resolveProjectPath(project) {
 async function loadProject(project) {
   const filePath = await resolveProjectPath(project);
   const proj = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+  await syncAiVersionsOf(proj);
   await primeOrientedDims(proj);
   return { filePath, proj };
+}
+
+/**
+ * AI Enhance versions (ai-generated / ai-edited) are never album photos: every load and
+ * save merges them into their original photo (shown in place via `version`), the same
+ * rules the app applies (mcp/enhance/aiFiles.mjs syncVersions = src/engine/aiVersions.ts).
+ * An unreadable folder changes nothing.
+ */
+async function syncAiVersionsOf(proj) {
+  const folder = proj?.meta?.sourceFolder;
+  if (!folder || !Array.isArray(proj.pages) || !Array.isArray(proj.imageRegistry)) return 0;
+  try { return syncVersions(proj, await listResults(folder)); } catch { return 0; }
 }
 
 async function saveProject(filePath, proj) {
@@ -195,6 +209,7 @@ async function saveProject(filePath, proj) {
   if (!isInside(PROJECT_ROOT, full) || !full.endsWith('.pebble')) {
     throw new Error('Refused: project writes are restricted to the Pebble projects folder.');
   }
+  await syncAiVersionsOf(proj); // photos placed by this call show their AI version too
   if (proj.meta) { proj.meta.updatedAt = new Date().toISOString(); proj.meta.pageCount = (proj.pages || []).length; }
   const json = JSON.stringify(proj, null, 2);
   // Atomic temp-file + rename: the app (or another reader) must never see a
@@ -237,7 +252,7 @@ async function primeOrientedDims(proj) {
  */
 function displayFileOf(pi) {
   const v = pi && pi.version;
-  return typeof v === 'string' && /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(v) && !v.includes('..') ? v : pi.filename;
+  return typeof v === 'string' && /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(v) && !v.split(/[\\/]+/).includes('..') ? v : pi.filename;
 }
 /** Size of what is drawn: the registry record for the original, else the version file's own size. */
 async function drawnDims(proj, pi) {
