@@ -305,6 +305,13 @@ export async function compositeFace({ sourcePath, sourceFace, variantPath, varia
   };
 }
 
+/** EXIF-upright RGBA raw pixels (optionally resized to w×h). */
+export function loadRgba(file, w = 0, h = 0) {
+  let p = sharp(file).rotate();
+  if (w && h) p = p.resize(w, h, { fit: 'fill' });
+  return p.removeAlpha().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+}
+
 /**
  * Image Editor "Face restore": instead of baking the face into the target (compositeFace),
  * build an EDITABLE layer — the source photo warped onto the target's face position and
@@ -321,11 +328,13 @@ export async function compositeFace({ sourcePath, sourceFace, variantPath, varia
  * @param {number} [o.pad=0.9]   extra box around the face, × face width on each side
  * @returns {Promise<{patch:Buffer, mask:Buffer, box:{x:number,y:number,width:number,height:number}, targetWidth:number, targetHeight:number, residualPx:number, scale:number, rotationDeg:number}>}
  */
-export async function faceLayer({ sourcePath, sourceFace, targetPath, targetFace, feather = 0.14, toneMatch = 0.85, expand = 1.08, maskTop = 0.4, pad = 0.9 }) {
-  const { data: tdata, info: tinfo } = await sharp(targetPath).rotate().removeAlpha().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+export async function faceLayer({ sourcePath, sourceFace, targetPath, targetFace, feather = 0.14, toneMatch = 0.85, expand = 1.08, maskTop = 0.4, pad = 0.9, targetRaw = null, sourceRaw = null }) {
+  // targetRaw / sourceRaw: optional pre-decoded RGBA ({data, info}) — the several-people
+  // flow decodes each photo once and reuses it for every face.
+  const { data: tdata, info: tinfo } = targetRaw ?? await loadRgba(targetPath);
   const W = tinfo.width; const H = tinfo.height;
   const dstPts = fivePoints(targetFace.landmarks);
-  const { data: sdata, info: sinfo } = await sharp(sourcePath).rotate().resize(sourceFace.width, sourceFace.height, { fit: 'fill' }).removeAlpha().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { data: sdata, info: sinfo } = sourceRaw ?? await loadRgba(sourcePath, sourceFace.width, sourceFace.height);
   const SW = sinfo.width; const SH = sinfo.height;
   const T = similarityTransform(fivePoints(sourceFace.landmarks), dstPts);
   const det = T.a * T.a + T.b * T.b;

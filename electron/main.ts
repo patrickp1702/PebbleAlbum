@@ -3,7 +3,7 @@
  * all IPC handlers, and manages app lifecycle. Renderer security is locked down:
  * context isolation on, node integration off, and a strict preload bridge.
  */
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerFolderIpc } from './ipc/folder.ipc';
@@ -45,6 +45,27 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
+const webPreferences = () => ({
+  preload: path.join(__dirnameLocal, '../preload/index.cjs'),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: false,
+  // Don't pause/slow rAF + timers when the window is backgrounded — the video
+  // export records the live canvas in real time and must not freeze on blur.
+  backgroundThrottling: false,
+});
+
+/** Load the renderer (optionally at a hash route) — electron-vite injects ELECTRON_RENDERER_URL in dev. */
+function loadRenderer(win: BrowserWindow, hash = ''): void {
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  if (devUrl) win.loadURL(hash ? `${devUrl}#${hash}` : devUrl);
+  else win.loadFile(path.join(__dirnameLocal, '../renderer/index.html'), hash ? { hash } : undefined);
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1480,
@@ -54,28 +75,55 @@ function createWindow(): void {
     backgroundColor: '#1A1A2E',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     show: false,
-    webPreferences: {
-      preload: path.join(__dirnameLocal, '../preload/index.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-      // Don't pause/slow rAF + timers when the window is backgrounded — the video
-      // export records the live canvas in real time and must not freeze on blur.
-      backgroundThrottling: false,
-    },
+    webPreferences: webPreferences(),
   });
-
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.on('closed', () => { mainWindow = null; });
+  loadRenderer(mainWindow);
+}
 
-  // electron-vite injects ELECTRON_RENDERER_URL in dev; load the built file otherwise.
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
-  if (devUrl) mainWindow.loadURL(devUrl);
-  else mainWindow.loadFile(path.join(__dirnameLocal, '../renderer/index.html'));
-
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: 'deny' };
+// ── Blend Studio: the AI-version + original-faces editor in its OWN window ─────────
+// Opened from AI Enhance and from the album's photo version bar (same module, Pixart's
+// AI mode, route /pixart?…&detached=1). One window per (folder, photo, AI version):
+// asking again focuses it. A save there is broadcast so the album / AI Enhance refresh.
+interface BlendWindowRequest { folder: string; source: string; base?: string | null; album?: string }
+const blendWindows = new Map<string, BrowserWindow>();
+function openBlendWindow(req: BlendWindowRequest): { reused: boolean } {
+  if (!req?.folder || !req?.source) throw new Error('folder and source are required.');
+  const key = `${req.folder}|${req.source}|${req.base ?? ''}`;
+  const open = blendWindows.get(key);
+  if (open && !open.isDestroyed()) {
+    if (open.isMinimized()) open.restore();
+    open.focus();
+    return { reused: true };
+  }
+  const win = new BrowserWindow({
+    width: 1360,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    backgroundColor: '#1A1A2E',
+    title: `Blend Studio — ${req.source.split('/').pop()}`,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    show: false,
+    webPreferences: webPreferences(),
   });
+  blendWindows.set(key, win);
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => { if (blendWindows.get(key) === win) blendWindows.delete(key); });
+  // The page sets onbeforeunload while it has unsaved edits → ask before closing.
+  win.webContents.on('will-prevent-unload', (e) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question', buttons: ['Close without saving', 'Keep editing'], defaultId: 1, cancelId: 1,
+      message: 'Close Blend Studio without saving?', detail: 'Your blend has not been saved to ai-edited yet.',
+    });
+    if (choice === 0) e.preventDefault(); // preventDefault here = ignore the unload guard and close
+  });
+  const q = new URLSearchParams({ folder: req.folder, source: req.source, detached: '1' });
+  if (req.base) q.set('base', req.base);
+  if (req.album) q.set('album', req.album);
+  loadRenderer(win, `/pixart?${q.toString()}`);
+  return { reused: false };
 }
 
 /** App-level IPC handlers (version, shell helpers, paths, updates). */
@@ -91,6 +139,12 @@ function registerAppIpc(): void {
   ipcMain.handle('app:home', () => app.getPath('home'));
   ipcMain.handle('app:pebbleFolder', () => pebbleRoot());
   ipcMain.handle('app:checkUpdates', () => null); // hook for an updater later
+  ipcMain.handle('blend:openWindow', (_e, req: BlendWindowRequest) => openBlendWindow(req));
+  // A Blend Studio save → tell every OTHER window (album / AI Enhance refresh their versions).
+  ipcMain.handle('blend:saved', (e, info: unknown) => {
+    for (const w of BrowserWindow.getAllWindows()) if (w.webContents !== e.sender && !w.isDestroyed()) w.webContents.send('blend:saved', info);
+  });
+  ipcMain.handle('blend:focusMain', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus(); else createWindow(); });
 }
 
 app.whenReady().then(() => {
@@ -112,7 +166,8 @@ app.whenReady().then(() => {
   createWindow();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    // A Blend Studio window alone doesn't count — the dock click brings the main window back.
+    if (!mainWindow) createWindow();
   });
 });
 

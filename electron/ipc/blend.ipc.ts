@@ -22,14 +22,14 @@ import { pebbleRoot } from './project.ipc';
 import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { generateImage } from '../../mcp/enhance/providers';
 import { stemOf } from '../../mcp/enhance/aiFiles';
-import type { FaceLayerRequest, FaceLayerResult, AiEditRequest, AiEditResult } from '../../src/types/ipc.types';
+import type { FaceLayerRequest, FaceLayerResult, FaceLayersRequest, FaceLayersResult, AiEditRequest, AiEditResult } from '../../src/types/ipc.types';
 
 const WORK_DIR = '.pebble_work';
 
-function cliPath(): string {
+function cliPath(name = 'faceLayerCli.mjs'): string {
   const candidates = [
-    path.join(app.getAppPath(), 'mcp', 'enhance', 'faceLayerCli.mjs'),
-    path.join(process.resourcesPath || '', 'mcp', 'enhance', 'faceLayerCli.mjs'),
+    path.join(app.getAppPath(), 'mcp', 'enhance', name),
+    path.join(process.resourcesPath || '', 'mcp', 'enhance', name),
   ];
   return candidates.find((p) => existsSync(p)) ?? candidates[0];
 }
@@ -42,9 +42,9 @@ function inside(folder: string, rel: string): string {
   return abs;
 }
 
-function runCli(args: Record<string, unknown>, timeoutMs = 120_000): Promise<Record<string, unknown>> {
+function runCli(args: Record<string, unknown>, timeoutMs = 120_000, cli = 'faceLayerCli.mjs'): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliPath(), JSON.stringify(args)], {
+    const child = spawn(process.execPath, [cliPath(cli), JSON.stringify(args)], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEBBLE_APP_ROOT: app.getAppPath() },
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
@@ -78,6 +78,28 @@ export function registerBlendIpc(): void {
       ok: true, record, box: r.box as FaceLayerResult['box'], targetWidth: Number(r.targetWidth), targetHeight: Number(r.targetHeight),
       maskDataUrl: `data:image/png;base64,${r.maskPng as string}`, residualPx: Number(r.residualPx), rotationDeg: Number(r.rotationDeg), scale: Number(r.scale),
     };
+  });
+
+  /** Several people: every face in the photo below gets its own matched, aligned face layer. */
+  ipcMain.handle('editor:faceLayers', async (_e, req: FaceLayersRequest): Promise<FaceLayersResult> => {
+    const folder = path.resolve(req.sourceFolder);
+    const sources = req.sourceRels.map((r) => inside(folder, r));
+    const targetPath = inside(folder, req.targetRel);
+    const base = `${WORK_DIR}/${stemOf(req.sourceRels[0])}__face_${Date.now()}`;
+    const r = await runCli({
+      sources, targetPath, outBase: inside(folder, base), count: req.count,
+      feather: req.feather, toneMatch: req.toneMatch, expand: req.expand, maskTop: req.maskTop, pad: req.pad,
+    }, 300_000, 'faceLayersCli.mjs');
+    if (!r.ok) return { ok: false, error: String(r.error || 'Face restore failed.') };
+    const layers: NonNullable<FaceLayersResult['layers']> = [];
+    for (const l of r.layers as Array<{ file: string; box: { x: number; y: number; width: number; height: number }; maskPng: string; residualPx: number; source: number; matchedBy: 'face' | 'position'; distance: number }>) {
+      const abs = inside(folder, path.relative(folder, l.file));
+      const record = await buildImageRecord(folder, abs);
+      record.relativePath = path.relative(folder, abs).split(path.sep).join('/');
+      layers.push({ record, box: l.box, maskDataUrl: `data:image/png;base64,${l.maskPng}`, residualPx: l.residualPx, sourceRel: req.sourceRels[l.source], matchedBy: l.matchedBy, distance: l.distance });
+    }
+    const det = r.detected as { target: number; sources: number[] };
+    return { ok: true, targetWidth: Number(r.targetWidth), targetHeight: Number(r.targetHeight), layers, facesBelow: det.target, facesInSources: det.sources, unmatched: Number(r.unmatched) };
   });
 
   ipcMain.handle('editor:aiEdit', async (_e, req: AiEditRequest): Promise<AiEditResult> => {

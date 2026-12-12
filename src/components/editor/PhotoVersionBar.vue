@@ -13,6 +13,7 @@ import { useRouter } from 'vue-router';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
+import { useAppStore } from '@/stores/appStore';
 import { loadImageDataUrl } from '@/engine/imageLoader';
 import { sortVersions, preferredVersion, versionLabel, autoFor } from '@/engine/aiVersions';
 import type { PageImage } from '@shared/pebble.types';
@@ -23,6 +24,7 @@ const props = defineProps<{ image: PageImage }>();
 const project = useProjectStore();
 const editor = useEditorStore();
 const history = useHistoryStore();
+const app = useAppStore();
 const router = useRouter();
 
 const versions = computed(() => sortVersions(project.aiVersionsBy.get(props.image.filename) ?? []));
@@ -82,6 +84,13 @@ function toggle() {
     if (last.pinned) showVersion(last.version); else followNewest();
   } else followNewest();
 }
+/** Blend Studio window on this photo: the version shown here (else the newest AI version) as the locked background. */
+async function openBlend() {
+  const folder = project.meta?.sourceFolder; if (!folder) return;
+  const base = props.image.version ?? preferredVersion(autoFor(versions.value, project.meta?.name))?.relativePath ?? versions.value[0]?.relativePath ?? null;
+  try { await window.pebble.openBlendWindow({ folder, source: props.image.filename, base, album: project.meta?.name ?? '' }); }
+  catch (e) { app.toast(`Couldn't open Blend Studio: ${(e as Error).message || e}`, 'error', 5000); }
+}
 function openInEnhance() {
   void router.push({ path: '/enhance', query: { from: 'editor', photo: props.image.filename, show: props.image.version ?? '' } });
 }
@@ -99,6 +108,7 @@ function openInEnhance() {
               :title="image.version ? 'Show the original photo here (undoable)' : 'Show the AI version again (undoable)'" @click="toggle">
         <AppIcon name="rotate-cw" :size="11" />{{ image.version ? 'Original' : 'AI' }}
       </button>
+      <AppIconButton icon="brush" size="sm" label="Blend Studio — put the original faces onto this AI version (own window)" @click="openBlend" />
       <AppIconButton icon="sparkles" size="sm" label="Compare and edit the versions in AI Enhance" @click="openInEnhance" />
     </div>
     <div class="flex gap-1 overflow-x-auto pb-0.5">

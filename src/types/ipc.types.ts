@@ -193,6 +193,15 @@ export interface PebbleApi {
   enhanceSaveEdited: (folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number; album?: string }) => Promise<EnhanceResultFile>;
   /** Image Editor → Blend: face of one photo, aligned + tone-matched onto another, as a new layer. */
   editorFaceLayer: (req: FaceLayerRequest) => Promise<FaceLayerResult>;
+  /** Image Editor → Blend: face restore for several people (one layer per person). */
+  editorFaceLayers: (req: FaceLayersRequest) => Promise<FaceLayersResult>;
+  /** Blend Studio — the AI-version + original-faces editor in its own window (one per photo + version). */
+  openBlendWindow: (req: BlendWindowRequest) => Promise<{ reused: boolean }>;
+  /** Blend Studio saved a result → every other window is told (onBlendSaved). */
+  blendSaved: (info: BlendSavedInfo) => Promise<void>;
+  onBlendSaved: (cb: (info: BlendSavedInfo) => void) => () => void;
+  /** Bring the main window to the front (re-creates it if it was closed). */
+  focusMainWindow: () => Promise<void>;
   /** Image Editor → Blend: AI edit of one photo with a prompt (saved Image API / MCP tool). */
   editorAiEdit: (req: AiEditRequest) => Promise<AiEditResult>;
   /** ImageRecords for files of a folder (relative paths). */
@@ -391,6 +400,36 @@ export interface FaceLayerResult {
   /** Feathered face mask for the patch (alpha = keep), for the layer's erase mask. */
   maskDataUrl?: string;
   residualPx?: number; rotationDeg?: number; scale?: number;
+}
+export interface BlendWindowRequest { folder: string; source: string; base?: string | null; album?: string }
+export interface BlendSavedInfo { folder: string; source: string; relativePath: string; album?: string }
+/** Several people: `sourceRels` = the original photo(s); `count` = people the user says are there (0 = find them). */
+export interface FaceLayersRequest {
+  sourceFolder: string;
+  sourceRels: string[];
+  targetRel: string;
+  count?: number;
+  feather?: number; toneMatch?: number; expand?: number; maskTop?: number; pad?: number;
+}
+export interface FaceLayersResult {
+  ok: boolean;
+  error?: string;
+  targetWidth?: number;
+  targetHeight?: number;
+  /** One face layer per matched person (box in the target photo's pixels). */
+  layers?: Array<{
+    record: import('./pebble.types').ImageRecord;
+    box: { x: number; y: number; width: number; height: number };
+    maskDataUrl: string;
+    residualPx: number;
+    sourceRel: string;
+    /** 'face' = recognised by identity, 'position' = by place in the photo (AI changed the face too much). */
+    matchedBy: 'face' | 'position';
+    distance: number;
+  }>;
+  facesBelow?: number;
+  facesInSources?: number[];
+  unmatched?: number;
 }
 export interface AiEditRequest { sourceFolder: string; rel: string; prompt: string }
 export interface AiEditResult { ok: boolean; error?: string; record?: import('./pebble.types').ImageRecord; elapsedMs?: number; note?: string }

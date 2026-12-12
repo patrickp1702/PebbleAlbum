@@ -228,7 +228,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <span v-if="!versions.length" class="pa-hint py-5">No versions yet.</span>
         </div>
         <div class="flex items-center gap-1.5 px-3 py-2">
-          <AppButton size="sm" icon="brush" :disabled="!current" title="Open the original + this version in the Image Editor (blend, face restore, filters, erase…)" @click="emit('open-editor', current)">Open in Image Editor</AppButton>
+          <AppButton size="sm" icon="brush" :disabled="!current" title="Open Blend Studio in its own window: this version locked as the background, the original on top — face restore (one or several people), blend, erase…" @click="emit('open-editor', current)">Blend Studio</AppButton>
           <AppButton size="sm" variant="ghost" icon="image" title="Edit the original alone in the Image Editor" @click="emit('open-editor', null)">Edit original</AppButton>
           <div class="w-px h-5 bg-pebble-border mx-1" />
           <AppButton size="sm" variant="secondary" icon="sparkles" :disabled="jobRunning" :title="jobRunning ? 'A generation run is in progress' : 'Generate more versions of this photo with its prompt'" @click="emit('regenerate', variations)">Regenerate</AppButton>

@@ -95,6 +95,15 @@ const api: PebbleApi = {
   enhanceSaveEdited: (folder, sourceRel, dataUrl, meta) => ipcRenderer.invoke('enhance:saveEdited', folder, sourceRel, dataUrl, meta),
   enhanceRecords: (folder, rels) => ipcRenderer.invoke('enhance:records', folder, rels),
   editorFaceLayer: (req) => ipcRenderer.invoke('editor:faceLayer', req),
+  editorFaceLayers: (req) => ipcRenderer.invoke('editor:faceLayers', req),
+  openBlendWindow: (req) => ipcRenderer.invoke('blend:openWindow', req),
+  blendSaved: (info) => ipcRenderer.invoke('blend:saved', info),
+  focusMainWindow: () => ipcRenderer.invoke('blend:focusMain'),
+  onBlendSaved: (cb) => {
+    const h = (_e: unknown, info: Parameters<typeof cb>[0]) => cb(info);
+    ipcRenderer.on('blend:saved', h);
+    return () => { ipcRenderer.removeListener('blend:saved', h); };
+  },
   editorAiEdit: (req) => ipcRenderer.invoke('editor:aiEdit', req),
   findProjectForFolder: (folder) => ipcRenderer.invoke('enhance:findProjectForFolder', folder),
 

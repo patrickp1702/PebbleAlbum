@@ -202,3 +202,103 @@ export function compareMetrics(srcDet, varDet) {
   }
   return out;
 }
+
+// ---- several faces (Image Editor → Blend → "Several people") -------------------
+
+/** Overlap of two boxes relative to the SMALLER one (a partial second hit on a face counts as the same face). */
+const overlap = (a, b) => {
+  const x0 = Math.max(a.x, b.x); const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.width, b.x + b.width); const y1 = Math.min(a.y + a.height, b.y + b.height);
+  const inter = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  return inter / (Math.min(a.width * a.height, b.width * b.height) || 1);
+};
+
+/** Run the detector on an upright full-res RGB buffer region → faces in FULL-RES coordinates. */
+async function detectRegion(fa, rgb, fullW, fullH, region, side, minConfidence) {
+  const { data, info } = await sharp(rgb, { raw: { width: fullW, height: fullH, channels: 3 } })
+    .extract({ left: region.x, top: region.y, width: region.w, height: region.h })
+    .resize(side, side, { fit: 'inside', withoutEnlargement: true })
+    .raw().toBuffer({ resolveWithObject: true });
+  const k = region.w / info.width;
+  const tensor = fa.tf.tensor3d(new Uint8Array(data), [info.height, info.width, 3], 'int32');
+  let dets = [];
+  try {
+    dets = await fa.detectAllFaces(tensor, new fa.SsdMobilenetv1Options({ minConfidence, maxResults: 100 })).withFaceLandmarks().withFaceDescriptors();
+  } finally { tensor.dispose(); }
+  return dets.map((d) => {
+    const b = d.detection.box;
+    return {
+      score: d.detection.score,
+      box: { x: region.x + b.x * k, y: region.y + b.y * k, width: b.width * k, height: b.height * k },
+      landmarks: d.landmarks.positions.map((p) => [region.x + p.x * k, region.y + p.y * k]),
+      descriptor: d.descriptor,
+    };
+  });
+}
+
+/** Add faces that are not already in `list` (overlap ≤ 0.3); a better-scoring duplicate replaces the old one. */
+function mergeFaces(list, more, minScore = 0) {
+  for (const f of more) {
+    if (f.score < minScore) continue;
+    const j = list.findIndex((g) => overlap(g.box, f.box) > 0.3);
+    if (j < 0) list.push(f);
+    else if (f.score > list[j].score) list[j] = f;
+  }
+  return list;
+}
+
+/**
+ * Detect ALL faces (group photos). Whole image first; then 5 overlapping tiles so
+ * small faces in a wide group are found too (the detector works at ~512 px). With
+ * `expect` (how many people the user says are there) the tiles and a lower threshold
+ * are used until that many are found; without it, tiles run only when the photo has
+ * small faces (or none were found) and tile faces must score ≥ 0.6.
+ * @returns {Promise<{width:number,height:number,faces:Array<{score:number,box:{x,y,width,height},landmarks:number[][],descriptor:Float32Array}>}>}
+ *          faces sorted left → right, full-res upright pixel coordinates.
+ */
+export async function detectFaces(file, { expect = 0, maxSide = 1600 } = {}) {
+  const st = await fs.stat(file);
+  const key = `all|${path.resolve(file)}|${st.mtimeMs}|${st.size}|${maxSide}|${expect}`;
+  if (cache.has(key)) return cache.get(key);
+  const fa = await ensureFaceModels();
+  const { data: rgb, info } = await sharp(file).rotate().removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const W = info.width; const H = info.height;
+  const whole = { x: 0, y: 0, w: W, h: H };
+  let faces = mergeFaces([], await detectRegion(fa, rgb, W, H, whole, maxSide, 0.4));
+  const enough = () => expect > 0 && faces.length >= expect;
+  // Without a count, tiles only when small faces suggest a big group (or nothing was found).
+  const smallFaces = !faces.length || faces.some((f) => f.box.width < W * 0.06);
+  if (!enough() && (expect > 0 || smallFaces)) {
+    const tw = Math.round(W * 0.6); const th = Math.round(H * 0.6);
+    const tiles = [[0, 0], [W - tw, 0], [0, H - th], [W - tw, H - th], [Math.round((W - tw) / 2), Math.round((H - th) / 2)]]
+      .map(([x, y]) => ({ x, y, w: tw, h: th }));
+    for (const t of tiles) {
+      // eslint-disable-next-line no-await-in-loop
+      mergeFaces(faces, await detectRegion(fa, rgb, W, H, t, Math.min(maxSide, 1024), 0.4), expect > 0 ? 0.4 : 0.6);
+    }
+    if (expect > 0 && !enough()) {
+      // Last try: lower threshold (AI images with colour casts score lower).
+      mergeFaces(faces, await detectRegion(fa, rgb, W, H, whole, maxSide, 0.2), 0.2);
+      for (const t of tiles) {
+        if (enough()) break;
+        // eslint-disable-next-line no-await-in-loop
+        mergeFaces(faces, await detectRegion(fa, rgb, W, H, t, Math.min(maxSide, 1024), 0.25), 0.25);
+      }
+    }
+  }
+  // Told how many people: keep the N largest (drops background strangers / false hits).
+  if (expect > 0 && faces.length > expect) faces = [...faces].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height).slice(0, expect);
+  faces.sort((a, b) => (a.box.x + a.box.width / 2) - (b.box.x + b.box.width / 2));
+  const res = { width: W, height: H, faces };
+  cache.set(key, res);
+  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  return res;
+}
+
+/** Euclidean distance of two 128-d descriptors (face-api: < 0.6 ≈ same person). */
+export function descriptorDistance(a, b) {
+  if (!a || !b || a.length !== b.length) return Infinity;
+  let s = 0;
+  for (let i = 0; i < a.length; i += 1) { const d = a[i] - b[i]; s += d * d; }
+  return Math.sqrt(s);
+}

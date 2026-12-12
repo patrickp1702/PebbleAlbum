@@ -809,13 +809,24 @@ async function trashVersion(f: EnhanceResultFile) {
   try { await window.pebble.enhanceTrashResult(folder.value, f.absolutePath); await loadResults(); app.toast(`${f.file} moved to the Trash.`, 'info', 2500); }
   catch (e) { app.toast(errText(e), 'error', 5000); }
 }
-/** Image Editor (Pixart) with the AI version as the base and the original on top. */
+/**
+ * Blend Studio — its OWN window (AI version locked as the background, the original on
+ * top for face restore / blending). Falls back to the in-window Image Editor.
+ */
 async function openEditor(f: EnhanceResultFile | null) {
   const photo = comparePhoto.value;
   if (!photo) return;
   await persist(false);
-  void router.push({ path: '/pixart', query: { folder: folder.value, source: photo.relativePath, ...(f ? { base: f.relativePath } : {}), album: project.meta?.name ?? '' } });
+  const req = { folder: folder.value, source: photo.relativePath, base: f?.relativePath ?? null, album: project.meta?.name ?? '' };
+  try {
+    const r = await window.pebble.openBlendWindow(req);
+    app.toast(r.reused ? 'Blend Studio is already open for this version — brought it to the front.' : 'Opened in Blend Studio (its own window). Saves come back here automatically.', 'info', 3500);
+  } catch {
+    void router.push({ path: '/pixart', query: { folder: req.folder, source: req.source, ...(req.base ? { base: req.base } : {}), album: req.album } });
+  }
 }
+/** A Blend Studio window saved a result for this folder → show it. */
+let offBlend: (() => void) | null = null;
 
 // ── Agent hand-off (MCP config + the Enhance prompt) ────────────────────────
 const mcp = ref<McpConnectInfo | null>(null);
@@ -873,6 +884,7 @@ function backToStart() { void refreshSaved(); phase.value = 'start'; }
 onMounted(async () => {
   io = new IntersectionObserver(onIntersect, { rootMargin: '300px' });
   offJob = window.pebble.onEnhanceJob(onJobEvent);
+  offBlend = window.pebble.onBlendSaved((info) => { if (info.folder === folder.value) void loadResults(); });
   if ((route.query.from === 'editor' || route.query.from === 'pixart') && hasRealProject.value) {
     await enterStudio();
     // Back from the Image Editor: reopen the compare window on that photo (showing what was saved).
@@ -884,6 +896,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   offJob?.(); offJob = null;
+  offBlend?.(); offBlend = null;
   if (resultsTimer) clearTimeout(resultsTimer);
   io?.disconnect(); io = null;
   if (phase.value === 'studio' && project.dirty) void persist(false);

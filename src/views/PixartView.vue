@@ -36,12 +36,18 @@
  * `<folder>/ai-edited/<stem>__editNN.<png|jpg>`; "‹ AI Enhance" goes back to the
  * studio's compare window on that photo.
  *
+ * **Blend Studio** (`…&detached=1`): the same AI mode in its OWN window (opened by
+ * window.pebble.openBlendWindow from AI Enhance and from the album's photo version
+ * bar). The AI version is the page BACKGROUND, locked (clicks pass through to the
+ * original above; Move → "Unlock" frees it). Saving broadcasts `blend:saved`, so the
+ * album and AI Enhance pick the new ai-edited file up; closing with unsaved edits asks.
+ *
  * Any album open in the shared project store is stashed on entry and restored on
  * leave — together with ITS undo/redo stacks, so Pixart commands can never be
  * applied to the album (nor album commands to the Pixart page) and the album's
  * history is intact on return.
  */
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { v4 as uuid } from 'uuid';
 import { useAppStore } from '@/stores/appStore';
@@ -100,6 +106,8 @@ function openPageTab(t: 'proverb' | 'design') {
 
 /** Opened from AI Enhance: the photo folder, the original and the AI version used as base. */
 const enhanceCtx = ref<{ folder: string; source: string; base: string | null; album?: string } | null>(null);
+/** Running as Blend Studio in its own window (not inside the main window's router). */
+const detached = route.query.detached === '1';
 const lastSaved = ref<string | null>(null);
 const saveFormat = ref<'png' | 'jpg'>('png');
 
@@ -228,6 +236,10 @@ async function openFromEnhance(folder: string, source: string, base: string | nu
     const page = project.pages[0]; const meta = project.meta;
     const orig = page?.images.find((i) => i.id !== baseId.value);
     if (!page || !meta || !orig) return;
+    // The AI version is the final picture: lock it as the page background — only the
+    // original's faces go on top of it. (Move → Unlock if it ever needs nudging.)
+    const baseImg = page.images.find((i) => i.id === baseId.value);
+    if (baseImg) { baseImg.background = true; baseImg.locked = true; }
     // Same box as the base when the framing matches (AI versions keep it), else fit inside.
     const rec = recs[1]; const W = meta.albumWidth; const H = meta.albumHeight;
     const ar = rec.width && rec.height ? rec.width / rec.height : W / H;
@@ -240,7 +252,7 @@ async function openFromEnhance(folder: string, source: string, base: string | nu
     editor.requestRender();
     editor.propertiesTabRequest = 'blend';
     setTimeout(() => editor.requestSelect(orig.id, true), 150);
-    app.toast('The original is on top, painted out. Blend → Paint in, or Face restore.', 'info', 5000);
+    app.toast('AI version locked as the background; the original is on top, painted out. Blend → Face restore (Several people for groups) or Paint in.', 'info', 6000);
   } catch (e) {
     app.toast(`Couldn't open in the Image Editor: ${(e as Error).message || e}`, 'error', 6000);
   } finally { opening.value = false; }
@@ -264,12 +276,24 @@ async function saveToEnhance() {
     const saved = await window.pebble.enhanceSaveEdited(ctx.folder, ctx.source, dataUrl, { from: ctx.base ?? ctx.source, format: saveFormat.value, quality: 92, album: ctx.album });
     lastSaved.value = saved.relativePath;
     project.dirty = false;
-    app.toast(`Saved ${saved.relativePath}`, 'success', 4000);
+    // Other windows (the album, AI Enhance) refresh their AI versions.
+    void window.pebble.blendSaved({ folder: ctx.folder, source: ctx.source, relativePath: saved.relativePath, album: ctx.album }).catch(() => {});
+    app.toast(`Saved ${saved.relativePath}${detached ? ' — the album and AI Enhance now show it' : ''}`, 'success', 4500);
   } catch (e) { app.toast(`Save failed: ${(e as Error).message}`, 'error'); }
   finally { saving.value = false; }
 }
 
+function window_focusMain() { void window.pebble.focusMainWindow(); }
+/** Blend Studio window: close it (asks first when there are unsaved edits). */
+function closeWindow() {
+  // eslint-disable-next-line no-alert
+  if (project.dirty && !window.confirm('Close Blend Studio without saving? Your blend will be discarded.')) return;
+  window.onbeforeunload = null;
+  window.close();
+}
+
 function backToEnhance() {
+  if (detached) { closeWindow(); return; }
   const ctx = enhanceCtx.value;
   // eslint-disable-next-line no-alert
   if (project.dirty && !window.confirm('Go back without saving? Your changes in the editor will be discarded.')) return;
@@ -298,6 +322,7 @@ async function saveImage() {
 
 /** ‹ Home — edits only live in memory, so ask before dropping an edited photo. */
 function goHome() {
+  if (detached) { closeWindow(); return; }
   if (enhanceCtx.value) { backToEnhance(); return; }
   // eslint-disable-next-line no-alert
   if (phase.value === 'edit' && project.dirty && !window.confirm('Leave Pixart? Your current edit will be discarded — save the image first to keep it.')) return;
@@ -367,6 +392,11 @@ function restoreStashed() {
 onMounted(() => {
   window.addEventListener('keydown', onKey);
   const q = route.query;
+  if (detached) {
+    document.title = `Blend Studio — ${typeof q.source === 'string' ? q.source.split('/').pop() : ''}`;
+    // The OS close button: the main process asks when this guard is set (will-prevent-unload).
+    watch(() => project.dirty, (d) => { window.onbeforeunload = d ? (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; return ''; } : null; }, { immediate: true });
+  }
   if (typeof q.folder === 'string' && typeof q.source === 'string') void openFromEnhance(q.folder, q.source, typeof q.base === 'string' ? q.base : null, typeof q.album === 'string' && q.album ? q.album : undefined);
   void ensureWorkspace().catch(() => {});
 });
@@ -401,8 +431,8 @@ onBeforeUnmount(() => {
     <!-- ─────────────────────────── EDIT PHASE ──────────────────────────── -->
     <template v-else>
       <header class="pa-topbar">
-        <AppIconButton :icon="enhanceCtx ? 'chevron-left' : 'home'" :label="enhanceCtx ? 'Back to AI Enhance' : 'Back to home'" @click="goHome" />
-        <span class="font-semibold">{{ enhanceCtx ? 'Image Editor' : 'Pixart' }}</span>
+        <AppIconButton :icon="detached ? 'x' : enhanceCtx ? 'chevron-left' : 'home'" :label="detached ? 'Close Blend Studio' : enhanceCtx ? 'Back to AI Enhance' : 'Back to home'" @click="goHome" />
+        <span class="font-semibold">{{ detached ? 'Blend Studio' : enhanceCtx ? 'Image Editor' : 'Pixart' }}</span>
         <span class="text-pebble-text-dim text-xs truncate max-w-[16rem]" :title="baseName">{{ baseName }} · {{ sizeLabel }}</span>
 
         <div class="flex items-center ml-3">
@@ -422,6 +452,7 @@ onBeforeUnmount(() => {
         <div class="flex-1" />
         <AppButton v-if="!enhanceCtx" size="sm" variant="ghost" icon="folder" :disabled="opening"
                    title="Open a different photo (asks before discarding this edit)" @click="openPhoto">Open another…</AppButton>
+        <AppButton v-else-if="detached" size="sm" variant="ghost" icon="book" title="Bring the album / AI Enhance window to the front (this window stays open)" @click="window_focusMain">Main window</AppButton>
         <AppButton v-else size="sm" variant="ghost" icon="chevron-left" title="Back to the AI Enhance compare window" @click="backToEnhance">AI Enhance</AppButton>
         <select v-model="saveFormat" class="pa-input !h-8 !py-0 w-20 text-xs" title="File format">
           <option value="png">PNG</option><option value="jpg">JPG</option>
