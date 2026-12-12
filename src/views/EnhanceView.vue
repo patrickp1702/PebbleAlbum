@@ -747,7 +747,7 @@ async function startJob(rels: string[], v: number) {
   starting.value = true;
   try {
     await persist(false); // keep prompts/selection on disk before a long run
-    job.value = await window.pebble.enhanceJobStart({ folder: folder.value, items, variations: v, identityText: useIdentity.value ? (enh.value?.identityText ?? '') : '' });
+    job.value = await window.pebble.enhanceJobStart({ folder: folder.value, items, variations: v, identityText: useIdentity.value ? (enh.value?.identityText ?? '') : '', album: project.meta?.name });
     lastDone = 0;
   } catch (e) { app.toast(errText(e), 'error', 6000); }
   finally { starting.value = false; }
@@ -814,7 +814,7 @@ async function openEditor(f: EnhanceResultFile | null) {
   const photo = comparePhoto.value;
   if (!photo) return;
   await persist(false);
-  void router.push({ path: '/pixart', query: { folder: folder.value, source: photo.relativePath, ...(f ? { base: f.relativePath } : {}) } });
+  void router.push({ path: '/pixart', query: { folder: folder.value, source: photo.relativePath, ...(f ? { base: f.relativePath } : {}), album: project.meta?.name ?? '' } });
 }
 
 // ── Agent hand-off (MCP config + the Enhance prompt) ────────────────────────

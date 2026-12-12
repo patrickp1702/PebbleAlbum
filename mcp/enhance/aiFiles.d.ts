@@ -10,5 +10,6 @@ export function updateSidecar(dirAbs: string, fn: (files: Record<string, unknown
 export function reserveName(dirAbs: string, stem: string, kind: 'ai' | 'edit', ext: string): Promise<{ abs: string; file: string; n: number }>;
 export function listResults(folder: string): Promise<EnhanceResultFile[]>;
 export function writeResultFile(abs: string, buf: Buffer | Uint8Array): Promise<void>;
+export function autoFor(list: EnhanceResultFile[] | undefined, album: string | undefined): EnhanceResultFile[];
 export function preferredVersion(list: EnhanceResultFile[] | undefined): EnhanceResultFile | null;
 export function syncVersions(proj: unknown, results: EnhanceResultFile[]): number;

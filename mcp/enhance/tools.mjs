@@ -309,7 +309,7 @@ export function registerEnhanceTools(ctx) {
         relOut = out.rel;
         const outAbs = out.abs;
         await writeResultFile(outAbs, png);
-        await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, prompt: String(prompt).trim(), provider: cfg.provider, model: gen.model || cfg.model, agent: true, createdAt: nowIso() }; }).catch(() => {});
+        await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, prompt: String(prompt).trim(), provider: cfg.provider, model: gen.model || cfg.model, agent: true, album: proj.meta?.name, createdAt: nowIso() }; }).catch(() => {});
         meta = await sharp(png).metadata();
         const varDet = await detectFace(outAbs);
         metrics = compareMetrics(srcDet, varDet);
@@ -385,7 +385,7 @@ export function registerEnhanceTools(ctx) {
       const relFinal = out.rel;
       const finalAbs = out.abs;
       await writeResultFile(finalAbs, res.buffer);
-      await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, from: att.path, kind: 'face-composite', agent: true, createdAt: nowIso() }; }).catch(() => {});
+      await updateSidecar(out.dirAbs, (files) => { files[out.file] = { source: item.filename, from: att.path, kind: 'face-composite', agent: true, album: proj.meta?.name, createdAt: nowIso() }; }).catch(() => {});
 
       const fresh = await loadProject(project);
       ensureEnhance(fresh.proj);

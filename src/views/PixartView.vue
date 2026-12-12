@@ -99,7 +99,7 @@ function openPageTab(t: 'proverb' | 'design') {
 }
 
 /** Opened from AI Enhance: the photo folder, the original and the AI version used as base. */
-const enhanceCtx = ref<{ folder: string; source: string; base: string | null } | null>(null);
+const enhanceCtx = ref<{ folder: string; source: string; base: string | null; album?: string } | null>(null);
 const lastSaved = ref<string | null>(null);
 const saveFormat = ref<'png' | 'jpg'>('png');
 
@@ -215,14 +215,14 @@ function emptyMaskDataUrl(rec: ImageRecord | undefined): string {
 }
 
 /** AI Enhance → "Open in Image Editor": AI version as the base, the original on top. */
-async function openFromEnhance(folder: string, source: string, base: string | null) {
+async function openFromEnhance(folder: string, source: string, base: string | null, album?: string) {
   opening.value = true;
   try {
     const rels = base ? [base, source] : [source];
     const recs = await window.pebble.enhanceRecords(folder, rels);
     if (recs.length < rels.length) throw new Error('Could not read the photos (moved or deleted?).');
     build(recs, folder);
-    enhanceCtx.value = { folder, source, base };
+    enhanceCtx.value = { folder, source, base, album };
     baseName.value = source.split('/').pop() || source;
     if (!base) return;
     const page = project.pages[0]; const meta = project.meta;
@@ -261,7 +261,7 @@ async function saveToEnhance() {
   saving.value = true;
   try {
     const dataUrl = await renderPageStatic(page, project.meta, project.theme, reader, 1);
-    const saved = await window.pebble.enhanceSaveEdited(ctx.folder, ctx.source, dataUrl, { from: ctx.base ?? ctx.source, format: saveFormat.value, quality: 92 });
+    const saved = await window.pebble.enhanceSaveEdited(ctx.folder, ctx.source, dataUrl, { from: ctx.base ?? ctx.source, format: saveFormat.value, quality: 92, album: ctx.album });
     lastSaved.value = saved.relativePath;
     project.dirty = false;
     app.toast(`Saved ${saved.relativePath}`, 'success', 4000);
@@ -367,7 +367,7 @@ function restoreStashed() {
 onMounted(() => {
   window.addEventListener('keydown', onKey);
   const q = route.query;
-  if (typeof q.folder === 'string' && typeof q.source === 'string') void openFromEnhance(q.folder, q.source, typeof q.base === 'string' ? q.base : null);
+  if (typeof q.folder === 'string' && typeof q.source === 'string') void openFromEnhance(q.folder, q.source, typeof q.base === 'string' ? q.base : null, typeof q.album === 'string' && q.album ? q.album : undefined);
   void ensureWorkspace().catch(() => {});
 });
 onBeforeUnmount(() => {

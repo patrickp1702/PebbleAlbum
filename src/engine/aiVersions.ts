@@ -55,6 +55,13 @@ export function sortVersions(list: readonly EnhanceResultFile[]): EnhanceResultF
   return [...list].sort((a, b) => (a.kind === b.kind ? a.n - b.n || timeOf(a) - timeOf(b) : a.kind === 'ai' ? -1 : 1));
 }
 
+/** Versions an album shows AUTOMATICALLY: those made for it (sidecar `album` = meta.name)
+ *  or for no album in particular. Versions made for another album using the same photo
+ *  folder are only listed (pick them by hand) — so albums never change each other. */
+export function autoFor(list: readonly EnhanceResultFile[] | undefined, album: string | undefined): EnhanceResultFile[] {
+  return (list ?? []).filter((f) => !f.album || f.album === album);
+}
+
 /** What an unpinned photo shows: the newest edit, else the newest AI version. */
 export function preferredVersion(list: readonly EnhanceResultFile[] | undefined): EnhanceResultFile | null {
   if (!list?.length) return null;
@@ -100,7 +107,7 @@ export function syncAiVersions(p: PebbleProject, results: readonly EnhanceResult
         if (pi.version && !list?.some((f) => f.relativePath === pi.version)) { delete pi.version; changed++; }
         continue;
       }
-      const want = preferredVersion(list)?.relativePath;
+      const want = preferredVersion(autoFor(list, p.meta?.name))?.relativePath;
       if ((pi.version ?? undefined) !== want) {
         if (want) pi.version = want; else delete pi.version;
         changed++;

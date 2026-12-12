@@ -190,7 +190,7 @@ export interface PebbleApi {
   /** Move a result file to the Trash. */
   enhanceTrashResult: (folder: string, absolutePath: string) => Promise<void>;
   /** Image Editor output → <folder>/ai-edited/<stem>__editNN.<png|jpg>. */
-  enhanceSaveEdited: (folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number }) => Promise<EnhanceResultFile>;
+  enhanceSaveEdited: (folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number; album?: string }) => Promise<EnhanceResultFile>;
   /** Image Editor → Blend: face of one photo, aligned + tone-matched onto another, as a new layer. */
   editorFaceLayer: (req: FaceLayerRequest) => Promise<FaceLayerResult>;
   /** Image Editor → Blend: AI edit of one photo with a prompt (saved Image API / MCP tool). */
@@ -363,6 +363,8 @@ export interface EnhanceResultFile {
   from?: string;
   createdAt?: string;
   mtimeMs: number;
+  /** The album (meta.name) it was made for — that album shows it automatically; others list it. */
+  album?: string;
   /** Pixel size (sidecar, else the file header). */
   width?: number;
   height?: number;
@@ -401,6 +403,8 @@ export interface EnhanceJobRequest {
   variations: number;
   /** Appended to every prompt when non-empty (the "keep identity" paragraph). */
   identityText?: string;
+  /** The album (meta.name) the versions are made for: only that album shows them automatically. */
+  album?: string;
 }
 export type EnhanceJobTaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
 export interface EnhanceJobTask { filename: string; prompt: string; status: EnhanceJobTaskStatus; outputs: string[]; errors: string[]; startedAt?: string; endedAt?: string }

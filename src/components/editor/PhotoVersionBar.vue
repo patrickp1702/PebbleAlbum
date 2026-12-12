@@ -14,7 +14,7 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { loadImageDataUrl } from '@/engine/imageLoader';
-import { sortVersions, preferredVersion, versionLabel } from '@/engine/aiVersions';
+import { sortVersions, preferredVersion, versionLabel, autoFor } from '@/engine/aiVersions';
 import type { PageImage } from '@shared/pebble.types';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
@@ -72,7 +72,7 @@ function showVersion(rel: string) {
   setState({ version: rel, versionPinned: true }, `Show ${f ? versionLabel(f) : 'AI version'}`);
 }
 function followNewest() {
-  setState({ version: preferredVersion(versions.value)?.relativePath }, 'Follow the newest AI version');
+  setState({ version: preferredVersion(autoFor(versions.value, project.meta?.name))?.relativePath }, 'Follow the newest AI version');
 }
 /** One click: version → original; original → the version shown before (else the newest). */
 function toggle() {

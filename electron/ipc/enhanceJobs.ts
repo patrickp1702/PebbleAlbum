@@ -29,6 +29,8 @@ import type { ImageRecord } from '../../src/types/pebble.types';
 
 const SEND_MAX = 2048;
 let job: EnhanceJobState | null = null;
+/** The album the running job's versions are for (sidecar `album`). */
+let jobAlbum: string | undefined;
 const control = { pause: false, stop: false };
 
 function broadcast(): void {
@@ -50,7 +52,7 @@ function insideResults(folder: string, abs: string): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function generateOne(cfg: AiProviderConfig, folder: string, filename: string, prompt: string, identityText: string): Promise<string> {
+async function generateOne(cfg: AiProviderConfig, folder: string, filename: string, prompt: string, identityText: string, album?: string): Promise<string> {
   const src = path.join(folder, filename);
   const sendMime = cfg.provider === 'gemini' || cfg.provider === 'mcp' ? 'image/jpeg' : 'image/png';
   let pipe = sharp(src).rotate().resize(SEND_MAX, SEND_MAX, { fit: 'inside', withoutEnlargement: true }).removeAlpha();
@@ -66,7 +68,7 @@ async function generateOne(cfg: AiProviderConfig, folder: string, filename: stri
   const { abs, file } = await reserveName(dirAbs, stemOf(filename), 'ai', ext);
   await writeResultFile(abs, gen.buffer); // temp + rename: a scan never sees it half-written
   await updateSidecar(dirAbs, (files: Record<string, unknown>) => {
-    files[file] = { source: filename, prompt: prompt.trim(), identity: !!identityText.trim(), provider: providerLabel(cfg), model: gen.model, width: gen.width, height: gen.height, createdAt: new Date().toISOString() };
+    files[file] = { source: filename, prompt: prompt.trim(), identity: !!identityText.trim(), provider: providerLabel(cfg), model: gen.model, width: gen.width, height: gen.height, ...(album ? { album } : {}), createdAt: new Date().toISOString() };
   });
   return `${GEN_DIR}/${file}`;
 }
@@ -96,7 +98,7 @@ async function run(): Promise<void> {
       broadcast();
       try {
         // eslint-disable-next-line no-await-in-loop
-        const rel = await generateOne(cfg, j.folder, t.filename, t.prompt, j.identityText);
+        const rel = await generateOne(cfg, j.folder, t.filename, t.prompt, j.identityText, jobAlbum);
         t.outputs.push(rel); j.done += 1;
       } catch (e) {
         t.errors.push(String((e as Error).message || e).slice(0, 400)); j.failed += 1;
@@ -126,6 +128,7 @@ export function registerEnhanceJobIpc(): void {
     if (!items.length) throw new Error('Nothing to generate: select photos and write a prompt.');
     const variations = Math.max(1, Math.min(8, Math.round(Number(req.variations) || 1)));
     control.pause = false; control.stop = false;
+    jobAlbum = typeof req.album === 'string' && req.album.trim() ? req.album.trim().slice(0, 200) : undefined;
     job = {
       id: `job_${Date.now()}`, folder: path.resolve(req.folder), state: 'running', variations, identityText: String(req.identityText || ''),
       total: items.length * variations, done: 0, failed: 0, provider: '', current: null, error: null,
@@ -161,7 +164,7 @@ export function registerEnhanceJobIpc(): void {
   });
 
   /** Image Editor → `<folder>/ai-edited/<stem>__editNN.<ext>`. */
-  ipcMain.handle('enhance:saveEdited', async (_e, folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number }): Promise<EnhanceResultFile> => {
+  ipcMain.handle('enhance:saveEdited', async (_e, folder: string, sourceRel: string, dataUrl: string, meta?: { from?: string; format?: 'png' | 'jpg'; quality?: number; album?: string }): Promise<EnhanceResultFile> => {
     const m = /^data:image\/[a-z+]+;base64,(.+)$/i.exec(String(dataUrl || ''));
     if (!m) throw new Error('Nothing to save (no image data).');
     let buf: Buffer = Buffer.from(m[1], 'base64');
@@ -173,8 +176,9 @@ export function registerEnhanceJobIpc(): void {
     const { abs, file, n } = await reserveName(dirAbs, stemOf(sourceRel), 'edit', format);
     await writeResultFile(abs, buf);
     const createdAt = new Date().toISOString();
-    await updateSidecar(dirAbs, (files: Record<string, unknown>) => { files[file] = { source: sourceRel, from: meta?.from, createdAt }; });
-    return { kind: 'edit', file, relativePath: `${EDIT_DIR}/${file}`, absolutePath: abs, stem: stemOf(sourceRel), n, source: sourceRel, from: meta?.from, createdAt, mtimeMs: Date.now() };
+    const album = typeof meta?.album === 'string' && meta.album.trim() ? meta.album.trim().slice(0, 200) : undefined;
+    await updateSidecar(dirAbs, (files: Record<string, unknown>) => { files[file] = { source: sourceRel, from: meta?.from, ...(album ? { album } : {}), createdAt }; });
+    return { kind: 'edit', file, relativePath: `${EDIT_DIR}/${file}`, absolutePath: abs, stem: stemOf(sourceRel), n, source: sourceRel, from: meta?.from, album, createdAt, mtimeMs: Date.now() };
   });
 
   /** ImageRecords for given files of a folder (paths relative to it). */

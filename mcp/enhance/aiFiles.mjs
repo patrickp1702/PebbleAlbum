@@ -114,7 +114,7 @@ export async function listResults(folder) {
       out.push({
         kind: p?.kind === 'edit' || kind === 'edit' ? 'edit' : 'ai', file: f, relativePath: `${dir}/${f}`, absolutePath: abs,
         stem: p?.stem ?? f.replace(IMAGE_RE, ''), n: p?.n ?? 0,
-        source: meta.source, prompt: meta.prompt, provider: meta.provider, from: meta.from, createdAt: meta.createdAt, mtimeMs: st.mtimeMs,
+        source: meta.source, prompt: meta.prompt, provider: meta.provider, from: meta.from, album: typeof meta.album === 'string' ? meta.album : undefined, createdAt: meta.createdAt, mtimeMs: st.mtimeMs,
         width, height,
       });
     }
@@ -146,6 +146,10 @@ export async function writeResultFile(abs, buf) {
 // = src/engine/aiVersions.ts (the app). Kept in step by hand: same rules, same names.
 const RESULT_AT_ANY_DEPTH = /(^|[\\/])(ai-generated|ai-edited)[\\/]/;
 const timeOf = (f) => (f.createdAt ? Date.parse(f.createdAt) || f.mtimeMs : f.mtimeMs);
+/** Versions an album shows AUTOMATICALLY: made for it, or for no album in particular. */
+export function autoFor(list, album) {
+  return (list || []).filter((f) => !f.album || f.album === album);
+}
 /** The newest edit, else the newest AI version (null when none). */
 export function preferredVersion(list) {
   if (!list || !list.length) return null;
@@ -159,6 +163,7 @@ export function preferredVersion(list) {
  */
 export function syncVersions(proj, results) {
   let changed = 0;
+  const album = proj?.meta?.name;
   const reg = proj.imageRegistry || [];
   const originals = reg.map((r) => r.relativePath).filter((r) => !RESULT_AT_ANY_DEPTH.test(r));
   const known = new Set(originals);
@@ -183,7 +188,7 @@ export function syncVersions(proj, results) {
         if (pi.version && !(list || []).some((f) => f.relativePath === pi.version)) { delete pi.version; changed++; }
         continue;
       }
-      const want = preferredVersion(list)?.relativePath;
+      const want = preferredVersion(autoFor(list, album))?.relativePath;
       if ((pi.version ?? undefined) !== want) { if (want) pi.version = want; else delete pi.version; changed++; }
     }
   }
