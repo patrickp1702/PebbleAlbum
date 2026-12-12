@@ -29,9 +29,10 @@ async function collectImages(folder: string, root = folder): Promise<string[]> {
   for (const e of entries) {
     // Skip the thumbnail cache and the cull bin (so moved duplicates never re-appear).
     // (.pebble_masks holds erase masks — never album photos.)
-    // ai-generated/ holds AI Enhance variations (many per photo) and .pebble_work the
-    // Image Editor's helper layers — neither are album photos.
-    if (e.name.startsWith('.pebble_cache') || e.name === '.pebble_masks' || e.name === '.pebble_work' || e.name === 'duplicate' || e.name === 'ai-generated') continue;
+    // ai-generated/ and ai-edited/ hold AI Enhance versions of the photos (shown grouped
+    // under their original in AI Enhance, never as photos of their own) and .pebble_work
+    // the Image Editor's helper layers — none are album photos.
+    if (e.name.startsWith('.pebble_cache') || e.name === '.pebble_masks' || e.name === '.pebble_work' || e.name === 'duplicate' || e.name === 'ai-generated' || e.name === 'ai-edited') continue;
     const full = path.join(folder, e.name);
     if (e.isDirectory()) out.push(...await collectImages(full, root));
     else if (IMAGE_EXT.has(path.extname(e.name).toLowerCase())) out.push(full);
