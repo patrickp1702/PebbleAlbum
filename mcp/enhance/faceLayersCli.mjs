@@ -88,8 +88,9 @@ async function main() {
   const target = await detectFaces(a.targetPath, { expect: count });
   if (!target.faces.length) throw new Error('No faces found in the photo below.');
   const sources = [];
-  // Originals: look for at least as many faces as the AI photo has (one photo may hold everyone).
-  for (const p of a.sources) sources.push(await detectFaces(p, { expect: a.sources.length === 1 ? Math.max(count, target.faces.length) : 0 })); // eslint-disable-line no-await-in-loop
+  // Originals: with ONE original and a people count, it must hold everyone → search as hard
+  // as for the AI photo. Never force a count found by auto-detection (it invents faces).
+  for (const p of a.sources) sources.push(await detectFaces(p, { expect: a.sources.length === 1 ? count : 0 })); // eslint-disable-line no-await-in-loop
   if (!sources.some((s) => s.faces.length)) throw new Error('No faces found in the original photo(s).');
 
   const matches = matchFaces(target, sources);

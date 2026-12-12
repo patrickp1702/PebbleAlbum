@@ -286,6 +286,13 @@ export async function detectFaces(file, { expect = 0, maxSide = 1600 } = {}) {
       }
     }
   }
+  // Not told how many: drop weak hits that are much smaller than the real faces
+  // (carvings, prints, a face on a poster) — real faces score ≥ 0.9 almost always.
+  if (expect <= 0 && faces.length > 1) {
+    const widths = faces.map((f) => f.box.width).sort((a, b) => a - b);
+    const median = widths[Math.floor(widths.length / 2)];
+    faces = faces.filter((f) => f.score >= 0.9 || (f.score >= 0.6 && f.box.width >= 0.5 * median));
+  }
   // Told how many people: keep the N largest (drops background strangers / false hits).
   if (expect > 0 && faces.length > expect) faces = [...faces].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height).slice(0, expect);
   faces.sort((a, b) => (a.box.x + a.box.width / 2) - (b.box.x + b.box.width / 2));

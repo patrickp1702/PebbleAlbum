@@ -348,6 +348,7 @@ async function aiEdit() {
     <section class="space-y-2">
       <div class="pa-section">With the photo below</div>
       <template v-if="below">
+        <span data-face-restore />
         <p class="pa-hint truncate" :title="below.filename">Below: <b class="text-pebble-text">{{ belowName }}</b></p>
         <div class="flex gap-2">
           <button type="button" class="pa-btn flex-1" :disabled="!canAlign" :title="canAlign ? 'Same position and size as the photo below' : 'Only for photos placed on top (free photos)'" @click="alignToBelow"><AppIcon name="align-center" :size="14" />Align</button>

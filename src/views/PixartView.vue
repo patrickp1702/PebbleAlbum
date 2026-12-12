@@ -213,6 +213,30 @@ async function openPhoto() {
   } finally { opening.value = false; }
 }
 
+/**
+ * Select the ORIGINAL (top photo that isn't the AI base or a face layer), open Blend and
+ * scroll to Face restore. Retries until the canvas has really selected it — right after
+ * opening, a big photo may still be loading and a single request is lost.
+ */
+async function focusFaces(): Promise<boolean> {
+  const page = project.pages[0];
+  const orig = page ? [...page.images].filter((i) => i.id !== baseId.value && !i.filename.includes('__face_') && i.visible !== false)
+    .sort((a, b) => b.zIndex - a.zIndex)[0] : null;
+  if (!orig) { app.toast('Put the original photo on top first (Add → Photo).', 'info', 4500); return false; }
+  for (let k = 0; k < 50; k += 1) {
+    editor.propertiesTabRequest = 'blend';
+    editor.requestSelect(orig.id, true);
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 160));
+    if (editor.selectedObjectId === orig.id && editor.propertiesOpen) {
+      editor.propertiesTabRequest = 'blend';
+      setTimeout(() => document.querySelector('[data-face-restore]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 120);
+      return true;
+    }
+  }
+  return false;
+}
+
 /** A fully transparent erase mask (photo hidden until painted in), ≤ 2048 px. */
 function emptyMaskDataUrl(rec: ImageRecord | undefined): string {
   const w0 = rec?.width || 2048; const h0 = rec?.height || 2048;
@@ -250,8 +274,7 @@ async function openFromEnhance(folder: string, source: string, base: string | nu
     orig.eraseMask = relativePath;
     project.dirty = false;
     editor.requestRender();
-    editor.propertiesTabRequest = 'blend';
-    setTimeout(() => editor.requestSelect(orig.id, true), 150);
+    void focusFaces();
     app.toast('AI version locked as the background; the original is on top, painted out. Blend → Face restore (Several people for groups) or Paint in.', 'info', 6000);
   } catch (e) {
     app.toast(`Couldn't open in the Image Editor: ${(e as Error).message || e}`, 'error', 6000);
@@ -477,6 +500,12 @@ onBeforeUnmount(() => {
             <button type="button" class="pa-btn !h-7" title="Add stickers and patterns — opens the Design tab" @click="openPageTab('design')">
               <AppIcon name="sticker" :size="15" />Sticker
             </button>
+            <template v-if="enhanceCtx && enhanceCtx.base">
+              <span class="w-px h-5 bg-pebble-border mx-1" />
+              <button type="button" class="pa-btn !h-7 !border-pebble-accent/60" title="Put the original's faces onto the AI version — one person or several (Blend → Face restore)" @click="focusFaces">
+                <AppIcon name="sparkles" :size="15" />Face restore
+              </button>
+            </template>
             <span class="flex-1 min-w-0 text-right pa-hint truncate">Select a photo to move, resize, rotate or erase parts of it</span>
           </div>
           <AlbumCanvas />
