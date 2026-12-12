@@ -48,6 +48,7 @@ import { computeImagePlacement, renderPageStatic, applyEffects, displayRectOf, l
 import { maskPathData, buildMaskPath } from '@/engine/maskShapes';
 import { blendThroughMask } from '@/engine/maskBlend';
 import { loadImageDataUrl } from '@/engine/imageLoader';
+import { displayFile } from '@/engine/aiVersions';
 import AppSlider from '@/components/ui/AppSlider.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -204,7 +205,7 @@ async function loadAll() {
   const found = props.imageId ? project.findImage(props.imageId) : null;
   pi = found?.image ?? null; page = found?.page ?? null;
   inContext.value = !!pi;
-  const abs = `${folder}/${pi?.filename ?? props.filename}`;
+  const abs = `${folder}/${pi ? displayFile(pi) : props.filename}`; // what the page shows (AI version or original)
   try {
     // The ORIGINAL file (best quality for the sticker output). Formats Chromium
     // can't decode (TIFF, …) fall back to the Sharp pipeline — EXIF-rotated,

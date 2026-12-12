@@ -92,7 +92,7 @@ export interface EnhanceItem {
   filename: string;
   status: EnhanceStatus;
   attempts: EnhanceAttempt[];
-  /** `ai-edited/<stem>__editNN.jpg` once composited by the agent (also registered in imageRegistry). */
+  /** `ai-edited/<stem>__editNN.jpg` once composited by the agent (shown in place of the photo, never a photo of its own). */
   resultPath?: string;
   note?: string;
   /** This photo's own prompt for the studio's Generate ('' / absent = the shared scenePrompt). */
@@ -315,6 +315,16 @@ export interface PageImage {
    * The erase mask is applied on top, as without a filter mask.
    */
   filterMask?: string;
+  /**
+   * AI Enhance version shown IN PLACE of `filename` (the original photo stays the
+   * identity of this image): `ai-generated/<stem>__aiNN.png` or
+   * `ai-edited/<stem>__editNN.png`, relative to sourceFolder. Absent = the original.
+   * Resolve with `displayFile()` (src/engine/aiVersions.ts) — every renderer does.
+   */
+  version?: string;
+  /** The user picked `version` (or the original) by hand, so newer AI versions don't
+   *  replace it. Unpinned photos follow the newest edit, else the newest AI version. */
+  versionPinned?: boolean;
   crop: CropRect;
   parsedLabels: ParsedImageLabels;
   overrides: Partial<ParsedImageLabels>;

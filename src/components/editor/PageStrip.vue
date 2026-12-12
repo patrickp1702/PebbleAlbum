@@ -81,7 +81,8 @@ watch(() => editor.activePageIndex, (_n, old) => { if (old != null) enqueue(old)
 // pixel change.)
 // The signature also carries each image's id + visibility, so a photo moved /
 // swapped / sent to Unused across pages (and its undo) re-thumbnails BOTH pages.
-const maskSig = (p: AlbumPage) => p.images.map((im) => `${im.id}:${im.visible ? 1 : 0}:${im.eraseMask ?? ''}>${im.filterMask ?? ''}`).join('|');
+// …and its AI version, so switching Original ⇄ AI (or a new version) re-thumbnails the page.
+const maskSig = (p: AlbumPage) => p.images.map((im) => `${im.id}:${im.visible ? 1 : 0}:${im.eraseMask ?? ''}>${im.filterMask ?? ''}~${im.version ?? ''}`).join('|');
 watch(
   () => project.pages.map((p) => `${p.id}\n${maskSig(p)}`),
   (now, before) => {

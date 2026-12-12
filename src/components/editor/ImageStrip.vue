@@ -18,6 +18,7 @@ import { useAppStore } from '@/stores/appStore';
 import { setMovePayload, movePayloadFromDrop, isPageImageDrag } from '@/engine/dragMove';
 import { usePageImageActions } from '@/composables/usePageImageActions';
 import type { ImageRecord } from '@shared/pebble.types';
+import { isResultPath } from '@/engine/aiVersions';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
 
@@ -32,7 +33,7 @@ const FILTERS = [{ value: 'all', label: 'All' }, { value: 'unused', label: 'Unus
 const list = computed<ImageRecord[]>(() => {
   const q = query.value.toLowerCase();
   return project.images.filter((r) =>
-    !r.skipped
+    !r.skipped && !isResultPath(r.relativePath) // AI versions live under their photo (badge), never as photos
     && (filter.value === 'all' || r.usedOnPages.length === 0)
     && (!q || r.filename.toLowerCase().includes(q)));
 });
@@ -117,6 +118,8 @@ function onDragStart(e: DragEvent, rec: ImageRecord) {
           <div class="px-1.5 h-5 flex items-center text-2xs text-pebble-text-dim"><span class="truncate">{{ r.filename }}</span></div>
           <div v-if="r.usedOnPages.length" class="absolute top-1 left-1 px-1.5 h-[18px] inline-flex items-center rounded text-2xs font-medium bg-black/70 text-white">p{{ pageIndexOf(r) + 1 }}</div>
           <div v-else class="absolute top-1 left-1 px-1.5 h-[18px] inline-flex items-center rounded text-2xs font-semibold bg-pebble-warning text-pebble-on-warning">Unused</div>
+          <div v-if="project.aiVersionsBy.get(r.relativePath)?.length" class="absolute top-1 right-1 px-1 h-[18px] inline-flex items-center gap-0.5 rounded text-2xs font-semibold bg-pebble-accent text-white"
+               :title="`${project.aiVersionsBy.get(r.relativePath)!.length} AI version(s) — select the photo on its page to switch Original ⇄ AI`"><AppIcon name="sparkles" :size="10" />{{ project.aiVersionsBy.get(r.relativePath)!.length }}</div>
         </div>
         <div v-if="!list.length" class="text-pebble-text-dim text-xs self-center px-4">
           {{ query || filter === 'unused' ? 'No images match — clear the search or switch to All.' : 'No images in this album yet.' }}

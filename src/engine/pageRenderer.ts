@@ -8,6 +8,7 @@
 import { StaticCanvas, FabricImage, Textbox, Rect, Path, Polygon, Shadow, Gradient, Color, config, util, getFilterBackend, setFilterBackend, Canvas2dFilterBackend, type FabricObject } from 'fabric';
 import type { AlbumPage, AlbumMeta, PageImage, TextBlock } from '@shared/pebble.types';
 import type { Theme } from '@shared/theme.types';
+import { displayFile } from './aiVersions';
 import { drawPattern, getPattern, resolveColor, type RenderEnv } from './decoEngine';
 import { buildEffectsFilters } from './fabricFilters';
 import { buildMaskPath, maskPathData } from './maskShapes';
@@ -1015,7 +1016,7 @@ export async function renderPageStatic(
     if (!pi.visible) continue;
     try {
       // eslint-disable-next-line no-await-in-loop
-      const url = await load(pi.filename);
+      const url = await load(displayFile(pi)); // the chosen AI version, else the original
       // Erase mask (raw PNG, never the thumbnail pipeline) — null when absent/unreadable.
       // eslint-disable-next-line no-await-in-loop
       const maskUrl = await loadEraseMask(meta.sourceFolder, pi.eraseMask);

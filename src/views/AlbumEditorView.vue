@@ -412,11 +412,16 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === '?' && !previewMode.value) { showShortcuts.value = true; }
 }
 
+/** AI Enhance versions: show each photo's chosen version in place (rescanned when the
+ *  window regains focus, so versions generated meanwhile appear). */
+function refreshVersions() { void project.refreshAiVersions().then((changed) => { if (changed) editor.requestRender(); }); }
 onMounted(() => {
   if (!project.project) { router.replace('/'); return; }
   window.addEventListener('keydown', onKey);
+  window.addEventListener('focus', refreshVersions);
+  refreshVersions();
 });
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); stopAutoplay(); if (chromeTimer) clearTimeout(chromeTimer); });
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.removeEventListener('focus', refreshVersions); stopAutoplay(); if (chromeTimer) clearTimeout(chromeTimer); });
 </script>
 
 <template>

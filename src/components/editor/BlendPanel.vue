@@ -15,6 +15,7 @@
  *    provider as AI Enhance), result added as a new layer on top, same box.
  * Heavy work runs in the main process (electron/ipc/blend.ipc.ts).
  */
+import { displayFile } from '@/engine/aiVersions';
 import { ref, computed } from 'vue';
 import { v4 as uuid } from 'uuid';
 import { useProjectStore } from '@/stores/projectStore';
@@ -168,7 +169,7 @@ async function faceRestore() {
   faceBusy.value = true;
   try {
     const r = await window.pebble.editorFaceLayer({
-      sourceFolder: folder.value, sourceRel: pi.filename, targetRel: b.filename,
+      sourceFolder: folder.value, sourceRel: displayFile(pi), targetRel: displayFile(b), // what each layer shows
       feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
     });
     if (!r.ok || !r.record || !r.box || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 6000); return; }
@@ -212,7 +213,7 @@ async function aiEdit() {
   if (!pi || !pg || !folder.value || aiBusy.value || !aiPrompt.value.trim()) return;
   aiBusy.value = true;
   try {
-    const r = await window.pebble.editorAiEdit({ sourceFolder: folder.value, rel: pi.filename, prompt: aiPrompt.value.trim() });
+    const r = await window.pebble.editorAiEdit({ sourceFolder: folder.value, rel: displayFile(pi), prompt: aiPrompt.value.trim() });
     if (!r.ok || !r.record) { app.toast(r.error || 'AI edit failed.', 'error', 7000); return; }
     register(r.record);
     const bb = boxOf(pi);

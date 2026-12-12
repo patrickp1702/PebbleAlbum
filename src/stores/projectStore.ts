@@ -15,6 +15,8 @@ import { resolveTheme } from '@/engine/themeEngine';
 import { injectThemeVars } from '@/engine/themeEngine';
 import { generateAlbum, type GeneratorConfig } from '@/engine/albumGenerator';
 import { facingPageIndex } from '@/engine/spreads';
+import { syncAiVersions, versionsByPhoto, isResultPath } from '@/engine/aiVersions';
+import type { EnhanceResultFile } from '@shared/ipc.types';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -49,7 +51,38 @@ export const useProjectStore = defineStore('project', () => {
   const unusedImages = computed<ImageRecord[]>(() =>
     images.value.filter((r) => !r.skipped && r.usedOnPages.length === 0));
 
+  // ── AI Enhance versions (ai-generated / ai-edited) — see engine/aiVersions.ts ──
+  /** Every file in the album folder's result folders (last scan). */
+  const aiResults = ref<EnhanceResultFile[]>([]);
+  /** Original photo → its versions. */
+  const aiVersionsBy = computed(() => versionsByPhoto(
+    images.value.map((r) => r.relativePath).filter((r) => !isResultPath(r)), aiResults.value));
+  let aiScanFor = '';
+  /**
+   * Apply a result-folder listing to the open album (merge, follow, validate).
+   * Returns true when the album changed (it is then marked dirty → autosaved).
+   */
+  function applyAiResults(results: EnhanceResultFile[]): boolean {
+    aiResults.value = results;
+    const p = project.value;
+    if (!p) return false;
+    const n = syncAiVersions(p, results);
+    if (n) { syncUsage(p); markDirty(); }
+    return n > 0;
+  }
+  /** Rescan the album folder's result folders and apply them. Real albums only. */
+  async function refreshAiVersions(): Promise<boolean> {
+    const p = project.value; const folder = p?.meta.sourceFolder;
+    if (!p || !folder || p.meta.autoSave === false) return false;
+    const scan = aiScanFor = `${savePath.value ?? ''}|${folder}`;
+    let results: EnhanceResultFile[];
+    try { results = await window.pebble.enhanceResults(folder); } catch { return false; }
+    if (project.value !== p || aiScanFor !== scan) return false; // another album opened meanwhile
+    return applyAiResults(results);
+  }
+
   function setProject(p: PebbleProject, path: string | null): void {
+    aiResults.value = [];
     // ⚠ Drop any autosave armed for the PREVIOUS project. Otherwise an album
     // edited <2s before Collage/Pixart swaps in its in-memory project would
     // fire save() on THAT project (no save path) and write a stray .pebble.
@@ -239,5 +272,6 @@ export const useProjectStore = defineStore('project', () => {
     meta, pages, images, theme, unusedImages,
     setProject, initProject, syncUsage, markDirty, save, regenerate,
     getPage, findImage, mirrorSpan, addPage, deletePage, duplicatePage, reorderPage,
+    aiResults, aiVersionsBy, applyAiResults, refreshAiVersions,
   };
 });

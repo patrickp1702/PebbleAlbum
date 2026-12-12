@@ -30,6 +30,8 @@ import { useAddPhoto } from '@/composables/useAddPhoto';
 import { usePageImageActions } from '@/composables/usePageImageActions';
 import { setMovePayload } from '@/engine/dragMove';
 import { getLayout } from '@/engine/layoutSelector';
+import { loadImageDataUrl } from '@/engine/imageLoader';
+import { displayFile } from '@/engine/aiVersions';
 import type { PageImage, ImageRecord } from '@shared/pebble.types';
 import AppColorPicker from '@/components/ui/AppColorPicker.vue';
 import AppDropdown from '@/components/ui/AppDropdown.vue';
@@ -90,12 +92,20 @@ const notPlaced = computed(() => (page.value?.images ?? []).filter((i) => !i.vis
 // Thumbnails (base64).
 const thumbs = reactive<Record<string, string>>({});
 function ensureThumb(pi: PageImage) {
+  if (pi.version) { // an AI version shown in place of the photo
+    const key = `v:${pi.version}`;
+    if (thumbs[key] === undefined && project.meta) {
+      thumbs[key] = '';
+      loadImageDataUrl(project.meta.sourceFolder, displayFile(pi), 240).then((d) => { thumbs[key] = d; }).catch(() => {});
+    }
+    return;
+  }
   const path = recByPath.value.get(pi.filename)?.thumbnailPath;
   if (!path || thumbs[path]) return;
   window.pebble.readImageBase64(path).then((d) => { thumbs[path] = d; }).catch(() => {});
 }
-const src = (pi: PageImage) => thumbs[recByPath.value.get(pi.filename)?.thumbnailPath ?? ''] ?? '';
-watch([placedTopFirst, notPlaced], () => { placedTopFirst.value.forEach(ensureThumb); notPlaced.value.forEach(ensureThumb); }, { immediate: true });
+const src = (pi: PageImage) => (pi.version ? thumbs[`v:${pi.version}`] : thumbs[recByPath.value.get(pi.filename)?.thumbnailPath ?? '']) ?? '';
+watch(() => [placedTopFirst.value, notPlaced.value, ...(page.value?.images ?? []).map((i) => i.version)], () => { placedTopFirst.value.forEach(ensureThumb); notPlaced.value.forEach(ensureThumb); }, { immediate: true });
 
 /** Give every visible image a unique, gap-free z-index so ordering is reliable
  *  and the canvas (which renders by ascending z-index) always matches this list. */

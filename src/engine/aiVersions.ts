@@ -1,0 +1,116 @@
+/**
+ * aiVersions.ts — AI Enhance versions as part of their ORIGINAL photo.
+ *
+ * Files in `<sourceFolder>/ai-generated/` and `ai-edited/` are never photos of their
+ * own: each belongs to an original photo (sidecar `source`, else the file-name stem),
+ * and the album shows the chosen version IN PLACE of that original — same frame,
+ * same look — via `PageImage.version`. Every renderer resolves the file to draw with
+ * `displayFile()`; everything else (identity, tray, usage, captions) keeps using
+ * `PageImage.filename`, the original.
+ *
+ * Default (unpinned): a photo shows its newest edit, else its newest AI version, and
+ * follows new versions as they appear. A version (or the original) the user picks is
+ * pinned and kept. Folder names / stem rules = mcp/enhance/aiFiles.mjs.
+ */
+import type { PebbleProject, PageImage } from '@shared/pebble.types';
+import type { EnhanceResultFile } from '@shared/ipc.types';
+
+/** True for a file inside a result folder (at any depth), or the legacy `enhanced/`. */
+export function isResultPath(rel: string): boolean {
+  return /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(rel) || rel.startsWith('enhanced/');
+}
+
+/** = stemOf() in mcp/enhance/aiFiles.mjs: `trip/IMG_1.jpg` → `trip_IMG_1`. */
+export function stemOf(rel: string): string {
+  const noExt = rel.replace(/\.[^./\\]+$/, '');
+  const st = noExt.split(/[\\/]+/).filter(Boolean).join('_').replace(/[^A-Za-z0-9._\- ]+/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100);
+  return st || 'photo';
+}
+
+/** The file a placed photo is DRAWN from: its version when set (and a result file), else the original. */
+export function displayFile(pi: Pick<PageImage, 'filename' | 'version'>): string {
+  return pi.version && isResultPath(pi.version) && !pi.version.includes('..') ? pi.version : pi.filename;
+}
+
+/** Original photo relativePath → its versions (sidecar source wins, else the stem). */
+export function versionsByPhoto(originals: readonly string[], results: readonly EnhanceResultFile[]): Map<string, EnhanceResultFile[]> {
+  const known = new Set(originals);
+  const byStem = new Map<string, string>();
+  for (const rel of originals) if (!byStem.has(stemOf(rel))) byStem.set(stemOf(rel), rel);
+  const m = new Map<string, EnhanceResultFile[]>();
+  for (const f of results) {
+    const src = f.source && known.has(f.source) ? f.source : byStem.get(f.stem);
+    if (!src) continue;
+    const list = m.get(src) ?? [];
+    list.push(f); m.set(src, list);
+  }
+  return m;
+}
+
+const timeOf = (f: EnhanceResultFile) => (f.createdAt ? Date.parse(f.createdAt) || f.mtimeMs : f.mtimeMs);
+
+/** Strip order: AI versions then edits, each oldest → newest (AI 01, AI 02, Edit 01…). */
+export function sortVersions(list: readonly EnhanceResultFile[]): EnhanceResultFile[] {
+  return [...list].sort((a, b) => (a.kind === b.kind ? a.n - b.n || timeOf(a) - timeOf(b) : a.kind === 'ai' ? -1 : 1));
+}
+
+/** What an unpinned photo shows: the newest edit, else the newest AI version. */
+export function preferredVersion(list: readonly EnhanceResultFile[] | undefined): EnhanceResultFile | null {
+  if (!list?.length) return null;
+  const pick = (k: 'ai' | 'edit') => list.filter((f) => f.kind === k).sort((a, b) => timeOf(b) - timeOf(a) || b.n - a.n)[0];
+  return pick('edit') ?? pick('ai') ?? null;
+}
+
+/** "AI 02" / "Edit 01". */
+export function versionLabel(f: Pick<EnhanceResultFile, 'kind' | 'n'>): string {
+  return `${f.kind === 'edit' ? 'Edit' : 'AI'} ${String(f.n).padStart(2, '0')}`;
+}
+
+/**
+ * Bring a project in line with the result folders. Mutates `p`; returns how many
+ * things changed (0 = nothing to save).
+ *  1. Merge: a placed image that points AT a result file (a project made by an older
+ *     build listed them as photos) becomes its original, showing that version, pinned.
+ *  2. Registry: result-folder records no page uses any more are dropped.
+ *  3. Follow: unpinned photos show their preferred version (or the original when none);
+ *     a pinned version whose file is gone falls back to the original.
+ */
+export function syncAiVersions(p: PebbleProject, results: readonly EnhanceResultFile[]): number {
+  let changed = 0;
+  const originals = p.imageRegistry.map((r) => r.relativePath).filter((r) => !isResultPath(r));
+  const by = versionsByPhoto(originals, results);
+  const resultByRel = new Map(results.map((f) => [f.relativePath, f]));
+  const ownerOf = new Map<string, string>();
+  for (const [orig, list] of by) for (const f of list) ownerOf.set(f.relativePath, orig);
+
+  for (const page of p.pages) {
+    for (const pi of page.images) {
+      // 1 — merge an image placed from a result folder into its original.
+      if (isResultPath(pi.filename)) {
+        const orig = ownerOf.get(pi.filename);
+        if (orig && resultByRel.has(pi.filename)) {
+          pi.version = pi.filename; pi.filename = orig; pi.versionPinned = true; changed++;
+        }
+        continue;
+      }
+      // 3 — follow / validate.
+      const list = by.get(pi.filename);
+      if (pi.versionPinned) {
+        if (pi.version && !list?.some((f) => f.relativePath === pi.version)) { delete pi.version; changed++; }
+        continue;
+      }
+      const want = preferredVersion(list)?.relativePath;
+      if ((pi.version ?? undefined) !== want) {
+        if (want) pi.version = want; else delete pi.version;
+        changed++;
+      }
+    }
+  }
+  // 2 — drop result-folder records that are no longer placed anywhere.
+  const placed = new Set<string>();
+  for (const page of p.pages) for (const pi of page.images) placed.add(pi.filename);
+  const before = p.imageRegistry.length;
+  p.imageRegistry = p.imageRegistry.filter((r) => !isResultPath(r.relativePath) || placed.has(r.relativePath));
+  changed += before - p.imageRegistry.length;
+  return changed;
+}

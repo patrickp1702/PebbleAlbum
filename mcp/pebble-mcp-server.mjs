@@ -230,6 +230,21 @@ async function primeOrientedDims(proj) {
   }
 }
 /** Registry record for a photo (width/height as displayed — see primeOrientedDims). Treat as read-only. */
+/**
+ * AI Enhance: the file a placed photo is DRAWN from — its chosen version
+ * (`pi.version`, inside ai-generated/ or ai-edited/), else the original. The original
+ * stays the photo's identity (`pi.filename`). = displayFile() in src/engine/aiVersions.ts.
+ */
+function displayFileOf(pi) {
+  const v = pi && pi.version;
+  return typeof v === 'string' && /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(v) && !v.includes('..') ? v : pi.filename;
+}
+/** Size of what is drawn: the registry record for the original, else the version file's own size. */
+async function drawnDims(proj, pi) {
+  const f = displayFileOf(pi);
+  if (f === pi.filename) return imgRecord(proj, pi.filename);
+  try { return await orientedSize(safeImagePath(proj, f)); } catch { return imgRecord(proj, pi.filename); }
+}
 function imgRecord(proj, filename) {
   const r = (proj.imageRegistry || []).find((x) => x.relativePath === filename || x.filename === filename);
   const d = r && ORIENTED_DIMS.get(`${proj.meta?.sourceFolder}|${r.relativePath}`);
@@ -872,7 +887,7 @@ async function loadPhotoSource(proj, pi, work) {
   const ops = effectOps(pi.effects);
   if (!ops.length && !pi.eraseMask) return null;
   try {
-    const src = safeImagePath(proj, pi.filename);
+    const src = safeImagePath(proj, displayFileOf(pi));
     const { data, info } = await sharp(src).rotate().resize(work, work, { fit: 'inside', withoutEnlargement: true }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const w = info.width; const h = info.height;
     const px = new Uint8ClampedArray(data.buffer, data.byteOffset, data.length);
@@ -901,8 +916,8 @@ async function loadPhotoSource(proj, pi, work) {
 }
 
 async function renderImageCell(proj, pi, fw, fh, bg) {
-  const src = safeImagePath(proj, pi.filename);
-  const rec = imgRecord(proj, pi.filename);
+  const src = safeImagePath(proj, displayFileOf(pi));
+  const rec = await drawnDims(proj, pi);
   let iw = rec?.width || fw; let ih = rec?.height || fh;
   // Effects (+ Filter-brush blend) and the non-destructive erase mask apply to
   // the WHOLE source first, then crop/fit as usual. A missing/unreadable mask →
@@ -1057,8 +1072,8 @@ function hasTransform(pi) {
  * its page offset (may be negative / exceed the page; cropped later).
  */
 async function renderTransformedPhoto(proj, pi, scale) {
-  const src = safeImagePath(proj, pi.filename);
-  const rec = imgRecord(proj, pi.filename);
+  const src = safeImagePath(proj, displayFileOf(pi));
+  const rec = await drawnDims(proj, pi);
   const pos = pi.position;
   // Display box in album px (port of computeImagePlacement).
   let dx; let dy; let dw; let dh; let clip = null;
@@ -1280,7 +1295,7 @@ tool('get_page', 'Get full detail for one page: every image (id, filename, frame
     const p = getPage(proj, page);
     return [txt({
       index: typeof page === 'number' ? page : proj.pages.indexOf(p), id: p.id, type: p.type, layoutId: p.layoutId, backgroundColor: p.backgroundColor || null, locked: !!p.locked,
-      images: (p.images || []).map((im) => ({ id: im.id, filename: im.filename, slotId: im.slotId, visible: im.visible !== false, free: !!im.free, fit: im.fit || 'auto', zIndex: im.zIndex, opacity: im.opacity, rotation: im.position?.rotation, frame: im.slotRect || im.position, effects: im.effects, border: im.border, shadow: im.shadow, caption: im.caption, eraseMask: im.eraseMask || null, filterMask: im.filterMask || null,
+      images: (p.images || []).map((im) => ({ id: im.id, filename: im.filename, slotId: im.slotId, visible: im.visible !== false, free: !!im.free, fit: im.fit || 'auto', zIndex: im.zIndex, opacity: im.opacity, rotation: im.position?.rotation, frame: im.slotRect || im.position, effects: im.effects, border: im.border, shadow: im.shadow, caption: im.caption, eraseMask: im.eraseMask || null, filterMask: im.filterMask || null, version: im.version || null,
         ...(im.maskId ? { mask: im.maskId } : {}), ...(im.maskSkew !== undefined ? { maskSkew: im.maskSkew } : {}), ...(im.clipPolygon ? { clipPolygon: im.clipPolygon } : {}),
         ...(im.background ? { background: true } : {}), ...(im.locked ? { locked: true } : {}), ...(im.spanId ? { spanId: im.spanId } : {}) })),
       textBlocks: (p.textBlocks || []).map((t) => ({ id: t.id, type: t.type, content: t.content, position: t.position, style: t.style })),
@@ -2230,7 +2245,7 @@ async function strokeImageMask(proj, im, a, { key, lower, clearTool }) {
   // 1. Start from the existing mask, else a fully opaque one at the photo's aspect ratio.
   let mask = im[key] ? await readMaskAlpha(proj, im[key], clearTool) : null;
   if (!mask) {
-    const sz = await orientedSize(safeImagePath(proj, im.filename));
+    const sz = await orientedSize(safeImagePath(proj, displayFileOf(im)));
     const k = MASK_LONG_SIDE / Math.max(sz.width, sz.height);
     const width = Math.max(1, Math.round(sz.width * k)); const height = Math.max(1, Math.round(sz.height * k));
     mask = { data: Buffer.alloc(width * height, 255), width, height };

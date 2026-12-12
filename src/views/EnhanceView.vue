@@ -43,6 +43,7 @@ import { useProjectStore, createDefaultMeta } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { generateAlbum, DEFAULT_GENERATOR_CONFIG } from '@/engine/albumGenerator';
+import { isResultPath, stemOf } from '@/engine/aiVersions';
 import type { EnhanceConfig, EnhanceItem, EnhanceStatus, ImageRecord, PebbleProject } from '@shared/pebble.types';
 import type {
   AiApiProviderKind, AiProviderConfig, AiProviderStatus, AiProviderTestResult, McpConnectInfo, McpProviderSettings,
@@ -69,18 +70,7 @@ const history = useHistoryStore();
 /** Verbatim identity paragraph — the default of `enhance.identityText`. */
 const DEFAULT_IDENTITY_TEXT = 'Use the exact person/people from the attached photo as the identity reference. Preserve their face with full accuracy — facial features, face shape, jawline, nose, eyes, eyebrows, lips, and their natural expression exactly as in the reference. Keep the original skin tone, complexion, and any distinguishing marks unchanged. Maintain the original hairstyle\'s length, color, and texture realistically. Keep body proportions true to the reference. Keep the same head direction, gaze and camera angle. Do not beautify, slim, smooth, age, de-age, reshape, or otherwise reinterpret the identity in any way. The person must remain instantly recognizable as the same individual. Only the scene, wardrobe, lighting, and setting described may change — the identity must not.';
 const MAX_ATTEMPTS_LIMIT = 6;
-/**
- * Result folders (mcp/enhance/aiFiles.mjs; `enhanced/` = legacy) — never photos of their own.
- * Matched at any depth: a project made by an older build (or for a parent folder) may
- * list them in its registry; they show as versions of their original instead.
- */
-const isResultPath = (rel: string) => /(^|[\\/])(ai-generated|ai-edited)[\\/]/.test(rel) || rel.startsWith('enhanced/');
-/** = stemOf() in mcp/enhance/aiFiles.mjs: `trip/IMG_1.jpg` → `trip_IMG_1`. */
-function stemOf(rel: string): string {
-  const noExt = rel.replace(/\.[^./\\]+$/, '');
-  const st = noExt.split(/[\\/]+/).filter(Boolean).join('_').replace(/[^A-Za-z0-9._\- ]+/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100);
-  return st || 'photo';
-}
+// Result folders + stems: engine/aiVersions.ts (= mcp/enhance/aiFiles.mjs).
 
 /**
  * Form defaults per provider (placeholders / prefill only). A renderer-side copy of

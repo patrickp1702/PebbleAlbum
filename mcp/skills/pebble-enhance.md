@@ -61,7 +61,10 @@ never see it.
    - face misplaced / doubled features → the pose differs too much: generate again.
    Re-running composite overwrites `final.jpg` (no new generation cost).
 7. Finish: `enhance_get_queue` and report done / failed (+ reasons). Tell the user
-   to reload the project — finals are registered album photos under `ai-edited/`.
+   to reload the project — each final (`ai-edited/`) now shows IN PLACE of its original
+   photo wherever the album uses it (the user can switch Original ⇄ AI per photo).
+   Versions are never album photos of their own: don't place files from `ai-generated/`
+   or `ai-edited/` with place_image — a page image's `version` field shows them.
 
 ## Tools
 - `enhance_provider_status {}` — configured?, provider, model, keyHint, supportsMask.

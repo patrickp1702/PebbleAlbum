@@ -16,6 +16,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
 import AppTabs from '@/components/ui/AppTabs.vue';
+import PhotoVersionBar from '@/components/editor/PhotoVersionBar.vue';
 import { defaultEffects, boxForFit, coverBox } from '@/engine/collageComposer';
 import AppDropdown from '@/components/ui/AppDropdown.vue';
 import { FADE_SIDES } from '@/engine/photoFade';
@@ -31,6 +32,7 @@ import { FILTER_PRESETS, buildEffectsFilters } from '@/engine/fabricFilters';
 import { MASKS, maskPathData, isSkewableMask, clampMaskSkew } from '@/engine/maskShapes';
 import { generatePresetThumbs, PRESET_THUMB_SOURCE } from '@/engine/presetThumbs';
 import { loadImageDataUrl } from '@/engine/imageLoader';
+import { displayFile } from '@/engine/aiVersions';
 import type { MaskId, FadeSide, PageImage } from '@shared/pebble.types';
 
 const project = useProjectStore();
@@ -263,14 +265,14 @@ const visiblePresets = computed(() =>
   FILTER_PRESETS.filter((p) => filterCat.value === 'all' || p.category === filterCat.value));
 const presetThumbs = ref<Record<string, string>>({});
 watch(
-  () => [img.value?.filename, tab.value] as const,
+  () => [img.value ? displayFile(img.value) : undefined, tab.value] as const,
   async ([filename, t]) => {
     if (!filename || t !== 'filters' || !project.meta) return;
     try {
       const small = await loadImageDataUrl(project.meta.sourceFolder, filename, PRESET_THUMB_SOURCE);
       const thumbs = await generatePresetThumbs(filename, small, FILTER_PRESETS.map((p) => p.id));
-      if (img.value?.filename === filename) presetThumbs.value = thumbs; // ignore a photo the user already left
-    } catch { if (img.value?.filename === filename) presetThumbs.value = {}; }
+      if (img.value && displayFile(img.value) === filename) presetThumbs.value = thumbs; // ignore a photo the user already left
+    } catch { if (img.value && displayFile(img.value) === filename) presetThumbs.value = {}; }
   },
   { immediate: true },
 );
@@ -337,6 +339,9 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
         <div class="text-sm font-medium truncate" :title="img.filename">{{ img.filename }}</div>
       </div>
     </header>
+
+    <!-- AI Enhance versions of this photo: Original ⇄ AI (only when it has some) -->
+    <PhotoVersionBar :image="img" />
 
     <!-- Quick action, available on every tab: the erase / restore studio -->
     <div class="px-3 py-2.5 border-b border-pebble-border shrink-0">

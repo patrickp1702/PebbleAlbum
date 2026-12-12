@@ -41,6 +41,7 @@ import { buildShapeObject, shapesOf, shapeParams } from '@/engine/shapeDecoratio
 import { normalizeFade } from '@/engine/photoFade';
 import { isTextEntry } from '@/composables/keyboard';
 import { loadImageDataUrl } from '@/engine/imageLoader';
+import { displayFile } from '@/engine/aiVersions';
 import { movePayloadFromDrop, carriedAppearance, applyCarriedAppearance, type CarriedAppearance } from '@/engine/dragMove';
 import { runImagesTransaction, moveRefusal } from '@/engine/pageImageMoves';
 import { usePageImageActions } from '@/composables/usePageImageActions';
@@ -156,7 +157,7 @@ async function render() {
     const framed = !!pi.slotRect && !pi.free;
     try {
       // eslint-disable-next-line no-await-in-loop
-      const url = await loadDisplayImage(pi.filename);
+      const url = await loadDisplayImage(displayFile(pi)); // the chosen AI version, else the original
       if (stale()) return done();
       // Non-destructive erase mask: the RAW PNG (alpha = keep), never the JPEG
       // thumbnail pipeline. Missing/unreadable → null → plain photo (no placeholder).
@@ -1454,7 +1455,7 @@ function beginCrossDrag(target: { pebbleId?: string; pebbleType?: string; pebble
   dragRefusal = moveRefusal(im, found.page, undefined);
   editor.crossDrag = { imageId: im.id, fromPageId: found.page.id, filename: im.filename, hoverPage: null, overTray: false, switched: false };
   ghostSrc.value = '';
-  void loadDisplayImage(im.filename).then((u) => { if (editor.crossDrag?.imageId === im.id) ghostSrc.value = u; }).catch(() => {});
+  void loadDisplayImage(displayFile(im)).then((u) => { if (editor.crossDrag?.imageId === im.id) ghostSrc.value = u; }).catch(() => {});
   window.addEventListener('pointermove', onXdMove, true);
   window.addEventListener('pointerup', onXdUp, true);
   window.addEventListener('keydown', onXdKey, true);

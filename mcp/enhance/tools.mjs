@@ -8,7 +8,7 @@
  * Loop the agent runs per queued photo: enhance_generate (full-res → the user's
  * provider; agent gets a ≤ 640 px preview + face metrics) → judge → retry
  * (≤ maxAttempts) → enhance_composite (ORIGINAL face aligned + tone-matched onto
- * the variant → ai-edited/<stem>__editNN.jpg, registered in imageRegistry).
+ * the variant → ai-edited/<stem>__editNN.jpg, shown in place of the photo in the album).
  * Variants are written to ai-generated/<stem>__aiNN.png — the same folders and names
  * as the studio's in-app Generate (mcp/enhance/aiFiles.mjs).
  *
@@ -390,15 +390,12 @@ export function registerEnhanceTools(ctx) {
       const fresh = await loadProject(project);
       ensureEnhance(fresh.proj);
       const p2 = fresh.proj;
-      p2.imageRegistry = p2.imageRegistry || [];
-      const existing = p2.imageRegistry.find((r) => r.relativePath === relFinal);
-      const rec = {
-        filename: relFinal, relativePath: relFinal, absolutePath: finalAbs,
-        width: res.width, height: res.height, fileSize: res.buffer.length, mimeType: 'image/jpeg',
-        thumbnailPath: '', parsedLabels: {}, usedOnPages: [], skipped: false,
-      };
-      if (existing) Object.assign(existing, { width: rec.width, height: rec.height, fileSize: rec.fileSize, absolutePath: finalAbs, mimeType: 'image/jpeg' });
-      else p2.imageRegistry.push(rec);
+      // The final is a VERSION of the photo, never a photo of its own: placements that
+      // follow the newest version (not pinned by the user) show it in place right away
+      // (= syncAiVersions in src/engine/aiVersions.ts, which the app runs on open).
+      for (const pg of (p2.pages || [])) for (const im of (pg.images || [])) {
+        if (im.filename === item.filename && !im.versionPinned) im.version = relFinal;
+      }
       const it = findItem(p2, item.filename) || item;
       if (!p2.enhance.items.includes(it)) p2.enhance.items.push(it);
       for (const a of it.attempts) {
