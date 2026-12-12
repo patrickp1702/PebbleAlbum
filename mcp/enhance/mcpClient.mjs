@@ -341,23 +341,27 @@ export async function mcpGenerate(mcp, server, req, onStatus = () => {}) {
     const encode = (f) => { const b = f.buffer.toString('base64'); return mcp.imageEncoding === 'base64' ? b : `data:${f.mime};base64,${b}`; };
     const all = Array.isArray(req.images) && req.images.length > 1 ? req.images : [req.image];
     const fittedAll = [];
-    for (const b of all) fittedAll.push(await fitImage(b, mcp.maxImageKB || 700)); // eslint-disable-line no-await-in-loop
+    // ONE budget for the whole call: bridges like TabBridge pass the request through Chrome
+    // native messaging (≈1 MB per message) — 3 × 700 KB was silently dropped. Merges share it.
+    const perImageKB = Math.max(120, Math.floor((mcp.maxImageKB || 700) / all.length));
+    for (const b of all) fittedAll.push(await fitImage(b, perImageKB)); // eslint-disable-line no-await-in-loop
     const fitted = fittedAll[0];
     const imgVal = encode(fitted);
     const imgType = typeOf(mcp.imageArg);
     const args = { ...extra, [mcp.promptArg]: req.prompt, [mcp.imageArg]: imgType === 'array' ? [imgVal] : imgVal };
     if (fittedAll.length > 1) {
-      // Merge: every photo in the SAME call. The image argument itself may be a list; else a
-      // separate list argument (e.g. Gemini__image's `images`) carries them all.
+      // Merge: every photo in the SAME call. The image argument itself may be a list (then all
+      // go there); else photo 1 → the image argument and the rest → a list argument.
       const vals = fittedAll.map(encode);
       const listArg = imgType === 'array' ? mcp.imageArg
         : Object.keys(props).find((n) => n !== mcp.imageArg && typeOf(n) === 'array' && /image|photo|picture|file/i.test(n));
       if (!listArg) throw new Error(`${mcp.tool} takes only one image ("${mcp.imageArg}") — merging needs a tool with a list of images (e.g. Gemini__image "images").`);
       if (listArg === mcp.imageArg) args[mcp.imageArg] = vals;
       else {
-        args[listArg] = vals;
-        // Keep the single image argument only when the tool requires it (then it is photo 1 again).
-        if (!(tool.inputSchema?.required || []).includes(mcp.imageArg)) delete args[mcp.imageArg];
+        // A separate list is "further" images (Gemini__image: "Optional further input images …
+        // up to 10 in total"): photo 1 stays in the image argument, photos 2…N go in the list.
+        args[mcp.imageArg] = vals[0];
+        args[listArg] = vals.slice(1);
       }
     }
     if (mcp.imageEncoding === 'base64' && props.mimeType && !args.mimeType) args.mimeType = fitted.mime;
