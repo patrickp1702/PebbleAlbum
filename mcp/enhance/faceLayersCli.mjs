@@ -16,7 +16,8 @@
  *  3. For each match: its own 5-point alignment, mask and skin-tone match
  *     (composite.mjs faceLayer) → one patch PNG per person.
  *
- *   faceLayersCli.mjs '<json>'  json = { sources: string[], targetPath, outBase, count?, feather?, toneMatch?, expand?, maskTop?, pad? }
+ *   faceLayersCli.mjs '<json>'  json = { sources: string[], targetPath, outBase, count?, region?, feather?, toneMatch?, expand?, maskTop?, pad? }
+ *   region = {x,y,width,height} as fractions of the photo below → only the ONE face in that box.
  *
  * Writes `<outBase>_<n>.png` per person and prints ONE line `@@RESULT {json}`:
  *   { ok, targetWidth, targetHeight, detected: { target, sources: number[] },
@@ -24,9 +25,10 @@
  *   or { ok:false, error }.
  */
 import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detectFaces, descriptorDistance } from './face.mjs';
+import { detectFaces, detectFacesInRect, descriptorDistance } from './face.mjs';
 import { faceLayer, loadRgba } from './composite.mjs';
 
 const SAME_PERSON = 0.62; // face-api: < 0.6 ≈ same person; a little slack for AI drift
@@ -81,19 +83,63 @@ export function matchFaces(target, sources) {
   return res.sort((a, b) => a.t - b.t);
 }
 
+/**
+ * Disk cache of detections (each run is a fresh process): `<work dir>/.facecache/<hash>.json`,
+ * keyed by file path + mtime + size + options — "Restore again" and "Restore a face in an
+ * area" on the same photos skip the slow search.
+ */
+let cacheDir = null;
+async function cached(kind, file, opts, run) {
+  let f = null;
+  try {
+    const st = await fs.stat(file);
+    const key = createHash('sha1').update(JSON.stringify([kind, path.resolve(file), st.mtimeMs, st.size, opts])).digest('hex');
+    f = cacheDir ? path.join(cacheDir, `${key}.json`) : null;
+    if (f) {
+      const j = JSON.parse(await fs.readFile(f, 'utf8'));
+      j.faces = j.faces.map((x) => ({ ...x, descriptor: Float32Array.from(x.descriptor) }));
+      return j;
+    }
+  } catch { /* not cached yet */ }
+  const res = await run();
+  if (f) {
+    const plain = { ...res, faces: res.faces.map((x) => ({ ...x, descriptor: Array.from(x.descriptor) })) };
+    await fs.mkdir(cacheDir, { recursive: true }).then(() => fs.writeFile(f, JSON.stringify(plain))).catch(() => {});
+  }
+  return res;
+}
+const facesOf = (file, opts) => cached('all', file, opts, () => detectFaces(file, opts));
+
 async function main() {
   const a = JSON.parse(process.argv[2] || '{}');
   if (!Array.isArray(a.sources) || !a.sources.length || !a.targetPath || !a.outBase) throw new Error('sources, targetPath and outBase are required.');
+  cacheDir = path.join(path.dirname(a.outBase), '.facecache');
   const count = Math.max(0, Math.min(40, Math.round(Number(a.count) || 0)));
-  const target = await detectFaces(a.targetPath, { expect: count });
+  // `region` (fractions of the photo below): restore just the ONE face inside that box.
+  const rg = a.region && ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(Number(a.region[k]))) ? a.region : null;
+  let target;
+  if (rg) {
+    const inRect = await cached('rect', a.targetPath, rg, () => detectFacesInRect(a.targetPath, rg));
+    if (!inRect.faces.length) throw new Error('No face found in that box — draw it a little larger, around the whole head.');
+    target = { width: inRect.width, height: inRect.height, faces: [inRect.faces[0]] };
+  } else {
+    target = await facesOf(a.targetPath, { expect: count });
+  }
   if (!target.faces.length) throw new Error('No faces found in the photo below.');
-  const sources = [];
+  let sources = [];
   // Originals: with ONE original and a people count, it must hold everyone → search as hard
   // as for the AI photo. Never force a count found by auto-detection (it invents faces).
-  for (const p of a.sources) sources.push(await detectFaces(p, { expect: a.sources.length === 1 ? count : 0 })); // eslint-disable-line no-await-in-loop
+  // One face in an area: a quick whole-photo search first; the thorough one only if that
+  // person isn't recognised.
+  const loadSources = async (quick) => {
+    const out = [];
+    for (const p of a.sources) out.push(await facesOf(p, quick ? { expect: 0, noTiles: true } : { expect: a.sources.length === 1 && !rg ? count : 0 })); // eslint-disable-line no-await-in-loop
+    return out;
+  };
+  sources = await loadSources(!!rg);
+  let matches = sources.some((s) => s.faces.length) ? matchFaces(target, sources) : [];
+  if (rg && !matches.some((m) => m.matchedBy === 'face')) { sources = await loadSources(false); matches = matchFaces(target, sources); }
   if (!sources.some((s) => s.faces.length)) throw new Error('No faces found in the original photo(s).');
-
-  const matches = matchFaces(target, sources);
   if (!matches.length) throw new Error('Could not match any person in the photo below to the original photo(s).');
 
   const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };

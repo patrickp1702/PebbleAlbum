@@ -256,9 +256,9 @@ function mergeFaces(list, more, minScore = 0) {
  * @returns {Promise<{width:number,height:number,faces:Array<{score:number,box:{x,y,width,height},landmarks:number[][],descriptor:Float32Array}>}>}
  *          faces sorted left → right, full-res upright pixel coordinates.
  */
-export async function detectFaces(file, { expect = 0, maxSide = 1600 } = {}) {
+export async function detectFaces(file, { expect = 0, maxSide = 1600, noTiles = false } = {}) {
   const st = await fs.stat(file);
-  const key = `all|${path.resolve(file)}|${st.mtimeMs}|${st.size}|${maxSide}|${expect}`;
+  const key = `all|${path.resolve(file)}|${st.mtimeMs}|${st.size}|${maxSide}|${expect}|${noTiles}`;
   if (cache.has(key)) return cache.get(key);
   const fa = await ensureFaceModels();
   const { data: rgb, info } = await sharp(file).rotate().removeAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -266,9 +266,11 @@ export async function detectFaces(file, { expect = 0, maxSide = 1600 } = {}) {
   const whole = { x: 0, y: 0, w: W, h: H };
   let faces = mergeFaces([], await detectRegion(fa, rgb, W, H, whole, maxSide, 0.4));
   const enough = () => expect > 0 && faces.length >= expect;
-  // Without a count, tiles only when small faces suggest a big group (or nothing was found).
-  const smallFaces = !faces.length || faces.some((f) => f.box.width < W * 0.06);
-  if (!enough() && (expect > 0 || smallFaces)) {
+  // Without a count, tiles only for a real GROUP (3+ faces, some small) or when nothing was
+  // found — a couple or a family of two is found by the whole-photo pass, and tiles on a big
+  // photo cost about a minute on the CPU. Typing the number of people forces them.
+  const smallFaces = !faces.length || (faces.length >= 3 && faces.some((f) => f.box.width < W * 0.06));
+  if (!noTiles && !enough() && (expect > 0 || smallFaces)) {
     const tw = Math.round(W * 0.6); const th = Math.round(H * 0.6);
     const tiles = [[0, 0], [W - tw, 0], [0, H - th], [W - tw, H - th], [Math.round((W - tw) / 2), Math.round((H - th) / 2)]]
       .map(([x, y]) => ({ x, y, w: tw, h: th }));
@@ -308,4 +310,32 @@ export function descriptorDistance(a, b) {
   let s = 0;
   for (let i = 0; i < a.length; i += 1) { const d = a[i] - b[i]; s += d * d; }
   return Math.sqrt(s);
+}
+
+/**
+ * Faces in ONE area the user drew (Blend → "Restore a face in an area"): the area is
+ * grown by 30 % and searched on its own (a small crop gives the detector far more
+ * pixels per face than the whole photo does), first at 0.4 then 0.2 confidence.
+ * Returns the faces whose centre lies inside the drawn box, largest first.
+ * @param {{x:number,y:number,width:number,height:number}} rect  FRACTIONS of the upright image
+ */
+export async function detectFacesInRect(file, rect) {
+  const fa = await ensureFaceModels();
+  const { data: rgb, info } = await sharp(file).rotate().removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const W = info.width; const H = info.height;
+  const x0 = rect.x * W; const y0 = rect.y * H; const x1 = (rect.x + rect.width) * W; const y1 = (rect.y + rect.height) * H;
+  const gx = (x1 - x0) * 0.3; const gy = (y1 - y0) * 0.3;
+  const L = Math.max(0, Math.floor(x0 - gx)); const T = Math.max(0, Math.floor(y0 - gy));
+  const region = { x: L, y: T, w: Math.max(8, Math.min(W, Math.ceil(x1 + gx)) - L), h: Math.max(8, Math.min(H, Math.ceil(y1 + gy)) - T) };
+  let faces = [];
+  for (const conf of [0.4, 0.2]) {
+    // eslint-disable-next-line no-await-in-loop
+    faces = (await detectRegion(fa, rgb, W, H, region, 1024, conf)).filter((f) => {
+      const cx = f.box.x + f.box.width / 2; const cy = f.box.y + f.box.height / 2;
+      return cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1;
+    });
+    if (faces.length) break;
+  }
+  faces.sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height);
+  return { width: W, height: H, faces };
 }

@@ -34,6 +34,8 @@ const list = computed<ImageRecord[]>(() => {
   const q = query.value.toLowerCase();
   return project.images.filter((r) =>
     !r.skipped && !isResultPath(r.relativePath) // AI versions live under their photo (badge), never as photos
+    // Editor work files (face patches, AI-edit layers) are not photos — only listed while a page still uses one.
+    && (!r.relativePath.startsWith('.pebble_work/') || r.usedOnPages.length > 0)
     && (filter.value === 'all' || r.usedOnPages.length === 0)
     && (!q || r.filename.toLowerCase().includes(q)));
 });

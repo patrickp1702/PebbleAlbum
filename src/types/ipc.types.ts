@@ -195,6 +195,8 @@ export interface PebbleApi {
   editorFaceLayer: (req: FaceLayerRequest) => Promise<FaceLayerResult>;
   /** Image Editor → Blend: face restore for several people (one layer per person). */
   editorFaceLayers: (req: FaceLayersRequest) => Promise<FaceLayersResult>;
+  /** Image Editor → Blend: match a face layer's lighting / temperature / saturation to the AI image. */
+  editorFaceRelight: (req: FaceRelightRequest) => Promise<FaceRelightResult>;
   /** Blend Studio — the AI-version + original-faces editor in its own window (one per photo + version). */
   openBlendWindow: (req: BlendWindowRequest) => Promise<{ reused: boolean }>;
   /** Blend Studio saved a result → every other window is told (onBlendSaved). */
@@ -409,6 +411,8 @@ export interface FaceLayersRequest {
   sourceRels: string[];
   targetRel: string;
   count?: number;
+  /** Only the ONE face inside this box (fractions of the photo below) — "Restore a face in an area". */
+  region?: { x: number; y: number; width: number; height: number };
   feather?: number; toneMatch?: number; expand?: number; maskTop?: number; pad?: number;
 }
 export interface FaceLayersResult {
@@ -431,6 +435,17 @@ export interface FaceLayersResult {
   facesInSources?: number[];
   unmatched?: number;
 }
+/** "Match lighting" for a face layer: region = the layer's box as fractions of the AI image below. */
+export interface FaceRelightRequest {
+  sourceFolder: string;
+  faceRel: string;
+  maskRel?: string | null;
+  targetRel: string;
+  region: { x: number; y: number; width: number; height: number };
+  /** 0..1 (1 = the AI's light fully). */
+  strength?: number;
+}
+export interface FaceRelightResult { ok: boolean; error?: string; record?: import('./pebble.types').ImageRecord; shift?: { L: number; a: number; b: number } }
 export interface AiEditRequest { sourceFolder: string; rel: string; prompt: string }
 export interface AiEditResult { ok: boolean; error?: string; record?: import('./pebble.types').ImageRecord; elapsedMs?: number; note?: string }
 

@@ -22,7 +22,8 @@ import { pebbleRoot } from './project.ipc';
 import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { generateImage } from '../../mcp/enhance/providers';
 import { stemOf } from '../../mcp/enhance/aiFiles';
-import type { FaceLayerRequest, FaceLayerResult, FaceLayersRequest, FaceLayersResult, AiEditRequest, AiEditResult } from '../../src/types/ipc.types';
+import { relightPatch } from '../../mcp/enhance/relight';
+import type { FaceLayerRequest, FaceLayerResult, FaceLayersRequest, FaceLayersResult, FaceRelightRequest, FaceRelightResult, AiEditRequest, AiEditResult } from '../../src/types/ipc.types';
 
 const WORK_DIR = '.pebble_work';
 
@@ -87,7 +88,7 @@ export function registerBlendIpc(): void {
     const targetPath = inside(folder, req.targetRel);
     const base = `${WORK_DIR}/${stemOf(req.sourceRels[0])}__face_${Date.now()}`;
     const r = await runCli({
-      sources, targetPath, outBase: inside(folder, base), count: req.count,
+      sources, targetPath, outBase: inside(folder, base), count: req.count, region: req.region,
       feather: req.feather, toneMatch: req.toneMatch, expand: req.expand, maskTop: req.maskTop, pad: req.pad,
     }, 300_000, 'faceLayersCli.mjs');
     if (!r.ok) return { ok: false, error: String(r.error || 'Face restore failed.') };
@@ -100,6 +101,29 @@ export function registerBlendIpc(): void {
     }
     const det = r.detected as { target: number; sources: number[] };
     return { ok: true, targetWidth: Number(r.targetWidth), targetHeight: Number(r.targetHeight), layers, facesBelow: det.target, facesInSources: det.sources, unmatched: Number(r.unmatched) };
+  });
+
+  /**
+   * "Match lighting" on a face layer: re-tone the UN-LIT patch to the AI face under it
+   * (global Lab match + low-frequency light direction) → a NEW file
+   * `<patch>_lit_<ts>.png`, so the layer can switch to it undoably and a re-run never stacks.
+   */
+  ipcMain.handle('editor:faceRelight', async (_e, req: FaceRelightRequest): Promise<FaceRelightResult> => {
+    try {
+      const folder = path.resolve(req.sourceFolder);
+      const baseRel = req.faceRel.replace(/_lit_\d+(\.png)$/i, '$1');
+      const basePath = existsSync(inside(folder, baseRel)) ? inside(folder, baseRel) : inside(folder, req.faceRel);
+      const maskPath = req.maskRel && existsSync(inside(folder, req.maskRel)) ? inside(folder, req.maskRel) : null;
+      const r = await relightPatch({ patchPath: basePath, maskPath, targetPath: inside(folder, req.targetRel), region: req.region, strength: req.strength ?? 1 });
+      const rel = `${baseRel.replace(/\.png$/i, '')}_lit_${Date.now()}.png`;
+      const abs = inside(folder, rel);
+      await fs.writeFile(abs, r.buffer);
+      const record = await buildImageRecord(folder, abs);
+      record.relativePath = rel;
+      return { ok: true, record, shift: r.shift };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message || String(e) };
+    }
   });
 
   ipcMain.handle('editor:aiEdit', async (_e, req: AiEditRequest): Promise<AiEditResult> => {

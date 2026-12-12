@@ -91,6 +91,30 @@ async function openBlend() {
   try { await window.pebble.openBlendWindow({ folder, source: props.image.filename, base, album: project.meta?.name ?? '' }); }
   catch (e) { app.toast(`Couldn't open Blend Studio: ${(e as Error).message || e}`, 'error', 5000); }
 }
+/**
+ * Delete AI versions (move the files to the Trash): the one shown here, or all of this
+ * photo's. Every placement falls back to the original (or the next version). The files
+ * are the photo folder's — other albums on the same folder lose them too, so it asks.
+ */
+const deleting = reactive({ busy: false });
+async function deleteVersions(all: boolean) {
+  const list = all ? versions.value : (current.value ? [current.value] : []);
+  const folder = project.meta?.sourceFolder;
+  if (!list.length || !folder || deleting.busy) return;
+  const what = all ? `all ${list.length} AI version${list.length === 1 ? '' : 's'} of this photo` : `“${versionLabel(list[0])}” (${list[0].file})`;
+  // eslint-disable-next-line no-alert
+  if (!window.confirm(`Move ${what} to the Trash?\n\nThe photo shows the original again here and in every album that uses this photo folder. You can make new ones in AI Enhance.`)) return;
+  deleting.busy = true;
+  try {
+    for (const f of list) await window.pebble.enhanceTrashResult(folder, f.absolutePath); // eslint-disable-line no-await-in-loop
+    const gone = new Set(list.map((f) => f.relativePath));
+    for (const pi of placements()) if (pi.version && gone.has(pi.version)) { delete pi.version; delete pi.versionPinned; }
+    await project.refreshAiVersions();
+    project.markDirty(); editor.requestRender();
+    app.toast(all ? 'AI versions moved to the Trash — the original photo shows again.' : `${list[0].file} moved to the Trash.`, 'info', 4500);
+  } catch (e) { app.toast(`Couldn't delete: ${(e as Error).message || e}`, 'error', 6000); }
+  finally { deleting.busy = false; }
+}
 function openInEnhance() {
   void router.push({ path: '/enhance', query: { from: 'editor', photo: props.image.filename, show: props.image.version ?? '' } });
 }
@@ -128,5 +152,12 @@ function openInEnhance() {
     <button v-if="!auto && versions.length" type="button" class="text-2xs text-pebble-text-dim hover:text-pebble-text underline-offset-2 hover:underline" @click="followNewest">
       Follow newest version
     </button>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs">
+      <button v-if="current" type="button" class="flex items-center gap-1 text-pebble-text-dim hover:text-pebble-danger" :disabled="deleting.busy"
+              :title="`Move ${current.file} to the Trash`" @click="deleteVersions(false)"><AppIcon name="trash" :size="11" />Delete shown version</button>
+      <button type="button" class="flex items-center gap-1 text-pebble-text-dim hover:text-pebble-danger" :disabled="deleting.busy"
+              title="Move every AI version of this photo to the Trash and use the original" @click="deleteVersions(true)"><AppIcon name="trash" :size="11" />Delete all AI versions</button>
+      <button type="button" class="flex items-center gap-1 text-pebble-text-dim hover:text-pebble-text" title="Make a new AI version of this photo in AI Enhance" @click="openInEnhance"><AppIcon name="sparkles" :size="11" />Regenerate in AI Enhance</button>
+    </div>
   </div>
 </template>

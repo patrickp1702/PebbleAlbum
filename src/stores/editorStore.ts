@@ -6,7 +6,7 @@
  * properties panel).
  */
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref, computed, shallowRef } from 'vue';
 import type { ActiveTool, BottomPanel, CanvasGuide } from '@shared/editor.types';
 import type { PageImage } from '@shared/pebble.types';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -167,7 +167,23 @@ export const useEditorStore = defineStore('editor', () => {
     useHistoryStore().run({ type: 'filterMask', description, execute: () => set(next), undo: () => set(prev) });
   }
 
+  /**
+   * Region pick (Blend → "Restore a face in an area"): the canvas shows a crosshair
+   * overlay, the user drags a box; resolves with it in PAGE coordinates, or null when
+   * cancelled (Esc, or another pick starts).
+   */
+  type PageRect = { x: number; y: number; width: number; height: number };
+  const regionPick = shallowRef<{ hint: string; resolve: (r: PageRect | null) => void } | null>(null);
+  function pickRegion(hint: string): Promise<PageRect | null> {
+    regionPick.value?.resolve(null);
+    return new Promise((done) => {
+      const entry = { hint, resolve: (r: PageRect | null) => { if (regionPick.value === entry) regionPick.value = null; done(r); } };
+      regionPick.value = entry;
+    });
+  }
+
   return {
+    regionPick, pickRegion,
     canvasRevision, requestRender, selectionRequest, requestSelect, propertiesOpen,
     liveUpdateRequest, requestLiveUpdate,
     effectsUpdateRequest, requestEffectsUpdate, compareOriginal, propertiesTabRequest,

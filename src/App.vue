@@ -5,6 +5,9 @@
 import { onMounted, onBeforeUnmount } from 'vue';
 import { useAppStore } from '@/stores/appStore';
 import { useProjectStore } from '@/stores/projectStore';
+import { useEditorStore } from '@/stores/editorStore';
+import { useHistoryStore } from '@/stores/historyStore';
+import type { PageImage } from '@shared/pebble.types';
 import AppToast from '@/components/ui/AppToast.vue';
 
 const app = useAppStore();
@@ -15,9 +18,23 @@ onMounted(() => {
   // A Blend Studio window saved a result for the open album's folder → pick it up
   // (the photo shows its newest edit unless a version was pinned in its version bar).
   offBlend = window.pebble.onBlendSaved?.((info) => {
-    if (project.meta?.sourceFolder !== info.folder) return;
-    void project.refreshAiVersions().then((changed) => {
-      if (changed) app.toast(`Blend saved: ${info.relativePath.split('/').pop()} is now in the album's AI versions.`, 'success', 4000);
+    // Only a real album (Blend Studio / Pixart hold an in-memory page with autoSave off).
+    if (project.meta?.sourceFolder !== info.folder || project.meta.autoSave === false) return;
+    void project.refreshAiVersions().then(() => {
+      if (!project.aiVersionsBy.get(info.source)?.some((f) => f.relativePath === info.relativePath)) return;
+      // The album shows the blended picture as ONE photo wherever the original is placed
+      // (pinned to it; Original ⇄ AI in the photo panel switches back). One undo step.
+      const targets: PageImage[] = [];
+      for (const pg of project.pages) for (const pi of pg.images) if (pi.filename === info.source) targets.push(pi);
+      if (!targets.length) return;
+      const before = targets.map((pi) => ({ pi, v: pi.version, p: pi.versionPinned }));
+      const done = () => { project.markDirty(); useEditorStore().requestRender(); };
+      useHistoryStore().run({
+        type: 'version', description: 'Show the Blend Studio result',
+        execute: () => { for (const pi of targets) { pi.version = info.relativePath; pi.versionPinned = true; } done(); },
+        undo: () => { for (const b of before) { if (b.v) b.pi.version = b.v; else delete b.pi.version; if (b.p) b.pi.versionPinned = true; else delete b.pi.versionPinned; } done(); },
+      });
+      app.toast(`Blend Studio saved ${info.relativePath.split('/').pop()} — the album now shows it (${targets.length} place${targets.length === 1 ? '' : 's'}).`, 'success', 4500);
     });
   }) ?? null;
 });

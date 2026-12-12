@@ -1711,7 +1711,41 @@ onMounted(() => {
 });
 
 let resizeObs: ResizeObserver | null = null;
+// ---- Region pick (editor.pickRegion): drag a box over the page ---------------------
+const rpStart = ref<{ x: number; y: number; cx: number; cy: number } | null>(null);
+const rpBox = ref<{ left: number; top: number; width: number; height: number } | null>(null);
+function rpLocal(e: PointerEvent) { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+function rpDown(e: PointerEvent) {
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  const p = rpLocal(e);
+  rpStart.value = { ...p, cx: e.clientX, cy: e.clientY };
+  rpBox.value = { left: p.x, top: p.y, width: 0, height: 0 };
+}
+function rpMove(e: PointerEvent) {
+  const s = rpStart.value; if (!s) return;
+  const p = rpLocal(e);
+  rpBox.value = { left: Math.min(p.x, s.x), top: Math.min(p.y, s.y), width: Math.abs(p.x - s.x), height: Math.abs(p.y - s.y) };
+}
+function rpUp(e: PointerEvent) {
+  const s = rpStart.value; const b = rpBox.value; const req = editor.regionPick;
+  rpStart.value = null; rpBox.value = null;
+  if (!s || !req || !b || b.width < 6 || b.height < 6) return; // a click, not a box — keep picking
+  const a = toAlbumCoords(s.cx, s.cy); const c = toAlbumCoords(e.clientX, e.clientY);
+  req.resolve({ x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), width: Math.abs(c.x - a.x), height: Math.abs(c.y - a.y) });
+}
+function rpKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !editor.regionPick) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  editor.regionPick.resolve(null);
+}
+watch(() => editor.regionPick, (v) => {
+  rpStart.value = null; rpBox.value = null;
+  if (v) window.addEventListener('keydown', rpKey, true); else window.removeEventListener('keydown', rpKey, true);
+});
+
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', rpKey, true);
+  editor.regionPick?.resolve(null);
   hideGuides();
   if (editor.crossDrag) endCrossDrag();
   window.removeEventListener('resize', applyZoom);
@@ -1795,6 +1829,15 @@ watch(() => editor.compareOriginal, (on) => {
           <text :x="t.x" :y="t.y + 4" text-anchor="middle">{{ t.text }}</text>
         </g>
       </svg>
+      <!-- Region pick (Blend → restore a face in an area): drag a box. -->
+      <div v-if="editor.regionPick" class="absolute inset-0 z-20 cursor-crosshair bg-black/10" data-region-pick
+           @pointerdown.prevent="rpDown" @pointermove="rpMove" @pointerup="rpUp">
+        <div v-if="rpBox" class="absolute border-2 border-dashed border-pebble-accent bg-pebble-accent/15 pointer-events-none"
+             :style="{ left: rpBox.left + 'px', top: rpBox.top + 'px', width: rpBox.width + 'px', height: rpBox.height + 'px' }" />
+      </div>
+    </div>
+    <div v-if="editor.regionPick" class="absolute top-4 left-1/2 -translate-x-1/2 z-30 pa-chip flex items-center gap-2">
+      {{ editor.regionPick.hint }} · <button type="button" class="underline" @click="editor.regionPick?.resolve(null)">Cancel (Esc)</button>
     </div>
     <div v-if="loadingCount > 0" class="absolute top-4 left-1/2 -translate-x-1/2 pa-chip">Rendering…</div>
     <div v-if="!page" class="text-pebble-text-dim">No page selected</div>

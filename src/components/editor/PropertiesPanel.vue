@@ -7,6 +7,7 @@
  * dirty (→ autosave). Slider edits apply IN PLACE on the canvas (no rebuild).
  */
 import { ref, computed, watch } from 'vue';
+
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import AppSlider from '@/components/ui/AppSlider.vue';
@@ -17,6 +18,8 @@ import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
 import AppTabs from '@/components/ui/AppTabs.vue';
 import PhotoVersionBar from '@/components/editor/PhotoVersionBar.vue';
+import LooseAiPiecesBar from '@/components/editor/LooseAiPiecesBar.vue';
+import { useRoute } from 'vue-router';
 import { defaultEffects, boxForFit, coverBox } from '@/engine/collageComposer';
 import AppDropdown from '@/components/ui/AppDropdown.vue';
 import { FADE_SIDES } from '@/engine/photoFade';
@@ -35,6 +38,8 @@ import { loadImageDataUrl } from '@/engine/imageLoader';
 import { displayFile } from '@/engine/aiVersions';
 import type { MaskId, FadeSide, PageImage } from '@shared/pebble.types';
 
+/** Pixart / Blend Studio are the editors where layers ARE separate; the album is not. */
+const inPixart = useRoute().path === '/pixart';
 const project = useProjectStore();
 const editor = useEditorStore();
 // Frame tab: collapsible Elegant/Classic frame-style groups (open by default,
@@ -342,6 +347,8 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
 
     <!-- AI Enhance versions of this photo: Original ⇄ AI (only when it has some) -->
     <PhotoVersionBar :image="img" />
+    <!-- Album only: loose layers from an older in-album blend → one picture again -->
+    <LooseAiPiecesBar v-if="!inPixart" :image="img" />
 
     <!-- Quick action, available on every tab: the erase / restore studio -->
     <div class="px-3 py-2.5 border-b border-pebble-border shrink-0">

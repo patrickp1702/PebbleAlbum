@@ -18,8 +18,14 @@
  *  • AI edit — this photo + a prompt to the saved Image API / MCP tool (the same
  *    provider as AI Enhance), result added as a new layer on top, same box.
  * Heavy work runs in the main process (electron/ipc/blend.ipc.ts).
+ *
+ * WHERE: the face / paint / AI-edit tools exist only in the separate editors (Blend
+ * Studio and Pixart, route /pixart). In the ALBUM a photo is one finished picture — its
+ * AI version or blended edit from ai-generated / ai-edited — so there the tab keeps the
+ * simple layer look (mode, opacity) and offers "Open in Blend Studio" instead.
  */
-import { displayFile } from '@/engine/aiVersions';
+import { displayFile, preferredVersion, autoFor, sortVersions } from '@/engine/aiVersions';
+import { useRoute } from 'vue-router';
 import { ref, computed } from 'vue';
 import { v4 as uuid } from 'uuid';
 import { useProjectStore } from '@/stores/projectStore';
@@ -34,6 +40,17 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import type { AlbumPage, ImageBlendMode, ImageRecord, PageImage } from '@shared/pebble.types';
 
 const project = useProjectStore();
+/** Advanced blending only in the separate editors (Blend Studio / Pixart), never in the album. */
+const advanced = useRoute().path === '/pixart';
+const photoVersions = computed(() => (img.value ? sortVersions(project.aiVersionsBy.get(img.value.filename) ?? []) : []));
+/** Album → Blend Studio (own window): this photo, its shown AI version (else the newest) locked as background. */
+async function openBlendStudio() {
+  const pi = img.value; const f = project.meta?.sourceFolder;
+  if (!pi || !f) return;
+  const base = pi.version ?? preferredVersion(autoFor(photoVersions.value, project.meta?.name))?.relativePath ?? photoVersions.value[0]?.relativePath ?? null;
+  try { await window.pebble.openBlendWindow({ folder: f, source: pi.filename, base, album: project.meta?.name ?? '' }); }
+  catch (e) { useAppStore().toast(`Couldn't open Blend Studio: ${(e as Error).message || e}`, 'error', 5000); }
+}
 const editor = useEditorStore();
 const history = useHistoryStore();
 const app = useAppStore();
@@ -51,7 +68,6 @@ const below = computed<PageImage | null>(() => {
   return [...pg.images].filter((i) => i.id !== pi.id && i.visible !== false && i.zIndex <= pi.zIndex)
     .sort((a, b) => b.zIndex - a.zIndex)[0] ?? null;
 });
-const belowName = computed(() => (below.value ? below.value.filename.split('/').pop() : ''));
 
 const MODES: { value: ImageBlendMode; label: string; hint: string }[] = [
   { value: 'normal', label: 'Normal', hint: 'Covers what is below' },
@@ -168,7 +184,7 @@ function register(rec: ImageRecord) {
   if (reg && !reg.some((r) => r.relativePath === rec.relativePath)) reg.push(rec);
 }
 async function faceRestore() {
-  const pi = img.value; const b = below.value; const pg = page.value;
+  const pi = img.value; const b = restoreTarget.value; const pg = page.value;
   if (!pi || !b || !pg || !folder.value || faceBusy.value) return;
   faceBusy.value = true;
   try {
@@ -209,7 +225,7 @@ function overlapRatio(a: Box, b: Box) {
 }
 /** Originals: this photo first, then other photos stacked over the same spot (not face layers). */
 const multiSources = computed<PageImage[]>(() => {
-  const pi = img.value; const b = below.value; const pg = page.value;
+  const pi = img.value; const b = restoreTarget.value; const pg = page.value;
   if (!pi || !b || !pg) return [];
   const bb = boxOf(b);
   const seen = new Set([displayFile(pi), displayFile(b)]);
@@ -246,7 +262,7 @@ function addLayers(layers: PageImage[], backIds: string[], description: string, 
   });
 }
 async function faceRestoreMulti() {
-  const pi = img.value; const b = below.value; const pg = page.value;
+  const pi = img.value; const b = restoreTarget.value; const pg = page.value;
   if (!pi || !b || !pg || !folder.value || faceBusy.value) return;
   const srcs = multiSources.value;
   faceBusy.value = true;
@@ -288,6 +304,109 @@ async function faceRestoreMulti() {
 }
 
 const isFaceLayer = computed(() => !!img.value && img.value.filename.includes('__face_'));
+// ── One face at a time: restore in an area · match lighting ───────────────────
+const isFace = (i: PageImage) => i.filename.includes('__face_');
+/** The AI image the faces go onto: the highest visible NON-face photo under the selection. */
+const faceBase = computed<PageImage | null>(() => {
+  const pi = img.value; const pg = page.value;
+  if (!pi || !pg) return null;
+  const under = [...pg.images].filter((i) => i.id !== pi.id && i.visible !== false && i.zIndex <= pi.zIndex && !isFace(i))
+    .sort((a, b) => b.zIndex - a.zIndex)[0];
+  if (under) return under;
+  // The ORIGINAL after a restore sits BEHIND the AI picture: target the picture over it
+  // (the locked background first, else the lowest photo covering it).
+  const box = boxOf(pi);
+  const over = pg.images.filter((i) => i.id !== pi.id && i.visible !== false && !isFace(i) && overlapRatio(boxOf(i), box) > 0.5);
+  return over.find((i) => i.background || i.locked) ?? over.sort((a, b) => a.zIndex - b.zIndex)[0] ?? null;
+});
+/**
+ * What face restore puts faces ONTO: the photo directly below when that is a normal photo
+ * (the first run — unchanged), else the AI picture found above (the original was moved
+ * behind it by an earlier restore).
+ */
+const restoreTarget = computed<PageImage | null>(() => (below.value && !isFace(below.value) ? below.value : faceBase.value));
+const targetName = computed(() => (restoreTarget.value ? restoreTarget.value.filename.split('/').pop() : ''));
+/** Original photos for `base`: the selection first (when it is one), then others stacked over it. */
+function originalsFor(base: PageImage): PageImage[] {
+  const pi = img.value; const pg = page.value;
+  if (!pg) return [];
+  const bb = boxOf(base);
+  const seen = new Set([displayFile(base)]);
+  const out: PageImage[] = [];
+  const add = (i: PageImage) => { const f = displayFile(i); if (seen.has(f)) return; seen.add(f); out.push(i); };
+  if (pi && pi.id !== base.id && !isFace(pi)) add(pi);
+  for (const i of [...pg.images].sort((a, b) => b.zIndex - a.zIndex)) {
+    if (i.id === base.id || isFace(i) || overlapRatio(boxOf(i), bb) <= 0.5) continue;
+    add(i);
+  }
+  return out;
+}
+const areaBusy = ref(false);
+/** Draw a box on the canvas → the ONE face inside it gets (back) its face layer. Replaces a face layer already there. */
+async function restoreFaceInArea() {
+  const base = faceBase.value; const pg = page.value;
+  if (!base || !pg || !folder.value || faceBusy.value || areaBusy.value) return;
+  const srcs = originalsFor(base);
+  if (!srcs.length) { app.toast('No original photo in this frame — add the original on top first.', 'info', 5000); return; }
+  const rect = await editor.pickRegion('Drag a box around the face to restore');
+  if (!rect) return;
+  const bb = boxOf(base);
+  const region = { x: (rect.x - bb.x) / bb.width, y: (rect.y - bb.y) / bb.height, width: rect.width / bb.width, height: rect.height / bb.height };
+  areaBusy.value = true;
+  try {
+    const r = await window.pebble.editorFaceLayers({
+      sourceFolder: folder.value, sourceRels: srcs.map(displayFile), targetRel: displayFile(base), region,
+      feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
+    });
+    if (!r.ok || !r.layers?.length || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 7000); return; }
+    const l = r.layers[0];
+    const k = bb.width / r.targetWidth;
+    register(l.record);
+    const box = { x: bb.x + l.box.x * k, y: bb.y + l.box.y * k, width: l.box.width * k, height: l.box.height * k };
+    const layer = newFreeLayer(l.record, box, Math.max(...pg.images.map((i) => i.zIndex)) + 1);
+    const { relativePath } = await window.pebble.saveEraseMask(folder.value, layer.id, l.maskDataUrl, 'erase');
+    layer.eraseMask = relativePath;
+    // A face layer already sitting on that face is replaced (same undo step).
+    const replace = pg.images.filter((i) => isFace(i) && overlapRatio(boxOf(i), box) > 0.5).map((i) => i.id);
+    const usedSrc = srcs.filter((s) => displayFile(s) === l.sourceRel && s.zIndex > base.zIndex).map((s) => s.id);
+    addLayers([layer], usedSrc, replace.length ? 'Restore face in area (replace)' : 'Restore face in area', replace);
+    app.toast(`Face restored${l.matchedBy === 'position' ? ' (matched by position — the AI changed this face a lot, check it)' : ''}. Match lighting is in this panel for the new face.`, l.matchedBy === 'position' ? 'info' : 'success', 6000);
+  } catch (e) { app.toast(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''), 'error', 6000); }
+  finally { areaBusy.value = false; }
+}
+
+const lightStrength = ref(100);
+const lightBusy = ref(false);
+const isLit = computed(() => !!img.value && /_lit_\d+\.png$/i.test(img.value.filename));
+/** Match the selected face layer's lighting, temperature and saturation to the AI face under it. */
+async function matchLighting() {
+  const pi = img.value; const base = faceBase.value;
+  if (!pi || !base || !folder.value || !isFaceLayer.value || lightBusy.value) return;
+  const bb = boxOf(base); const lb = boxOf(pi);
+  lightBusy.value = true;
+  try {
+    const r = await window.pebble.editorFaceRelight({
+      sourceFolder: folder.value, faceRel: pi.filename, maskRel: pi.eraseMask ?? null, targetRel: displayFile(base),
+      region: { x: (lb.x - bb.x) / bb.width, y: (lb.y - bb.y) / bb.height, width: lb.width / bb.width, height: lb.height / bb.height },
+      strength: lightStrength.value / 100,
+    });
+    if (!r.ok || !r.record) { app.toast(r.error || 'Match lighting failed.', 'error', 6000); return; }
+    register(r.record);
+    change(pi, { filename: r.record.relativePath }, 'Match lighting');
+    if (project.project) project.syncUsage(project.project);
+    app.toast('Lighting matched to the AI image — undo to compare, or change the strength and match again.', 'success', 4000);
+  } catch (e) { app.toast(String((e as Error).message || e), 'error', 6000); }
+  finally { lightBusy.value = false; }
+}
+/** Back to the face as restored (before Match lighting). */
+function unlight() {
+  const pi = img.value; if (!pi || !isLit.value) return;
+  const base = pi.filename.replace(/_lit_\d+(\.png)$/i, '$1');
+  const known = project.project?.imageRegistry.some((r) => r.relativePath === base);
+  if (!known) { app.toast('The un-lit face file is not in this project any more.', 'info', 4000); return; }
+  change(pi, { filename: base }, 'Undo match lighting');
+}
+
 
 // ── Paint in / out ─────────────────────────────────────────────────────────
 async function paintIn() {
@@ -336,6 +455,17 @@ async function aiEdit() {
       </button>
     </section>
 
+    <!-- Album: one finished picture per photo — blending happens in Blend Studio. -->
+    <section v-if="!advanced" class="space-y-2">
+      <div class="pa-section">Blend Studio</div>
+      <template v-if="photoVersions.length">
+        <AppButton class="w-full" icon="brush" title="Open Blend Studio in its own window: the AI version locked as the background, the original's faces on top" @click="openBlendStudio">Open in Blend Studio</AppButton>
+        <p class="pa-hint">Face restore (one or several people), match lighting, paint in / out and AI edit are in Blend Studio — a separate window. Save there and this photo shows the blended picture as one image (switch Original ⇄ AI at the top of this panel).</p>
+      </template>
+      <p v-else class="pa-hint">This photo has no AI version yet. Create one in AI Enhance, then blend the real faces in with Blend Studio — the album shows the result as one picture.</p>
+    </section>
+
+    <template v-if="advanced">
     <section class="space-y-2">
       <div class="pa-section">Paint it in or out</div>
       <div class="flex gap-2">
@@ -347,10 +477,19 @@ async function aiEdit() {
 
     <section class="space-y-2">
       <div class="pa-section">With the photo below</div>
-      <template v-if="below">
+      <template v-if="below || restoreTarget">
         <span data-face-restore />
-        <p class="pa-hint truncate" :title="below.filename">Below: <b class="text-pebble-text">{{ belowName }}</b></p>
-        <div class="flex gap-2">
+        <div v-if="isFaceLayer" class="rounded-md border border-pebble-border p-2 space-y-1.5">
+          <div class="text-xs font-medium text-pebble-text">This face</div>
+          <AppButton class="w-full" size="sm" icon="sun" :disabled="lightBusy || !faceBase"
+                     title="Match this face's light, warmth and colour to the AI picture under it — the AI's own rendering of this person is the reference, so the face sits in the new scene"
+                     @click="matchLighting">{{ lightBusy ? 'Matching…' : isLit ? 'Match lighting again' : 'Match lighting' }}</AppButton>
+          <AppSlider label="Strength" :min="0" :max="100" :reset-to="100" v-model="lightStrength" unit="%" />
+          <button v-if="isLit" type="button" class="text-2xs text-pebble-text-dim hover:text-pebble-text underline-offset-2 hover:underline" @click="unlight">Back to the face as restored</button>
+          <p class="pa-hint">Brightness, warmth, saturation and the light's direction (a brighter side, a warm cast) are taken from the AI face below; the original's eyes, smile and detail stay. Always from the restored face — matching again never stacks.</p>
+        </div>
+        <p v-if="restoreTarget" class="pa-hint truncate" :title="restoreTarget.filename">{{ restoreTarget === below ? 'Below' : 'Faces go onto' }}: <b class="text-pebble-text">{{ targetName }}</b></p>
+        <div v-if="below" class="flex gap-2">
           <button type="button" class="pa-btn flex-1" :disabled="!canAlign" :title="canAlign ? 'Same position and size as the photo below' : 'Only for photos placed on top (free photos)'" @click="alignToBelow"><AppIcon name="align-center" :size="14" />Align</button>
           <button type="button" class="pa-btn flex-1" title="Swap this layer with the one below" @click="swapOrder"><AppIcon name="layers" :size="14" />Swap order</button>
         </div>
@@ -371,6 +510,9 @@ async function aiEdit() {
         <AppButton v-else class="w-full" icon="sparkles" :disabled="faceBusy || isFaceLayer"
                    :title="isFaceLayer ? 'This layer is already a restored face' : 'Put THIS photo\'s face onto the photo below — aligned, skin tone matched, soft edge'"
                    @click="faceRestore">{{ faceBusy ? 'Finding faces…' : lastFace && faceSource?.id === img.id ? 'Restore face again' : 'Face restore onto photo below' }}</AppButton>
+        <button type="button" class="pa-btn w-full" :disabled="areaBusy || faceBusy || !faceBase"
+                title="Draw a box around one face on the picture — that face is found, matched to the right person in the original and put back (replaces a face layer already there)"
+                @click="restoreFaceInArea"><AppIcon name="crop" :size="14" />{{ areaBusy ? 'Restoring that face…' : 'Restore a face in an area…' }}</button>
         <button type="button" class="flex items-center gap-1 text-2xs text-pebble-text-dim hover:text-pebble-text" @click="showFaceOpts = !showFaceOpts">
           <AppIcon :name="showFaceOpts ? 'chevron-down' : 'chevron-right'" :size="12" />Face options
         </button>
@@ -392,5 +534,6 @@ async function aiEdit() {
       <AppButton class="w-full" variant="secondary" icon="sparkles" :disabled="aiBusy || !aiPrompt.trim()" @click="aiEdit">{{ aiBusy ? 'Editing… (up to a minute)' : 'AI edit → new layer' }}</AppButton>
       <p class="pa-hint">Uses the Image API / MCP tool saved in AI Enhance. The result lands on top, same size — blend it with the tools above.</p>
     </section>
+    </template>
   </div>
 </template>
