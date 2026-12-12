@@ -7,6 +7,9 @@
  * leaves the studio, and the studio re-attaches to it (`enhance:jobState`) when
  * it comes back. Progress is broadcast to every window as `enhance:job`.
  *
+ * "Merge" sends 2–6 selected photos together with one prompt (one task, one request) and
+ * writes `<folder>/ai-merged/<photo1>__mergeNN.<ext>` — a new photo, not a version.
+ *
  * Each result is written straight into `<folder>/ai-generated/<stem>__aiNN.<ext>`
  * (mcp/enhance/aiFiles.mjs) with a sidecar entry (source photo, prompt, provider).
  * The job never touches the .pebble: the folder is the record of results, so a
@@ -23,7 +26,7 @@ import { pebbleRoot } from './project.ipc';
 import { buildImageRecord } from './folder.ipc';
 import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { generateImage } from '../../mcp/enhance/providers';
-import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, listResults, writeResultFile } from '../../mcp/enhance/aiFiles';
+import { GEN_DIR, EDIT_DIR, MERGE_DIR, stemOf, reserveName, updateSidecar, listResults, writeResultFile } from '../../mcp/enhance/aiFiles';
 import type { AiProviderConfig, EnhanceJobRequest, EnhanceJobState, EnhanceResultFile, ImageRecordLite } from '../../src/types/ipc.types';
 import type { ImageRecord } from '../../src/types/pebble.types';
 
@@ -52,25 +55,36 @@ function insideResults(folder: string, abs: string): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function generateOne(cfg: AiProviderConfig, folder: string, filename: string, prompt: string, identityText: string, album?: string): Promise<string> {
-  const src = path.join(folder, filename);
+async function generateOne(cfg: AiProviderConfig, folder: string, filename: string, prompt: string, identityText: string, album?: string, sources?: string[]): Promise<string> {
   const sendMime = cfg.provider === 'gemini' || cfg.provider === 'mcp' ? 'image/jpeg' : 'image/png';
-  let pipe = sharp(src).rotate().resize(SEND_MAX, SEND_MAX, { fit: 'inside', withoutEnlargement: true }).removeAlpha();
-  pipe = sendMime === 'image/jpeg' ? pipe.jpeg({ quality: 92 }) : pipe.png();
-  const image = await pipe.toBuffer();
-  const fullPrompt = identityText.trim() ? `${prompt.trim()}\n\n${identityText.trim()}` : prompt.trim();
-  const gen = await generateImage(cfg, { image, mime: sendMime, prompt: fullPrompt }, {
+  const merge = !!sources && sources.length > 1;
+  // Merge: several photos in one request — a little smaller each, so the request stays light.
+  const side = merge ? 1536 : SEND_MAX;
+  const load = async (rel: string) => {
+    let pipe = sharp(path.join(folder, rel)).rotate().resize(side, side, { fit: 'inside', withoutEnlargement: true }).removeAlpha();
+    pipe = sendMime === 'image/jpeg' ? pipe.jpeg({ quality: 92 }) : pipe.png();
+    return pipe.toBuffer();
+  };
+  const images = merge ? await Promise.all(sources!.map(load)) : [await load(filename)];
+  const image = images[0];
+  const lead = merge
+    ? `You are given ${images.length} photos, in this order: ${images.map((_, k) => `photo ${k + 1}`).join(', ')}. Combine them into ONE new photograph as described:\n\n`
+    : '';
+  const fullPrompt = `${lead}${identityText.trim() ? `${prompt.trim()}\n\n${identityText.trim()}` : prompt.trim()}`;
+  const gen = await generateImage(cfg, { image, ...(merge ? { images } : {}), mime: sendMime, prompt: fullPrompt }, {
     home: pebbleRoot(),
     onStatus: (m) => { if (job?.current) { job.current.message = m; broadcast(); } },
   });
   const ext = /jpe?g/i.test(gen.mime) ? 'jpg' : /webp/i.test(gen.mime) ? 'webp' : 'png';
-  const dirAbs = path.join(folder, GEN_DIR);
-  const { abs, file } = await reserveName(dirAbs, stemOf(filename), 'ai', ext);
+  // A merge is a NEW photo (ai-merged/<photo1>__mergeNN), not a version of photo 1.
+  const dir = merge ? MERGE_DIR : GEN_DIR;
+  const dirAbs = path.join(folder, dir);
+  const { abs, file } = await reserveName(dirAbs, stemOf(filename), merge ? 'merge' : 'ai', ext);
   await writeResultFile(abs, gen.buffer); // temp + rename: a scan never sees it half-written
   await updateSidecar(dirAbs, (files: Record<string, unknown>) => {
-    files[file] = { source: filename, prompt: prompt.trim(), identity: !!identityText.trim(), provider: providerLabel(cfg), model: gen.model, width: gen.width, height: gen.height, ...(album ? { album } : {}), createdAt: new Date().toISOString() };
+    files[file] = { source: filename, prompt: prompt.trim(), identity: !!identityText.trim(), provider: providerLabel(cfg), model: gen.model, width: gen.width, height: gen.height, ...(merge ? { merged: sources } : {}), ...(album ? { album } : {}), createdAt: new Date().toISOString() };
   });
-  return `${GEN_DIR}/${file}`;
+  return `${dir}/${file}`;
 }
 
 async function run(): Promise<void> {
@@ -94,11 +108,11 @@ async function run(): Promise<void> {
       }
       if (control.stop) break;
       j.state = 'running';
-      j.current = { filename: t.filename, variation: v + 1, message: 'Preparing the photo…', startedAt: new Date().toISOString() };
+      j.current = { filename: t.filename, variation: v + 1, message: t.sources && t.sources.length > 1 ? `Merging ${t.sources.length} photos…` : 'Preparing the photo…', startedAt: new Date().toISOString() };
       broadcast();
       try {
         // eslint-disable-next-line no-await-in-loop
-        const rel = await generateOne(cfg, j.folder, t.filename, t.prompt, j.identityText, jobAlbum);
+        const rel = await generateOne(cfg, j.folder, t.filename, t.prompt, j.identityText, jobAlbum, t.sources);
         t.outputs.push(rel); j.done += 1;
       } catch (e) {
         t.errors.push(String((e as Error).message || e).slice(0, 400)); j.failed += 1;
@@ -127,12 +141,16 @@ export function registerEnhanceJobIpc(): void {
     const items = (req.items || []).filter((i) => i && i.filename && String(i.prompt || '').trim());
     if (!items.length) throw new Error('Nothing to generate: select photos and write a prompt.');
     const variations = Math.max(1, Math.min(8, Math.round(Number(req.variations) || 1)));
+    if (req.merge && (items.length < 2 || items.length > 6)) throw new Error('Merge takes 2 to 6 photos.');
     control.pause = false; control.stop = false;
     jobAlbum = typeof req.album === 'string' && req.album.trim() ? req.album.trim().slice(0, 200) : undefined;
     job = {
       id: `job_${Date.now()}`, folder: path.resolve(req.folder), state: 'running', variations, identityText: String(req.identityText || ''),
-      total: items.length * variations, done: 0, failed: 0, provider: '', current: null, error: null,
-      tasks: items.map((i) => ({ filename: i.filename, prompt: String(i.prompt), status: 'queued', outputs: [], errors: [] })),
+      total: (req.merge ? 1 : items.length) * variations, done: 0, failed: 0, provider: '', current: null, error: null,
+      tasks: req.merge
+        // Merge: ONE task — all photos together, saved as an AI version of the first.
+        ? [{ filename: items[0].filename, prompt: String(items[0].prompt), status: 'queued', outputs: [], errors: [], sources: items.map((i) => i.filename) }]
+        : items.map((i) => ({ filename: i.filename, prompt: String(i.prompt), status: 'queued', outputs: [], errors: [] })),
       startedAt: new Date().toISOString(), endedAt: null,
     };
     void run().catch((e) => { if (job) { job.state = 'failed'; job.error = (e as Error).message; job.current = null; broadcast(); } });

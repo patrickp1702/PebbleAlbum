@@ -13,6 +13,9 @@ import AppToast from '@/components/ui/AppToast.vue';
 const app = useAppStore();
 const project = useProjectStore();
 let offBlend: (() => void) | null = null;
+let offJob: (() => void) | null = null;
+/** Merged photos already added to the album (job events repeat). */
+const mergedSeen = new Set<string>();
 onMounted(() => {
   document.documentElement.classList.toggle('light', app.preferences.uiTheme === 'light');
   // A Blend Studio window saved a result for the open album's folder → pick it up
@@ -37,8 +40,25 @@ onMounted(() => {
       app.toast(`Blend Studio saved ${info.relativePath.split('/').pop()} — the album now shows it (${targets.length} place${targets.length === 1 ? '' : 's'}).`, 'success', 4500);
     });
   }) ?? null;
+  // AI Enhance → Merge finished: the new picture (ai-merged/…) joins the open album as a
+  // photo of its own (Unused in the photo tray) — it is never a version of one photo.
+  offJob = window.pebble.onEnhanceJob?.((st) => {
+    const meta = project.meta; const p = project.project;
+    if (!st || !meta || !p || meta.autoSave === false || st.folder !== meta.sourceFolder) return;
+    const fresh = st.tasks.filter((t) => t.sources && t.sources.length > 1).flatMap((t) => t.outputs).filter((rel) => !mergedSeen.has(rel));
+    if (!fresh.length) return;
+    fresh.forEach((rel) => mergedSeen.add(rel));
+    void window.pebble.enhanceRecords(meta.sourceFolder, fresh).then((recs) => {
+      if (project.project !== p) return;
+      const added = recs.filter((r) => !p.imageRegistry.some((x) => x.relativePath === r.relativePath));
+      if (!added.length) return;
+      p.imageRegistry.push(...added.map((r) => ({ ...r, parsedLabels: r.parsedLabels ?? {}, usedOnPages: [] })));
+      project.syncUsage(p); project.markDirty();
+      app.toast(`Merged photo saved: ${added.map((r) => r.relativePath).join(', ')} — it's in the album's photos (Unused); drag it onto any page.`, 'success', 7000);
+    }).catch(() => {});
+  }) ?? null;
 });
-onBeforeUnmount(() => { offBlend?.(); });
+onBeforeUnmount(() => { offBlend?.(); offJob?.(); });
 </script>
 
 <template>

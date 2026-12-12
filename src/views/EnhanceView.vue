@@ -338,7 +338,11 @@ const identityIsDefault = computed(() => (enh.value?.identityText ?? '') === DEF
 function newItem(filename: string): EnhanceItem {
   return { filename, status: 'pending', attempts: [], updatedAt: new Date().toISOString() };
 }
+/** The order photos were ticked in (Merge numbers them this way). Saving re-sorts the
+ *  queue itself, so the tick order is kept here, apart from it. */
+const tickOrder = ref<string[]>([]);
 function addToQueue(names: string[]) {
+  for (const n of names) if (!tickOrder.value.includes(n)) tickOrder.value.push(n);
   const e = ensureEnhance();
   for (const n of names) {
     if (itemsByName.value.has(n)) continue;
@@ -350,6 +354,7 @@ function addToQueue(names: string[]) {
 function removeFromQueue(names: string[]) {
   const e = ensureEnhance();
   const drop = new Set(names);
+  tickOrder.value = tickOrder.value.filter((n) => !drop.has(n));
   e.items = e.items.filter((i) => !drop.has(i.filename));
   for (const n of names) { local.adds.delete(n); local.removes.add(n); }
   edited();
@@ -768,6 +773,44 @@ async function startJob(rels: string[], v: number) {
   finally { starting.value = false; }
 }
 function generateAll() { void startJob(queuedReady.value.map((i) => i.filename), variations.value); }
+
+// ── Merge: the selected photos (2–6) → ONE new picture, in tick order ───────────
+const MERGE_MAX = 6;
+/** Selected photos in the order they were ticked ("photo 1", "photo 2"…). */
+const mergeOrder = computed(() => {
+  const queued = (enh.value?.items ?? []).map((i) => i.filename).filter((f) => photos.value.some((r) => r.relativePath === f));
+  const inQueue = new Set(queued);
+  const ticked = tickOrder.value.filter((f) => inQueue.has(f));
+  return [...ticked, ...queued.filter((f) => !ticked.includes(f))]; // ticked first, in tick order
+});
+const mergeNo = computed(() => new Map(mergeOrder.value.map((f, k) => [f, k + 1])));
+const showMergeNumbers = computed(() => mergeOrder.value.length >= 2 && mergeOrder.value.length <= MERGE_MAX);
+const mergePrompt = computed(() => ((enh.value?.scenePrompt ?? '').trim() || (mergeOrder.value[0] ? promptFor(mergeOrder.value[0]) : '')).trim());
+const mergeBlocker = computed(() => {
+  if (!providerStatus.value?.configured) return 'Save an Image API or MCP tool first (below).';
+  const n = mergeOrder.value.length;
+  if (n < 2) return 'Select 2 to 6 photos to merge.';
+  if (n > MERGE_MAX) return `Merge takes up to ${MERGE_MAX} photos — ${n} are selected.`;
+  if (!mergePrompt.value) return 'Write the prompt: how to combine them (e.g. "the girl from photo 1 in the middle of photo 2").';
+  if (jobActive.value) return 'A run is in progress.';
+  return '';
+});
+async function startMerge() {
+  if (starting.value || !folder.value || mergeBlocker.value) return;
+  // Read the order and prompt BEFORE saving (saving re-sorts the queue).
+  const order = [...mergeOrder.value]; const prompt = mergePrompt.value;
+  starting.value = true;
+  try {
+    await persist(false);
+    job.value = await window.pebble.enhanceJobStart({
+      folder: folder.value, merge: true, variations: variations.value, album: project.meta?.name,
+      items: order.map((f) => ({ filename: f, prompt })),
+      identityText: useIdentity.value ? (enh.value?.identityText ?? '') : '',
+    });
+    lastDone = 0;
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
+  finally { starting.value = false; }
+}
 async function jobControl(a: 'pause' | 'resume' | 'stop') { try { job.value = await window.pebble.enhanceJobControl(a); } catch (e) { app.toast(errText(e), 'error'); } }
 async function dismissJob() { await window.pebble.enhanceJobDismiss(); job.value = null; }
 const jobPct = computed(() => (myJob.value && myJob.value.total ? Math.round(((myJob.value.done + myJob.value.failed) / myJob.value.total) * 100) : 0));
@@ -1021,6 +1064,8 @@ onBeforeUnmount(() => {
                   <span v-if="itemsByName.get(rec.relativePath)?.prompt" class="absolute top-1.5 right-1.5 h-5 px-1 rounded bg-black/60 text-white grid place-items-center"
                         :title="`Own prompt: ${itemsByName.get(rec.relativePath)!.prompt}`"><AppIcon name="pencil" :size="11" /></span>
                 </button>
+                <span v-if="showMergeNumbers && mergeNo.get(rec.relativePath)" class="absolute top-1.5 left-9 h-6 min-w-6 px-1.5 rounded bg-pebble-accent text-white text-xs font-semibold grid place-items-center pointer-events-none"
+                      :title="`Photo ${mergeNo.get(rec.relativePath)} for Merge (the order you ticked them)`">{{ mergeNo.get(rec.relativePath) }}</span>
                 <button type="button" class="absolute top-1.5 left-1.5 h-6 w-6 rounded grid place-items-center bg-black/55 hover:bg-black/75"
                         :title="itemsByName.has(rec.relativePath) ? 'Selected for Generate — click to unselect' : 'Select for Generate'" @click.stop="toggle(rec)">
                   <input type="checkbox" :checked="itemsByName.has(rec.relativePath)" tabindex="-1" class="pointer-events-none" aria-hidden="true" />
@@ -1092,6 +1137,13 @@ onBeforeUnmount(() => {
                   {{ starting ? 'Starting…' : `Generate ${queuedReady.length} photo${queuedReady.length === 1 ? '' : 's'}${variations > 1 ? ` × ${variations}` : ''}` }}
                 </AppButton>
                 <p class="pa-hint">{{ generateBlocker || `Saved to ai-generated/ as name__ai01.png… via ${savedLabel}` }}</p>
+                <!-- Merge: the selected photos together, one request, one new picture -->
+                <div class="border-t border-pebble-border pt-2 space-y-1.5">
+                  <AppButton class="w-full" variant="secondary" icon="layers" :disabled="!!mergeBlocker || starting" :title="mergeBlocker || 'Send the selected photos TOGETHER with the prompt — one new picture'" @click="startMerge">
+                    {{ starting ? 'Starting…' : `Merge ${mergeOrder.length >= 2 && mergeOrder.length <= MERGE_MAX ? mergeOrder.length + ' photos' : 'photos'} into one${variations > 1 ? ` × ${variations}` : ''}` }}
+                  </AppButton>
+                  <p class="pa-hint">{{ mergeBlocker || 'Photos are numbered in the order you ticked them — say e.g. “the girl from photo 1 standing in the middle of photo 2”.' }} Saved to ai-merged/ as a NEW photo — it shows in the album as Unused; place it anywhere.</p>
+                </div>
                 <div v-if="myJob" class="flex items-center gap-1.5 text-xs border-t border-pebble-border pt-2">
                   <AppIcon :name="myJob.failed || myJob.state === 'failed' ? 'alert' : 'check-circle'" :size="14" :class="myJob.failed || myJob.state === 'failed' ? 'text-pebble-warning' : 'text-pebble-success'" />
                   <span class="flex-1 min-w-0 truncate" :title="myJob.error ?? ''">

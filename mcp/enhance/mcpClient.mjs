@@ -321,7 +321,7 @@ export function coerceArgs(args, schemaProps) {
  * Edit `req.image` with `req.prompt` through the configured MCP tool.
  * @param {object} mcp     the provider's mcp settings (tool, imageArg, promptArg, followUpArg, args, maxImageKB, timeoutSec, imageEncoding)
  * @param {object} server  the resolved server ({ name, command, args, env, cwd })
- * @param {{image:Buffer, prompt:string}} req
+ * @param {{image:Buffer, images?:Buffer[], prompt:string}} req  `images` (2+) = merge: all in ONE call
  * @param {(msg:string)=>void} [onStatus]
  * @returns {Promise<{buffer:Buffer, mime:string, note?:string}>}
  */
@@ -337,17 +337,37 @@ export async function mcpGenerate(mcp, server, req, onStatus = () => {}) {
     const extra = coerceArgs(mcp.args, props);
     delete extra[mcp.imageArg]; delete extra[mcp.promptArg];
     if (mcp.followUpArg) delete extra[mcp.followUpArg];
-    const fitted = await fitImage(req.image, mcp.maxImageKB || 700);
-    const b64 = fitted.buffer.toString('base64');
-    const imgVal = mcp.imageEncoding === 'base64' ? b64 : `data:${fitted.mime};base64,${b64}`;
-    const imgType = Array.isArray(props[mcp.imageArg]?.type) ? props[mcp.imageArg].type[0] : props[mcp.imageArg]?.type;
+    const typeOf = (n) => (Array.isArray(props[n]?.type) ? props[n].type[0] : props[n]?.type);
+    const encode = (f) => { const b = f.buffer.toString('base64'); return mcp.imageEncoding === 'base64' ? b : `data:${f.mime};base64,${b}`; };
+    const all = Array.isArray(req.images) && req.images.length > 1 ? req.images : [req.image];
+    const fittedAll = [];
+    for (const b of all) fittedAll.push(await fitImage(b, mcp.maxImageKB || 700)); // eslint-disable-line no-await-in-loop
+    const fitted = fittedAll[0];
+    const imgVal = encode(fitted);
+    const imgType = typeOf(mcp.imageArg);
     const args = { ...extra, [mcp.promptArg]: req.prompt, [mcp.imageArg]: imgType === 'array' ? [imgVal] : imgVal };
+    if (fittedAll.length > 1) {
+      // Merge: every photo in the SAME call. The image argument itself may be a list; else a
+      // separate list argument (e.g. Gemini__image's `images`) carries them all.
+      const vals = fittedAll.map(encode);
+      const listArg = imgType === 'array' ? mcp.imageArg
+        : Object.keys(props).find((n) => n !== mcp.imageArg && typeOf(n) === 'array' && /image|photo|picture|file/i.test(n));
+      if (!listArg) throw new Error(`${mcp.tool} takes only one image ("${mcp.imageArg}") — merging needs a tool with a list of images (e.g. Gemini__image "images").`);
+      if (listArg === mcp.imageArg) args[mcp.imageArg] = vals;
+      else {
+        args[listArg] = vals;
+        // Keep the single image argument only when the tool requires it (then it is photo 1 again).
+        if (!(tool.inputSchema?.required || []).includes(mcp.imageArg)) delete args[mcp.imageArg];
+      }
+    }
     if (mcp.imageEncoding === 'base64' && props.mimeType && !args.mimeType) args.mimeType = fitted.mime;
     // Per-call wait: the tool's own timeout argument (if any) + slack; never past the deadline.
     const toolWait = Number(extra.timeoutSeconds ?? extra.timeout ?? 0) || 0;
     const callMs = () => Math.max(15_000, Math.min(deadline - Date.now(), (toolWait ? toolWait + 30 : 180) * 1000));
 
-    onStatus(`Sending the photo (${Math.round(fitted.buffer.length / 1024)} KB) to ${mcp.tool}…`);
+    onStatus(fittedAll.length > 1
+      ? `Sending ${fittedAll.length} photos (${Math.round(fittedAll.reduce((s, f) => s + f.buffer.length, 0) / 1024)} KB) to ${mcp.tool}…`
+      : `Sending the photo (${Math.round(fitted.buffer.length / 1024)} KB) to ${mcp.tool}…`);
     let result = await c.callTool(mcp.tool, args, callMs());
     let polls = 0;
     for (;;) {

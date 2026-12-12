@@ -459,9 +459,14 @@ export interface EnhanceJobRequest {
   identityText?: string;
   /** The album (meta.name) the versions are made for: only that album shows them automatically. */
   album?: string;
+  /** Merge: ALL items (in order — "photo 1", "photo 2"…) go into ONE request with items[0].prompt;
+   *  the result is an AI version of items[0]. */
+  merge?: boolean;
 }
 export type EnhanceJobTaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
-export interface EnhanceJobTask { filename: string; prompt: string; status: EnhanceJobTaskStatus; outputs: string[]; errors: string[]; startedAt?: string; endedAt?: string }
+export interface EnhanceJobTask { filename: string; prompt: string; status: EnhanceJobTaskStatus; outputs: string[]; errors: string[]; startedAt?: string; endedAt?: string;
+  /** Merge task: every photo sent together (filename = sources[0]). */
+  sources?: string[] }
 export interface EnhanceJobState {
   id: string;
   folder: string;

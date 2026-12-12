@@ -4,7 +4,7 @@
  * -----------------------------------------------------------------------------
  * CONTRACT (both the MCP server and electron/ipc/enhance.ipc.ts import this):
  *
- *   generateImage(cfg, { image, mime, mask?, prompt, size?, quality? }, { home?, onStatus? }?)
+ *   generateImage(cfg, { image, images?, mime, mask?, prompt, size?, quality? }, { home?, onStatus? }?)
  *     → { buffer, mime, width?, height?, model, note? }
  *   testProvider(cfg, { home? }?) → { ok, message, latencyMs? }
  *
@@ -13,7 +13,9 @@
  *
  * `image` is a Buffer (PNG/JPEG, already downscaled by the caller, long side ≤
  * 2048). `mask` (optional, PNG, SAME dimensions as image): transparent = REGENERATE,
- * opaque = KEEP. Providers that cannot take a mask ignore it (the caller already
+ * opaque = KEEP. `images` (optional, 2+ Buffers, `image` = images[0]): MERGE — every
+ * photo goes into the SAME request, in order ("photo 1", "photo 2"…), and one image
+ * comes back (no mask then). Providers that cannot take a mask ignore it (the caller already
  * appended the identity text to the prompt). Throws Error with a readable message
  * on HTTP / API failures (include status + the API's error text, never the key).
  *
@@ -74,8 +76,10 @@ async function openaiGenerate(cfg, req) {
   const fd = new FormData();
   fd.append('model', cfg.model);
   fd.append('prompt', req.prompt);
-  fd.append('image', new Blob([req.image], { type: req.mime || 'image/png' }), `image.${ext}`);
-  if (req.mask) fd.append('mask', new Blob([req.mask], { type: 'image/png' }), 'mask.png');
+  const many = Array.isArray(req.images) && req.images.length > 1;
+  if (many) req.images.forEach((b, k) => fd.append('image[]', new Blob([b], { type: req.mime || 'image/png' }), `image${k + 1}.${ext}`));
+  else fd.append('image', new Blob([req.image], { type: req.mime || 'image/png' }), `image.${ext}`);
+  if (req.mask && !many) fd.append('mask', new Blob([req.mask], { type: 'image/png' }), 'mask.png');
   fd.append('n', '1');
   const size = String(req.size ?? '').trim();
   fd.append('size', size && size.toLowerCase() !== 'auto' ? size : 'auto');
@@ -102,7 +106,7 @@ async function openaiGenerate(cfg, req) {
 async function geminiGenerate(cfg, req) {
   const what = 'Gemini';
   const body = {
-    contents: [{ role: 'user', parts: [{ text: req.prompt }, { inline_data: { mime_type: req.mime || 'image/png', data: req.image.toString('base64') } }] }],
+    contents: [{ role: 'user', parts: [{ text: req.prompt }, ...(Array.isArray(req.images) && req.images.length > 1 ? req.images : [req.image]).map((b) => ({ inline_data: { mime_type: req.mime || 'image/png', data: b.toString('base64') } }))] }],
     generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
   };
   const res = await timedFetch(`${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent`, {
@@ -136,7 +140,7 @@ async function resolveMcpServer(cfg, home) {
 
 async function mcpProviderGenerate(cfg, req, opts) {
   const server = await resolveMcpServer(cfg, opts?.home);
-  const out = await mcpGenerate(cfg.mcp, server, { image: req.image, prompt: req.prompt }, opts?.onStatus);
+  const out = await mcpGenerate(cfg.mcp, server, { image: req.image, images: req.images, prompt: req.prompt }, opts?.onStatus);
   const buffer = out.buffer;
   const m = await sharp(buffer).metadata().catch(() => ({}));
   const mime = m.format ? `image/${m.format === 'jpeg' ? 'jpeg' : m.format}` : out.mime;
@@ -158,6 +162,17 @@ async function mcpProviderTest(cfg, opts) {
 // ---- Mock (offline) ----------------------------------------------------------
 /** Re-tinted (+warmth, −8% brightness) and 1.5% zoomed copy of the input, as PNG. */
 async function mockGenerate(cfg, req) {
+  if (Array.isArray(req.images) && req.images.length > 1) {
+    // Merge (offline): the photos side by side at one height, re-tinted.
+    const H = 768;
+    const parts = await Promise.all(req.images.map((b) => sharp(b).resize({ height: H }).removeAlpha().png().toBuffer({ resolveWithObject: true })));
+    const W = parts.reduce((s, p) => s + p.info.width, 0);
+    let x = 0;
+    const buffer = await sharp({ create: { width: W, height: H, channels: 3, background: '#ffffff' } })
+      .composite(parts.map((p) => { const o = { input: p.data, left: x, top: 0 }; x += p.info.width; return o; }))
+      .linear([1.06, 1.0, 0.9], [10, 2, -8]).png().toBuffer();
+    return { buffer, mime: 'image/png', width: W, height: H, model: cfg?.model || 'mock', note: `mock provider: ${req.images.length} photos side by side (merge)` };
+  }
   const m = await sharp(req.image).metadata();
   const W = m.width; const H = m.height;
   const cw = Math.max(1, Math.round(W / 1.015)); const ch = Math.max(1, Math.round(H / 1.015));
@@ -175,6 +190,7 @@ async function mockGenerate(cfg, req) {
 export async function generateImage(cfg, req, opts = {}) {
   if (!cfg || !cfg.provider) throw new Error('No image provider configured.');
   if (!req || !Buffer.isBuffer(req.image)) throw new Error('generateImage: `image` must be a Buffer.');
+  if (req.images != null && (!Array.isArray(req.images) || !req.images.every((b) => Buffer.isBuffer(b)))) throw new Error('generateImage: `images` must be an array of Buffers.');
   if (!String(req.prompt || '').trim()) throw new Error('generateImage: a prompt is required.');
   switch (cfg.provider) {
     case 'openai':

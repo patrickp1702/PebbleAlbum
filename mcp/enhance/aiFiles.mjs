@@ -18,6 +18,9 @@ import path from 'node:path';
 
 export const GEN_DIR = 'ai-generated';
 export const EDIT_DIR = 'ai-edited';
+/** AI Enhance → Merge: new pictures made from SEVERAL photos. Not versions of any one photo —
+ *  ordinary album photos (the folder scan includes them; they start Unused). */
+export const MERGE_DIR = 'ai-merged';
 export const SIDECAR = '.pebble-ai.json';
 const IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 const NAME_RE = /^(.*)__(ai|edit)(\d+)\.(png|jpe?g|webp)$/i;
