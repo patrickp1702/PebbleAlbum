@@ -366,6 +366,21 @@ function toggle(rec: ImageRecord) {
   else if (confirmDrop([it])) removeFromQueue([rec.relativePath]);
 }
 function selectAll() { addToQueue(photos.value.map((r) => r.relativePath)); }
+/**
+ * Album → Enhance with one photo selected (no AI version yet): make it the ONLY selected
+ * photo (others are unselected — asking first if any of them has AI work), show the
+ * Selected filter and focus the prompt, so the next step is just "write, Generate".
+ */
+const promptBox = ref<HTMLTextAreaElement | null>(null);
+function focusPhotoForGenerate(rel: string) {
+  if (!photos.value.some((r) => r.relativePath === rel)) return;
+  const others = (enh.value?.items ?? []).filter((i) => i.filename !== rel);
+  if (others.length && confirmDrop(others)) removeFromQueue(others.map((i) => i.filename));
+  addToQueue([rel]);
+  show.value = 'queued';
+  app.toast(`${rel.split('/').pop()} is selected — write the prompt, then Generate.`, 'info', 4500);
+  setTimeout(() => promptBox.value?.focus(), 200);
+}
 function selectNone() {
   const items = enh.value?.items ?? [];
   if (items.length && confirmDrop(items)) removeFromQueue(items.map((i) => i.filename));
@@ -820,7 +835,9 @@ async function openEditor(f: EnhanceResultFile | null) {
   const req = { folder: folder.value, source: photo.relativePath, base: f?.relativePath ?? null, album: project.meta?.name ?? '' };
   try {
     const r = await window.pebble.openBlendWindow(req);
-    app.toast(r.reused ? 'Blend Studio is already open for this version — brought it to the front.' : 'Opened in Blend Studio (its own window). Saves come back here automatically.', 'info', 3500);
+    // The editor window takes over — the compare window has done its job.
+    closeCompare();
+    app.toast(r.reused ? 'Blend Studio is already open for this version — brought it to the front.' : 'Opened in Blend Studio (its own window). Saving there brings the result back here.', 'info', 3500);
   } catch {
     void router.push({ path: '/pixart', query: { folder: req.folder, source: req.source, ...(req.base ? { base: req.base } : {}), album: req.album } });
   }
@@ -887,9 +904,14 @@ onMounted(async () => {
   offBlend = window.pebble.onBlendSaved((info) => { if (info.folder === folder.value) void loadResults(); });
   if ((route.query.from === 'editor' || route.query.from === 'pixart') && hasRealProject.value) {
     await enterStudio();
-    // Back from the Image Editor: reopen the compare window on that photo (showing what was saved).
     const photo = typeof route.query.photo === 'string' ? route.query.photo : '';
-    if (photo) openCompare(photo, typeof route.query.show === 'string' ? route.query.show : null);
+    if (!photo) return;
+    await loadResults();
+    // Album → Enhance on a photo with NO AI version yet: the compare window would be empty —
+    // select just that photo for Generate instead and put the cursor in the prompt.
+    if (route.query.from === 'editor' && !(versionsBy.value.get(photo)?.length)) { focusPhotoForGenerate(photo); return; }
+    // Otherwise (it has versions, or back from the Image Editor): its compare window.
+    openCompare(photo, typeof route.query.show === 'string' ? route.query.show : null);
     return;
   }
   await refreshSaved();
@@ -1023,7 +1045,7 @@ onBeforeUnmount(() => {
             <!-- (1) Prompt -->
             <section class="space-y-2">
               <div class="pa-section">Prompt</div>
-              <textarea class="pa-input w-full min-h-[84px] resize-y" :value="enh.scenePrompt"
+              <textarea ref="promptBox" class="pa-input w-full min-h-[84px] resize-y" :value="enh.scenePrompt"
                         placeholder="e.g. a studio portrait in a navy suit, soft window light — or: repaint as a watercolour"
                         @input="setSetting('scenePrompt', ($event.target as HTMLTextAreaElement).value)" />
               <p class="pa-hint">For every selected photo without its own prompt. Click a photo to give it its own.</p>

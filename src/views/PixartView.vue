@@ -300,8 +300,14 @@ async function saveToEnhance() {
     lastSaved.value = saved.relativePath;
     project.dirty = false;
     // Other windows (the album, AI Enhance) refresh their AI versions.
-    void window.pebble.blendSaved({ folder: ctx.folder, source: ctx.source, relativePath: saved.relativePath, album: ctx.album }).catch(() => {});
-    app.toast(`Saved ${saved.relativePath}${detached ? ' — the album and AI Enhance now show it' : ''}`, 'success', 4500);
+    await window.pebble.blendSaved({ folder: ctx.folder, source: ctx.source, relativePath: saved.relativePath, album: ctx.album }).catch(() => {});
+    if (detached) {
+      // Blend Studio's job is done: close it and bring the album / AI Enhance back (they show the result).
+      window.onbeforeunload = null;
+      void window.pebble.focusMainWindow().finally(() => window.close());
+      return;
+    }
+    app.toast(`Saved ${saved.relativePath}`, 'success', 4500);
   } catch (e) { app.toast(`Save failed: ${(e as Error).message}`, 'error'); }
   finally { saving.value = false; }
 }
@@ -480,7 +486,9 @@ onBeforeUnmount(() => {
         <select v-model="saveFormat" class="pa-input !h-8 !py-0 w-20 text-xs" title="File format">
           <option value="png">PNG</option><option value="jpg">JPG</option>
         </select>
-        <AppButton v-if="enhanceCtx" size="sm" icon="save" :disabled="saving" title="Save the result into the photo folder's ai-edited/ (photo__edit01…)" @click="saveToEnhance">{{ saving ? 'Saving…' : 'Save to ai-edited' }}</AppButton>
+        <AppButton v-if="enhanceCtx" size="sm" icon="save" :disabled="saving"
+                   :title="detached ? 'Save the result into the photo folder\'s ai-edited/ (photo__edit01…) and close Blend Studio — the album shows it as one picture' : 'Save the result into the photo folder\'s ai-edited/ (photo__edit01…)'"
+                   @click="saveToEnhance">{{ saving ? 'Saving…' : detached ? 'Save & close' : 'Save to ai-edited' }}</AppButton>
         <AppButton v-if="enhanceCtx" size="sm" variant="ghost" icon="download" :disabled="saving" title="Save a copy anywhere" @click="saveImage">Save as…</AppButton>
         <AppButton v-else size="sm" icon="download" :disabled="saving" title="Save at full resolution" @click="saveImage">{{ saving ? 'Saving…' : 'Save image' }}</AppButton>
       </header>
