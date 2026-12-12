@@ -24,7 +24,7 @@
  * AI version or blended edit from ai-generated / ai-edited — so there the tab keeps the
  * simple layer look (mode, opacity) and offers "Open in Blend Studio" instead.
  */
-import { displayFile, preferredVersion, autoFor, sortVersions } from '@/engine/aiVersions';
+import { displayFile } from '@/engine/aiVersions';
 import { useRoute } from 'vue-router';
 import { ref, computed } from 'vue';
 import { v4 as uuid } from 'uuid';
@@ -42,15 +42,6 @@ import type { AlbumPage, ImageBlendMode, ImageRecord, PageImage } from '@shared/
 const project = useProjectStore();
 /** Advanced blending only in the separate editors (Blend Studio / Pixart), never in the album. */
 const advanced = useRoute().path === '/pixart';
-const photoVersions = computed(() => (img.value ? sortVersions(project.aiVersionsBy.get(img.value.filename) ?? []) : []));
-/** Album → Blend Studio (own window): this photo, its shown AI version (else the newest) locked as background. */
-async function openBlendStudio() {
-  const pi = img.value; const f = project.meta?.sourceFolder;
-  if (!pi || !f) return;
-  const base = pi.version ?? preferredVersion(autoFor(photoVersions.value, project.meta?.name))?.relativePath ?? photoVersions.value[0]?.relativePath ?? null;
-  try { await window.pebble.openBlendWindow({ folder: f, source: pi.filename, base, album: project.meta?.name ?? '' }); }
-  catch (e) { useAppStore().toast(`Couldn't open Blend Studio: ${(e as Error).message || e}`, 'error', 5000); }
-}
 const editor = useEditorStore();
 const history = useHistoryStore();
 const app = useAppStore();
@@ -456,14 +447,7 @@ async function aiEdit() {
     </section>
 
     <!-- Album: one finished picture per photo — blending happens in Blend Studio. -->
-    <section v-if="!advanced" class="space-y-2">
-      <div class="pa-section">Blend Studio</div>
-      <template v-if="photoVersions.length">
-        <AppButton class="w-full" icon="brush" title="Open Blend Studio in its own window: the AI version locked as the background, the original's faces on top" @click="openBlendStudio">Open in Blend Studio</AppButton>
-        <p class="pa-hint">Face restore (one or several people), match lighting, paint in / out and AI edit are in Blend Studio — a separate window. Save there and this photo shows the blended picture as one image (switch Original ⇄ AI at the top of this panel).</p>
-      </template>
-      <p v-else class="pa-hint">This photo has no AI version yet. Create one in AI Enhance, then blend the real faces in with Blend Studio — the album shows the result as one picture.</p>
-    </section>
+    <p v-if="!advanced" class="pa-hint">Face blending (real faces onto an AI version, lighting, AI edit) is done outside the album: with this photo selected, click <b class="text-pebble-text">Enhance</b> in the top bar → Blend Studio. The result comes back here as one picture.</p>
 
     <template v-if="advanced">
     <section class="space-y-2">

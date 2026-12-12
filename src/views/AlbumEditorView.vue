@@ -412,6 +412,19 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === '?' && !previewMode.value) { showShortcuts.value = true; }
 }
 
+/**
+ * Top-bar Enhance: with a photo selected, AI Enhance opens on THAT photo (its compare
+ * window — generate / regenerate, then Blend Studio); with nothing selected, the studio.
+ */
+const selectedPhoto = computed(() => (editor.selectedObjectId ? project.findImage(editor.selectedObjectId)?.image ?? null : null));
+const enhanceTitle = computed(() => (selectedPhoto.value
+  ? `AI Enhance this photo (${selectedPhoto.value.filename.split('/').pop()}) — new versions, compare, then Blend Studio for the real faces`
+  : 'AI Enhance — re-imagine scene and wardrobe with your agent, keeping the real faces (select a photo first to open it directly)'));
+function openEnhance() {
+  const pi = selectedPhoto.value;
+  void router.push({ path: '/enhance', query: pi ? { from: 'editor', photo: pi.filename, show: pi.version ?? '' } : { from: 'editor' } });
+}
+
 /** AI Enhance versions: show each photo's chosen version in place (rescanned when the
  *  window regains focus, so versions generated meanwhile appear). */
 function refreshVersions() { void project.refreshAiVersions().then((changed) => { if (changed) editor.requestRender(); }); }
@@ -468,7 +481,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
       <div class="w-px h-5 bg-pebble-border mx-1.5" />
       <AppButton size="md" variant="ghost" icon="images" title="Choose which photos from the folder are used in the album" @click="showSelect = true"><span class="hidden xl:inline">Select images</span></AppButton>
       <AppButton size="md" variant="ghost" icon="bot" title="Let an AI agent edit this album through the built-in MCP server" @click="showAi = true"><span class="hidden xl:inline">Connect AI</span></AppButton>
-      <AppButton size="md" variant="ghost" icon="sparkles" title="AI Enhance — re-imagine scene and wardrobe with your agent, keeping the real faces" @click="router.push({ path: '/enhance', query: { from: 'editor' } })"><span class="hidden xl:inline">Enhance</span></AppButton>
+      <AppButton size="md" variant="ghost" icon="sparkles" :title="enhanceTitle" @click="openEnhance"><span class="hidden xl:inline">Enhance</span></AppButton>
       <AppButton size="md" variant="secondary" icon="play" title="Fullscreen slideshow preview" @click="previewMode = !previewMode">{{ previewMode ? 'Edit' : 'Preview' }}</AppButton>
       <AppButton size="md" variant="secondary" icon="save" :title="`Save (${MOD}S)`" @click="saveAndAnnounce">Save</AppButton>
       <AppButton size="md" icon="upload" title="Export the album as PDF or images" @click="router.push('/export')">Export</AppButton>

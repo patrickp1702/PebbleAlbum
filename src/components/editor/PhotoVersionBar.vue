@@ -9,7 +9,7 @@
  * the default (newest edit, else newest AI version). Undoable.
  */
 import { computed, reactive, watch } from 'vue';
-import { useRouter, useRoute } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -24,7 +24,6 @@ const project = useProjectStore();
 const editor = useEditorStore();
 const history = useHistoryStore();
 const app = useAppStore();
-const router = useRouter();
 /** The real album editor (not Pixart / Blend Studio / Collage, whose projects are in-memory). */
 const route = useRoute();
 const inAlbum = computed(() => route.path === '/editor' && project.meta?.autoSave !== false);
@@ -86,13 +85,6 @@ function toggle() {
     if (last.pinned) showVersion(last.version); else followNewest();
   } else followNewest();
 }
-/** Blend Studio window on this photo: the version shown here (else the newest AI version) as the locked background. */
-async function openBlend() {
-  const folder = project.meta?.sourceFolder; if (!folder) return;
-  const base = props.image.version ?? preferredVersion(autoFor(versions.value, project.meta?.name))?.relativePath ?? versions.value[0]?.relativePath ?? null;
-  try { await window.pebble.openBlendWindow({ folder, source: props.image.filename, base, album: project.meta?.name ?? '' }); }
-  catch (e) { app.toast(`Couldn't open Blend Studio: ${(e as Error).message || e}`, 'error', 5000); }
-}
 /**
  * Delete AI versions (move the files to the Trash): the one shown here, or all of this
  * photo's. Every placement falls back to the original (or the next version). The files
@@ -117,27 +109,24 @@ async function deleteVersions(all: boolean) {
   } catch (e) { app.toast(`Couldn't delete: ${(e as Error).message || e}`, 'error', 6000); }
   finally { deleting.busy = false; }
 }
-function openInEnhance() {
-  void router.push({ path: '/enhance', query: { from: 'editor', photo: props.image.filename, show: props.image.version ?? '' } });
-}
 </script>
 
 <template>
-  <!-- Album only: the AI row is on EVERY photo, so AI Enhance / Blend Studio are always findable. -->
-  <div v-if="inAlbum" class="px-3 py-2 border-b border-pebble-border shrink-0 space-y-1.5">
+  <!-- Album only, when the photo HAS AI versions: switch Original ⇄ AI, delete. (AI Enhance and
+       Blend Studio are reached from the top-bar Enhance button with the photo selected.) -->
+  <div v-if="inAlbum && versions.length" class="px-3 py-2 border-b border-pebble-border shrink-0 space-y-1.5">
     <div class="flex items-center gap-1.5">
       <AppIcon name="sparkles" :size="13" class="text-pebble-accent-soft" />
-      <span class="pa-section whitespace-nowrap">{{ versions.length ? 'AI versions' : 'AI' }}</span>
-      <span v-if="versions.length" class="min-w-0 text-2xs text-pebble-text-dim truncate" :title="auto ? 'Shows the newest edit, else the newest AI version, and follows new ones' : 'Your pick — new versions won\'t replace it'">
+      <span class="pa-section whitespace-nowrap">AI versions</span>
+      <span class="min-w-0 text-2xs text-pebble-text-dim truncate" :title="auto ? 'Shows the newest edit, else the newest AI version, and follows new ones' : 'Your pick — new versions won\'t replace it'">
         · {{ current ? versionLabel(current) : 'Original' }}{{ auto ? ' (newest)' : '' }}
       </span>
-      <span v-else class="min-w-0 text-2xs text-pebble-text-dim truncate">· no AI version yet</span>
-      <button v-if="versions.length" type="button" class="pa-btn !h-6 !px-2 ml-auto text-2xs"
+      <button type="button" class="pa-btn !h-6 !px-2 ml-auto text-2xs"
               :title="image.version ? 'Show the original photo here (undoable)' : 'Show the AI version again (undoable)'" @click="toggle">
         <AppIcon name="rotate-cw" :size="11" />{{ image.version ? 'Original' : 'AI' }}
       </button>
     </div>
-    <div v-if="versions.length" class="flex gap-1 overflow-x-auto pb-0.5">
+    <div class="flex gap-1 overflow-x-auto pb-0.5">
       <button type="button" class="relative shrink-0 w-11 h-11 rounded overflow-hidden border-2"
               :class="!image.version ? 'border-pebble-accent' : 'border-transparent hover:border-pebble-border-strong'"
               title="Original photo" @click="!image.version || showOriginal()">
@@ -154,16 +143,7 @@ function openInEnhance() {
     <button v-if="!auto && versions.length" type="button" class="text-2xs text-pebble-text-dim hover:text-pebble-text underline-offset-2 hover:underline" @click="followNewest">
       Follow newest version
     </button>
-    <!-- The two AI tools, labelled -->
-    <div class="flex gap-2">
-      <button type="button" class="pa-btn flex-1 !h-7 text-xs" :title="versions.length ? 'Make another AI version of this photo, or compare the ones you have (AI Enhance)' : 'Re-imagine this photo — new scene / outfit, real faces kept (AI Enhance)'"
-              @click="openInEnhance"><AppIcon name="sparkles" :size="13" />AI Enhance</button>
-      <button type="button" class="pa-btn flex-1 !h-7 text-xs" :disabled="!versions.length"
-              :title="versions.length ? 'Blend Studio (own window): put the original faces onto the AI version, match lighting… — saves back here as one picture' : 'Make an AI version in AI Enhance first — then blend the real faces in here'"
-              @click="openBlend"><AppIcon name="brush" :size="13" />Blend Studio</button>
-    </div>
-    <p v-if="!versions.length" class="pa-hint">AI Enhance makes the new picture; Blend Studio puts the real faces back. The album then shows it as one photo, with an Original ⇄ AI switch here.</p>
-    <div v-if="versions.length" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs">
       <button v-if="current" type="button" class="flex items-center gap-1 text-pebble-text-dim hover:text-pebble-danger" :disabled="deleting.busy"
               :title="`Move ${current.file} to the Trash`" @click="deleteVersions(false)"><AppIcon name="trash" :size="11" />Delete shown version</button>
       <button type="button" class="flex items-center gap-1 text-pebble-text-dim hover:text-pebble-danger" :disabled="deleting.busy"
