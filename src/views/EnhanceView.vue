@@ -1039,7 +1039,7 @@ onBeforeUnmount(() => {
             <div class="w-48"><AppSegmented v-model="show" :options="[{ value: 'all', label: `All ${photos.length}` }, { value: 'queued', label: `Selected ${queuedCount}` }]" /></div>
             <button type="button" class="pa-btn !h-7" @click="selectAll">Select all</button>
             <button type="button" class="pa-btn !h-7" :disabled="!queuedCount" @click="selectNone">None</button>
-            <span class="flex-1 min-w-0 text-right pa-hint truncate">Tick = generate · click a photo to compare its versions · {{ versionCount }} file{{ versionCount === 1 ? '' : 's' }} in ai-generated / ai-edited</span>
+            <span class="flex-1 min-w-0 text-right pa-hint truncate" title="Tick = generate · click a photo to compare its versions">{{ versionCount }} AI file{{ versionCount === 1 ? '' : 's' }}</span>
             <AppIconButton icon="folder" size="sm" label="Show the ai-generated folder" :disabled="!versionCount" @click="revealResults" />
             <AppIconButton icon="rotate-cw" size="sm" label="Rescan the result folders" @click="loadResults" />
           </div>
@@ -1090,10 +1090,9 @@ onBeforeUnmount(() => {
             <!-- (1) Prompt -->
             <section class="space-y-2">
               <div class="pa-section">Prompt</div>
-              <textarea ref="promptBox" class="pa-input w-full min-h-[84px] resize-y" :value="enh.scenePrompt"
+              <textarea ref="promptBox" class="pa-input w-full min-h-[84px] resize-y" :value="enh.scenePrompt" title="For every selected photo without its own prompt — click a photo to give it its own"
                         placeholder="e.g. a studio portrait in a navy suit, soft window light — or: repaint as a watercolour"
                         @input="setSetting('scenePrompt', ($event.target as HTMLTextAreaElement).value)" />
-              <p class="pa-hint">For every selected photo without its own prompt. Click a photo to give it its own.</p>
               <div class="flex items-center gap-3 text-xs">
                 <label class="flex items-center gap-1.5" title="How many AI versions to make of each photo">
                   <span class="text-pebble-text-dim">Versions</span>
@@ -1130,19 +1129,19 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="h-1.5 rounded-full bg-pebble-hover overflow-hidden"><div class="h-full bg-pebble-accent transition-all" :style="{ width: jobPct + '%' }" /></div>
                 <p v-if="myJob.current" class="pa-hint truncate" :title="myJob.current.message">{{ myJob.current.filename }}<template v-if="myJob.variations > 1"> ({{ myJob.current.variation }}/{{ myJob.variations }})</template> — {{ myJob.current.message }}</p>
-                <p class="pa-hint">Keeps running if you leave this screen. {{ myJob.provider }}</p>
+                <p class="pa-hint" title="Keeps running if you leave this screen">{{ myJob.provider }}</p>
               </template>
               <template v-else>
                 <AppButton class="w-full" icon="sparkles" :disabled="!!generateBlocker || starting" :title="generateBlocker" @click="generateAll">
                   {{ starting ? 'Starting…' : `Generate ${queuedReady.length} photo${queuedReady.length === 1 ? '' : 's'}${variations > 1 ? ` × ${variations}` : ''}` }}
                 </AppButton>
-                <p class="pa-hint">{{ generateBlocker || `Saved to ai-generated/ as name__ai01.png… via ${savedLabel}` }}</p>
+                <p v-if="generateBlocker" class="pa-hint">{{ generateBlocker }}</p>
                 <!-- Merge: the selected photos together, one request, one new picture -->
                 <div class="border-t border-pebble-border pt-2 space-y-1.5">
-                  <AppButton class="w-full" variant="secondary" icon="layers" :disabled="!!mergeBlocker || starting" :title="mergeBlocker || 'Send the selected photos TOGETHER with the prompt — one new picture'" @click="startMerge">
+                  <AppButton class="w-full" variant="secondary" icon="layers" :disabled="!!mergeBlocker || starting" :title="mergeBlocker || 'Send the selected photos TOGETHER with the prompt — one new picture. Photos are numbered in tick order (“the girl from photo 1 in photo 2”). Saved as ai-generated/merged-<photo names>…; in the album it is a photo of its own (Unused).'" @click="startMerge">
                     {{ starting ? 'Starting…' : `Merge ${mergeOrder.length >= 2 && mergeOrder.length <= MERGE_MAX ? mergeOrder.length + ' photos' : 'photos'} into one${variations > 1 ? ` × ${variations}` : ''}` }}
                   </AppButton>
-                  <p class="pa-hint">{{ mergeBlocker || 'Photos are numbered in the order you ticked them — say e.g. “the girl from photo 1 standing in the middle of photo 2”.' }} Saved to ai-generated/ as merged-&lt;photo names&gt;__ai01 — here it is a version of photo 1 (compare, Blend Studio with every photo's faces); in the album it is a photo of its own, in Unused.</p>
+                  <p v-if="mergeBlocker && mergeOrder.length >= 2" class="pa-hint">{{ mergeBlocker }}</p>
                 </div>
                 <div v-if="myJob" class="flex items-center gap-1.5 text-xs border-t border-pebble-border pt-2">
                   <AppIcon :name="myJob.failed || myJob.state === 'failed' ? 'alert' : 'check-circle'" :size="14" :class="myJob.failed || myJob.state === 'failed' ? 'text-pebble-warning' : 'text-pebble-success'" />
@@ -1241,7 +1240,6 @@ onBeforeUnmount(() => {
                     <input v-model="addName" class="pa-input flex-1 min-w-0 !py-1 text-xs" placeholder="Name (optional)" spellcheck="false" />
                     <AppButton size="sm" icon="plus" :disabled="addBusy || !addText.trim()" @click="addServer">{{ addBusy ? 'Connecting…' : 'Add' }}</AppButton>
                   </div>
-                  <p class="pa-hint">Pebble starts it, lists its tools and keeps both in its own server list.</p>
                 </div>
 
                 <label v-if="mcpForm.server" class="block space-y-1">

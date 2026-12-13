@@ -197,9 +197,9 @@ export interface PebbleApi {
   editorFaceLayers: (req: FaceLayersRequest) => Promise<FaceLayersResult>;
   /** Image Editor → Blend: match a face layer's lighting / temperature / saturation to the AI image. */
   editorFaceRelight: (req: FaceRelightRequest) => Promise<FaceRelightResult>;
-  /** Blend Studio → "Change photo" of a face: pick an image file. Inside the photo folder it is
-   *  used in place; anywhere else it is copied to `.pebble_work/uploads/`. null = cancelled. */
-  editorPickFacePhoto: (sourceFolder: string) => Promise<string | null>;
+  /** Photo editor → face photos: pick image files. Inside the photo folder they are used in
+   *  place; anywhere else copied to `.pebble_work/uploads/`. [] = cancelled. */
+  editorPickFacePhotos: (sourceFolder: string) => Promise<string[]>;
   /** Blend Studio — the AI-version + original-faces editor in its own window (one per photo + version). */
   openBlendWindow: (req: BlendWindowRequest) => Promise<{ reused: boolean }>;
   /** Blend Studio saved a result → every other window is told (onBlendSaved). */

@@ -104,26 +104,33 @@ export function registerBlendIpc(): void {
   });
 
   /**
-   * "Change photo" of a face layer: pick an image. A file inside the photo folder is used in
-   * place; anything else is copied to `.pebble_work/uploads/` (hidden from the album).
+   * Face photos (photo editor → Faces tab, Blend → Change photo): pick image files. One inside
+   * the photo folder is used in place; anything else is copied to `.pebble_work/uploads/`
+   * (hidden from the album). Returns relative paths ([] = cancelled).
    */
-  ipcMain.handle('editor:pickFacePhoto', async (e, sourceFolder: string): Promise<string | null> => {
+  ipcMain.handle('editor:pickFacePhotos', async (e, sourceFolder: string): Promise<string[]> => {
     const folder = path.resolve(sourceFolder);
     const win = BrowserWindow.fromWebContents(e.sender);
     const opts: Electron.OpenDialogOptions = {
-      title: 'Change photo — pick a photo of this person', defaultPath: folder, properties: ['openFile'],
-      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'tif', 'tiff'] }],
+      title: 'Face photos — pick photos to take faces from', defaultPath: folder, properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff'] }],
     };
-    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
-    if (res.canceled || !res.filePaths[0]) return null;
-    const abs = path.resolve(res.filePaths[0]);
-    if (abs.startsWith(folder + path.sep)) return path.relative(folder, abs).split(path.sep).join('/');
-    const dir = path.join(folder, WORK_DIR, 'uploads');
-    await fs.mkdir(dir, { recursive: true });
-    const ext = path.extname(abs).toLowerCase();
-    const name = `${path.basename(abs, path.extname(abs)).replace(/[^A-Za-z0-9._\- ]+/g, '_').slice(0, 80) || 'photo'}_${Date.now()}${ext}`;
-    await fs.copyFile(abs, path.join(dir, name));
-    return `${WORK_DIR}/uploads/${name}`;
+    // Automated tests only (like PEBBLE_DEBUG_PORT): PEBBLE_TEST_PICK_FILES='["/abs/a.jpg"]' answers the dialog.
+    const testPick = process.env.PEBBLE_TEST_PICK_FILES ? JSON.parse(process.env.PEBBLE_TEST_PICK_FILES) as string[] : null;
+    const res = testPick ? { canceled: false, filePaths: testPick } : win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled) return [];
+    const out: string[] = [];
+    for (const f of res.filePaths) {
+      const abs = path.resolve(f);
+      if (abs.startsWith(folder + path.sep)) { out.push(path.relative(folder, abs).split(path.sep).join('/')); continue; }
+      const dir = path.join(folder, WORK_DIR, 'uploads');
+      await fs.mkdir(dir, { recursive: true });
+      const ext = path.extname(abs).toLowerCase();
+      const name = `${path.basename(abs, path.extname(abs)).replace(/[^A-Za-z0-9._\- ]+/g, '_').slice(0, 80) || 'photo'}_${Date.now()}${ext}`;
+      await fs.copyFile(abs, path.join(dir, name));
+      out.push(`${WORK_DIR}/uploads/${name}`);
+    }
+    return out;
   });
 
   /**

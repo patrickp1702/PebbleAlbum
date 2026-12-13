@@ -22,6 +22,7 @@
  * that model (Layout tab: re-slotting the base photo into a template; the
  * Slideshow settings; the page-strip tip). Everything else is shared unchanged.
  */
+import FacePhotosPanel from '@/components/editor/FacePhotosPanel.vue';
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
@@ -61,7 +62,7 @@ const selectedArt = computed(() => {
   return page.value.decorations.filter((d) => ids.has(d.id) && d.type === 'sticker' && isTintableDecoration(d));
 });
 
-type PageTab = 'layers' | 'layout' | 'design' | 'proverb' | 'settings';
+type PageTab = 'layers' | 'layout' | 'design' | 'proverb' | 'settings' | 'faces';
 const props = withDefaults(defineProps<{ variant?: 'album' | 'photo'; tab?: PageTab }>(), { variant: 'album' });
 const emit = defineEmits<{ (e: 'update:tab', v: PageTab): void }>();
 const isAlbum = computed(() => props.variant === 'album');
@@ -78,8 +79,10 @@ const ALL_TABS: { id: PageTab; label: string; icon: IconName }[] = [
   { id: 'design', label: 'Design', icon: 'palette' },
   { id: 'proverb', label: 'Text', icon: 'type' },
   { id: 'settings', label: 'Page', icon: 'page' },
+  { id: 'faces', label: 'Faces', icon: 'smile' },
 ];
-const tabs = computed(() => (isAlbum.value ? ALL_TABS : ALL_TABS.filter((t) => t.id !== 'layout')));
+// Photo editor: no layouts; a Faces tab (photos kept only to take faces from).
+const tabs = computed(() => (isAlbum.value ? ALL_TABS.filter((t) => t.id !== 'faces') : ALL_TABS.filter((t) => t.id !== 'layout')));
 
 const recByPath = computed(() => {
   const m = new Map<string, ImageRecord>();
@@ -305,6 +308,9 @@ const { adding, addPhotos } = useAddPhoto();
 
       <!-- TEXT: proverbs / text blocks (per-page) -->
       <ProverbPanel v-else-if="tab === 'proverb'" />
+
+      <!-- FACES (photo editor): photos kept only to take faces from -->
+      <FacePhotosPanel v-else-if="tab === 'faces'" />
 
       <!-- PAGE SETTINGS -->
       <div v-else class="p-3 space-y-5">

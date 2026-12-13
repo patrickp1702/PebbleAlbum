@@ -61,6 +61,8 @@ import { renderPageStatic } from '@/engine/pageRenderer';
 import { clearImageCache } from '@/engine/imageLoader';
 import type { AlbumPage, ImageRecord, Orientation, PageImage, PebbleProject } from '@shared/pebble.types';
 import { useResizablePanel } from '@/composables/useResizablePanel';
+import { useCanvasGuides } from '@/composables/useCanvasGuides';
+import { setFacePhotos } from '@/composables/facePhotos';
 import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
@@ -80,6 +82,7 @@ const editor = useEditorStore();
 const rightPanel = useResizablePanel();
 const history = useHistoryStore();
 const { adding, addPhotos } = useAddPhoto();
+const { gridOnDrag, smartGuides } = useCanvasGuides();
 
 const MAX_SIDE = 4000;          // long-side cap of the page (= saved image) in px
 const BASE_LAYOUT = 'cover_full_bleed'; // single slot `main` at 0,0,1,1 — the whole page
@@ -95,9 +98,9 @@ const baseName = ref('');
 const baseId = ref<string | null>(null);
 
 /** Active tab of the page panel — owned here so the insert bar can open it. */
-const pageTab = ref<'layers' | 'layout' | 'design' | 'proverb' | 'settings'>('layers');
+const pageTab = ref<'layers' | 'layout' | 'design' | 'proverb' | 'settings' | 'faces'>('layers');
 /** Insert bar → Text / Sticker: leave the selection panel and show that tab. */
-function openPageTab(t: 'proverb' | 'design') {
+function openPageTab(t: 'proverb' | 'design' | 'faces') {
   editor.cropImageId = null;
   editor.propertiesOpen = false;
   editor.requestRender();
@@ -186,6 +189,7 @@ function build(recs: ImageRecord[], folder: string) {
   history.clear();
   baseId.value = basePi.id;
   baseName.value = base.filename;
+  setFacePhotos([]); // a new photo → a new list of face photos
   editor.closeCutout();
   editor.cropImageId = null;
   editor.setPage(0);
@@ -284,14 +288,14 @@ async function openFromEnhance(folder: string, source: string, base: string | nu
       const { relativePath } = await window.pebble.saveEraseMask(folder, orig.id, emptyMaskDataUrl(rec), 'erase');
       orig.eraseMask = relativePath;
     }
+    // The original(s) are the first face photos (Faces tab) — more can be added there.
+    setFacePhotos([source, ...extras]);
     // Several source photos → the several-people face restore (it searches all of them).
     if (extras.length) localStorage.setItem('pebble.blend.severalPeople', '1');
     project.dirty = false;
     editor.requestRender();
     void focusFaces();
-    app.toast(extras.length
-      ? `Merged picture locked as the background; all ${extras.length + 1} photos it was made from are stacked on top, painted out. Blend → Restore all faces finds each person in whichever photo has them.`
-      : 'AI version locked as the background; the original is on top, painted out. Blend → Face restore (Several people for groups) or Paint in.', 'info', 7000);
+    app.toast(extras.length ? `All ${extras.length + 1} photos are in Faces — Blend → Restore all faces.` : 'Original is in Faces — Blend → Face restore.', 'info', 4500);
   } catch (e) {
     app.toast(`Couldn't open in the Image Editor: ${(e as Error).message || e}`, 'error', 6000);
   } finally { opening.value = false; }
@@ -493,6 +497,12 @@ onBeforeUnmount(() => {
           <AppIconButton icon="zoom-in" label="Zoom in" @click="editor.zoomIn()" />
           <AppIconButton icon="maximize" label="Fit to window" :shortcut="`${MOD}0`" @click="editor.resetZoom()" />
         </div>
+        <div class="w-px h-5 bg-pebble-border mx-1" />
+        <!-- Drag aids — off by default here (free, small moves); remembered per machine. -->
+        <div class="flex items-center">
+          <AppIconButton icon="grid-lines" toggle :active="gridOnDrag" :label="gridOnDrag ? 'Grid while dragging: on' : 'Grid while dragging: off'" @click="gridOnDrag = !gridOnDrag" />
+          <AppIconButton icon="magnet" toggle :active="smartGuides" :label="smartGuides ? 'Snapping: on' : 'Snapping: off — moves follow the mouse exactly'" @click="smartGuides = !smartGuides" />
+        </div>
 
         <div class="flex-1" />
         <AppButton v-if="!enhanceCtx" size="sm" variant="ghost" icon="folder" :disabled="opening"
@@ -524,13 +534,15 @@ onBeforeUnmount(() => {
             <button type="button" class="pa-btn !h-7" title="Add stickers and patterns — opens the Design tab" @click="openPageTab('design')">
               <AppIcon name="sticker" :size="15" />Sticker
             </button>
+            <button type="button" class="pa-btn !h-7" title="Face photos — photos kept only to take faces from" @click="openPageTab('faces')">
+              <AppIcon name="smile" :size="15" />Faces
+            </button>
             <template v-if="enhanceCtx && enhanceCtx.base">
               <span class="w-px h-5 bg-pebble-border mx-1" />
               <button type="button" class="pa-btn !h-7 !border-pebble-accent/60" title="Put the original's faces onto the AI version — one person or several (Blend → Face restore)" @click="focusFaces">
                 <AppIcon name="sparkles" :size="15" />Face restore
               </button>
             </template>
-            <span class="flex-1 min-w-0 text-right pa-hint truncate">Select a photo to move, resize, rotate or erase parts of it</span>
           </div>
           <AlbumCanvas />
         </section>

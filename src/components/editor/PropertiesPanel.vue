@@ -49,19 +49,22 @@ const frameGroups = useCollapseState('frameStyleCollapsed');
 const rootEl = ref<HTMLElement | null>(null);
 const framePreview = useHoverPreview((id) => borderFramePreview(
   id, img.value?.border?.color || project.theme?.colors.accent || '#B8945A', project.theme?.colors.background || '#FFFFFF'));
-const tab = ref<'transform' | 'adjust' | 'filters' | 'border' | 'shadow' | 'caption' | 'blend'>('transform');
+const tab = ref<'transform' | 'adjust' | 'filters' | 'border' | 'caption' | 'blend'>('transform');
+// Style = frame (shape + border) + shadow + blend mode / opacity, as collapsible groups.
+// Blend (photo editors only) = faces, paint in / out, AI edit.
 const TABS = [
   { id: 'transform', label: 'Move', icon: 'move' },
   { id: 'adjust', label: 'Adjust', icon: 'sliders' },
   { id: 'filters', label: 'Filters', icon: 'filters' },
-  { id: 'border', label: 'Frame', icon: 'frame' },
-  { id: 'shadow', label: 'Shadow', icon: 'shadow' },
+  { id: 'border', label: 'Style', icon: 'frame' },
   { id: 'caption', label: 'Caption', icon: 'caption' },
-  { id: 'blend', label: 'Blend', icon: 'layers' },
+  ...(inPixart ? [{ id: 'blend', label: 'Blend', icon: 'layers' }] as const : []),
 ] as const;
+const styleGroups = useCollapseState('photoStyleCollapsed', (id) => id === 'frame');
 // Another view (e.g. Pixart opened from AI Enhance) can ask for a tab.
 watch(() => editor.propertiesTabRequest, (t) => {
-  if (t && TABS.some((x) => x.id === t)) tab.value = t as typeof tab.value;
+  const want = t === 'shadow' ? 'border' : t; // Shadow lives in Style now
+  if (want && TABS.some((x) => x.id === want)) tab.value = want as typeof tab.value;
   if (t) editor.propertiesTabRequest = null;
 }, { immediate: true });
 // Option lists for the segmented controls (presentation only).
@@ -361,7 +364,6 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
         <AppButton v-if="img.eraseMask" variant="ghost" title="Show the whole photo again (undoable)"
                    @click="editor.setEraseMask(img, undefined, 'Clear erasing')">Clear</AppButton>
       </div>
-      <p class="pa-hint mt-1.5">Brush parts away to blend the photo in — non-destructive, restore anytime.</p>
     </div>
 
     <AppTabs v-model="tab" :tabs="TABS" stacked class="px-2" />
@@ -379,14 +381,10 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
           <AppButton v-if="img.filterMask" variant="ghost" title="Apply the filter to the whole photo again (undoable)"
                      @click="editor.setFilterMask(img, undefined, 'Clear filter brush')">Clear</AppButton>
         </div>
-        <p class="pa-hint">
-          {{ hasEffects ? 'Brush the filter away from parts of the photo, or paint it back in.'
-                        : 'Apply a filter or adjustment first, then brush it on or off parts of the photo.' }}
-        </p>
       </section>
 
-      <!-- Blend: modes, paint in/out, align, face restore, AI edit -->
-      <BlendPanel v-if="tab === 'blend'" />
+      <!-- Blend (photo editors): faces, paint in / out, AI edit -->
+      <BlendPanel v-if="tab === 'blend'" part="tools" />
 
       <!-- Move / Transform -->
       <template v-if="tab === 'transform'">
@@ -547,8 +545,10 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
         </button>
       </template>
 
-      <!-- Frame (shape mask + border) -->
+      <!-- Style: Frame (shape mask + border) · Shadow · Blend mode -->
       <template v-else-if="tab === 'border'">
+        <CollapsibleSection title="Frame" :open="styleGroups.isOpen('frame')" @toggle="styleGroups.toggle('frame')">
+        <div class="space-y-4">
         <section class="space-y-1.5">
           <div class="pa-section">Shape mask</div>
           <!-- gap 4: 5 cols need min in (43.3, 52.8] → 48px (see the filter grid note). -->
@@ -623,15 +623,13 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
             <AppButton size="sm" variant="ghost" icon="trash" block @click="img.border = null; touchNow()">Remove border</AppButton>
           </template>
         </section>
-      </template>
+        </div>
+        </CollapsibleSection>
 
-      <!-- Shadow -->
-      <template v-else-if="tab === 'shadow'">
+        <CollapsibleSection title="Shadow" :count="img.shadow ? 'on' : undefined" :open="styleGroups.isOpen('shadow')" @toggle="styleGroups.toggle('shadow')">
         <section class="space-y-2.5">
-          <div class="pa-section">Drop shadow</div>
           <template v-if="!img.shadow">
-            <p class="pa-hint">Lift the photo off the page with a soft shadow.</p>
-            <AppButton variant="secondary" icon="plus" block @click="enableShadow">Add shadow</AppButton>
+            <AppButton variant="secondary" icon="plus" block title="Lift the photo off the page with a soft shadow" @click="enableShadow">Add shadow</AppButton>
           </template>
           <template v-else>
             <AppSlider label="Offset X" :min="-50" :max="50" v-model="img.shadow.offsetX" unit="px" @update:model-value="touch" />
@@ -641,10 +639,15 @@ function back() { editor.cropImageId = null; editor.propertiesOpen = false; edit
             <AppButton size="sm" variant="ghost" icon="trash" block @click="img.shadow = null; touchNow()">Remove shadow</AppButton>
           </template>
         </section>
+        </CollapsibleSection>
+
+        <CollapsibleSection title="Blend" :count="img.blendMode || img.opacity < 1 ? 'on' : undefined" :open="styleGroups.isOpen('blend')" @toggle="styleGroups.toggle('blend')">
+          <BlendPanel part="look" />
+        </CollapsibleSection>
       </template>
 
       <!-- Caption -->
-      <template v-else>
+      <template v-else-if="tab === 'caption'">
         <section class="space-y-1.5">
           <div class="pa-section">Caption</div>
           <label class="block">

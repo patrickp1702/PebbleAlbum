@@ -1,33 +1,23 @@
 <script setup lang="ts">
 /**
- * BlendPanel.vue — the "Blend" tab of PropertiesPanel (selected photo layer).
- *
- * Works in every editor that uses PropertiesPanel (Pixart / Image Editor, album
- * editor, collage), on the selected photo and the photo directly BELOW it:
- *  • Blend mode + opacity + send to back — how this layer mixes with what is below.
- *  • Align to the photo below (same box) · Swap order.
- *  • Face restore — this photo's face, aligned (5 landmarks) and skin-tone matched
- *    onto the photo below, added as a NEW layer with a soft face mask (refine it
- *    with Erase / Restore); this layer moves to the back. One undo step.
- *    "Several people" (checkbox): every face below is matched by identity to a person
- *    in this photo or in other originals stacked in the frame, and each gets its OWN
- *    aligned face layer — the AI rarely keeps the distances between people. The
- *    single-person path is untouched when the box is off.
- *    "Change photo" (on a face layer): pick another photo of that person (one stacked in the
- *    frame, or any file) → their face there is found and fitted onto the same spot,
- *    replacing the layer — e.g. a photo where they look at the camera.
- *  • Paint in / paint out — reveal this layer only where you brush (Restore brush
- *    on a fully-hidden mask), or brush parts away.
- *  • AI edit — this photo + a prompt to the saved Image API / MCP tool (the same
- *    provider as AI Enhance), result added as a new layer on top, same box.
+ * BlendPanel.vue — blending for the selected photo layer, in two parts:
+ *  • part="look" (PropertiesPanel → Style → Blend, every editor): blend mode, opacity,
+ *    send to back.
+ *  • part="tools" (the Blend tab — photo editors only, route /pixart: Pixart, Image Editor,
+ *    Blend Studio):
+ *    – Faces. Faces come from the FACE PHOTOS (Faces tab; Blend Studio starts it with the
+ *      original(s)) and from originals stacked in the frame, and go onto the target: Blend
+ *      Studio's locked AI background, the photo below a photo placed on top (the original
+ *      one-person flow, unchanged), or the MAIN photo itself (no AI: swap in better faces).
+ *      "Several people" matches each person by identity and fits each face on its own.
+ *      "Replace a face in an area" draws a box around one face. On a face layer: Change
+ *      photo (click a face photo, or add one — that person's face is fitted onto the same
+ *      spot) and Match lighting.
+ *    – Paint in / out · Align / Swap with the photo below · AI edit (new layer).
  * Heavy work runs in the main process (electron/ipc/blend.ipc.ts).
- *
- * WHERE: the face / paint / AI-edit tools exist only in the separate editors (Blend
- * Studio and Pixart, route /pixart). In the ALBUM a photo is one finished picture — its
- * AI version or blended edit from ai-generated / ai-edited — so there the tab keeps the
- * simple layer look (mode, opacity) and offers "Open in Blend Studio" instead.
  */
 import { displayFile } from '@/engine/aiVersions';
+import { facePhotos, pickFacePhotos } from '@/composables/facePhotos';
 import { useRoute } from 'vue-router';
 import { ref, computed, reactive } from 'vue';
 import { v4 as uuid } from 'uuid';
@@ -42,6 +32,9 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import type { AlbumPage, ImageBlendMode, ImageRecord, PageImage } from '@shared/pebble.types';
 
+/** 'look' = blend mode / opacity (Style tab, every editor); 'tools' = faces, paint, AI edit (photo editors). */
+const props = withDefaults(defineProps<{ part?: 'look' | 'tools' }>(), { part: 'tools' });
+const part = computed(() => props.part);
 const project = useProjectStore();
 /** Advanced blending only in the separate editors (Blend Studio / Pixart), never in the album. */
 const advanced = useRoute().path === '/pixart';
@@ -136,7 +129,12 @@ function swapOrder() {
   history.run({ type: 'blend', description: 'Swap layer order', execute: () => set(za === zb ? zb - 1 : zb, za), undo: () => set(za, zb) });
 }
 
-// ── Face restore ───────────────────────────────────────────────────────────
+// ── Faces ──────────────────────────────────────────────────────────────────
+// Faces come from FACE PHOTOS (the Faces tab — in Blend Studio it starts with the original(s))
+// plus any original photo stacked in this frame, and go onto the TARGET:
+//  • Blend Studio: the locked AI background (the selection is an original on top of it);
+//  • a photo placed on top of another (free): the photo below — the first flow, unchanged;
+//  • the main photo itself (photo editor, no AI): faces from the face photos replace its faces.
 const feather = ref(14);
 const tone = ref(85);
 const faceSize = ref(108);
@@ -144,6 +142,71 @@ const forehead = ref(40);
 const faceBusy = ref(false);
 const showFaceOpts = ref(false);
 const lastFace = ref<{ newId: string; srcId: string } | null>(null);
+const isFace = (i: PageImage) => i.filename.includes('__face_');
+const isFaceLayer = computed(() => !!img.value && isFace(img.value));
+type Box = { x: number; y: number; width: number; height: number };
+function overlapRatio(a: Box, b: Box) {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? (w * h) / Math.min(a.width * a.height, b.width * b.height) : 0;
+}
+/** Blend Studio's AI picture: the locked background under the selection (null elsewhere). */
+const lockedBase = computed<PageImage | null>(() => {
+  const pi = img.value; const pg = page.value;
+  if (!pi || !pg) return null;
+  const box = boxOf(pi);
+  return pg.images.find((i) => i.id !== pi.id && i.background && i.locked && i.visible !== false && !isFace(i) && overlapRatio(boxOf(i), box) > 0.5) ?? null;
+});
+/** The photo the faces go ONTO (see above). For a face layer: the photo under it. */
+const faceTarget = computed<PageImage | null>(() => {
+  const pi = img.value; const pg = page.value;
+  if (!pi || !pg) return null;
+  if (lockedBase.value) return lockedBase.value;
+  const others = pg.images.filter((i) => i.id !== pi.id && i.visible !== false && !isFace(i));
+  if (isFace(pi)) return [...others].filter((i) => i.zIndex <= pi.zIndex).sort((a, b) => b.zIndex - a.zIndex)[0] ?? null;
+  if (!pi.free) return pi; // the main (slotted) photo
+  if (below.value && !isFace(below.value)) return below.value;
+  // A photo on top that an earlier restore sent behind: the picture now covering it.
+  const box = boxOf(pi);
+  return others.filter((i) => overlapRatio(boxOf(i), box) > 0.5).sort((a, b) => a.zIndex - b.zIndex)[0] ?? pi;
+});
+const targetIsSelf = computed(() => !!img.value && faceTarget.value?.id === img.value.id);
+const targetName = computed(() => (faceTarget.value ? faceTarget.value.filename.split('/').pop() : ''));
+/** Originals stacked over the target (not face layers) — they hold faces too. */
+const stacked = computed<PageImage[]>(() => {
+  const t = faceTarget.value; const pg = page.value;
+  if (!t || !pg) return [];
+  const tb = boxOf(t);
+  return [...pg.images].sort((a, b) => b.zIndex - a.zIndex)
+    .filter((i) => i.id !== t.id && i.visible !== false && !isFace(i) && overlapRatio(boxOf(i), tb) > 0.5);
+});
+/** Every photo faces can come from (relative paths, no duplicates, never the target):
+ *  the selected original first, then the face photos, then other stacked originals. */
+const faceSources = computed<string[]>(() => {
+  const pi = img.value; const t = faceTarget.value;
+  if (!pi || !t) return [];
+  const out: string[] = [];
+  const add = (rel: string) => { if (rel && rel !== displayFile(t) && !out.includes(rel)) out.push(rel); };
+  if (!isFace(pi) && pi.id !== t.id) add(displayFile(pi));
+  for (const r of facePhotos.value) add(r);
+  for (const i of stacked.value) add(displayFile(i));
+  return out;
+});
+const thumbs = reactive<Record<string, string>>({});
+function thumbOf(rel: string): string {
+  const t = project.images.find((r) => r.relativePath === rel)?.thumbnailPath;
+  if (t && thumbs[t] === undefined) { thumbs[t] = ''; window.pebble.readImageBase64(t).then((d) => { thumbs[t] = d; }).catch(() => {}); }
+  return t ? thumbs[t] : '';
+}
+const errText = (e: unknown) => String((e as Error)?.message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+const addingFaces = ref(false);
+async function addFacePhotos(): Promise<string[]> {
+  if (addingFaces.value) return [];
+  addingFaces.value = true;
+  try { return await pickFacePhotos(); } catch (e) { app.toast(errText(e), 'error', 5000); return []; }
+  finally { addingFaces.value = false; }
+}
+
 /**
  * One undo step: add `pi` on top; optionally send one layer behind everything (the face
  * source — kept in Layers with its alignment, unlike "not placed") and drop another
@@ -165,71 +228,6 @@ function addLayer(pi: PageImage, backId: string | null, description: string, rem
     undo: () => { pg.images = pg.images.filter((i) => i.id !== pi.id); if (removed) pg.images.push(removed); if (back) back.zIndex = oldZ; sync(back?.id ?? null); },
   });
 }
-function newFreeLayer(rec: ImageRecord, box: { x: number; y: number; width: number; height: number }, z: number): PageImage {
-  return {
-    id: uuid(), filename: rec.relativePath, slotId: 'free', free: true,
-    position: { x: box.x, y: box.y, width: box.width, height: box.height, rotation: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false },
-    crop: { x: 0, y: 0, width: 1, height: 1 }, parsedLabels: rec.parsedLabels ?? {}, overrides: {}, effects: defaultEffects(),
-    border: null, shadow: null, opacity: 1, zIndex: z, visible: true,
-  };
-}
-function register(rec: ImageRecord) {
-  const reg = project.project?.imageRegistry;
-  if (reg && !reg.some((r) => r.relativePath === rec.relativePath)) reg.push(rec);
-}
-async function faceRestore() {
-  const pi = img.value; const b = restoreTarget.value; const pg = page.value;
-  if (!pi || !b || !pg || !folder.value || faceBusy.value) return;
-  faceBusy.value = true;
-  try {
-    const r = await window.pebble.editorFaceLayer({
-      sourceFolder: folder.value, sourceRel: displayFile(pi), targetRel: displayFile(b), // what each layer shows
-      feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
-    });
-    if (!r.ok || !r.record || !r.box || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 6000); return; }
-    const bb = boxOf(b);
-    const k = bb.width / r.targetWidth; // target photo px → page px
-    const top = Math.max(...pg.images.map((i) => i.zIndex)) + 1;
-    register(r.record);
-    const layer = newFreeLayer(r.record, { x: bb.x + r.box.x * k, y: bb.y + r.box.y * k, width: r.box.width * k, height: r.box.height * k }, top);
-    const { relativePath } = await window.pebble.saveEraseMask(folder.value, layer.id, r.maskDataUrl!, 'erase');
-    layer.eraseMask = relativePath;
-    // Re-running with new settings replaces the previous face layer made from this photo.
-    const prev = lastFace.value && lastFace.value.srcId === pi.id ? pg.images.find((i) => i.id === lastFace.value!.newId) : null;
-    addLayer(layer, pi.id, prev ? 'Face restore again' : 'Face restore', prev?.id ?? null);
-    lastFace.value = { newId: layer.id, srcId: pi.id };
-    app.toast(`Face restored${r.residualPx != null ? ` (alignment error ${r.residualPx}px)` : ''} — refine the edge with Erase / restore.`, 'success', 4000);
-  } catch (e) { app.toast(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''), 'error', 6000); }
-  finally { faceBusy.value = false; }
-}
-const faceSource = computed(() => (lastFace.value ? page.value?.images.find((i) => i.id === lastFace.value!.srcId) ?? null : null));
-
-// ── Face restore: several people ──────────────────────────────────────────────
-const MULTI_KEY = 'pebble.blend.severalPeople';
-const multi = ref(localStorage.getItem(MULTI_KEY) === '1');
-function setMulti(v: boolean) { multi.value = v; localStorage.setItem(MULTI_KEY, v ? '1' : '0'); }
-/** How many people the user says are in the photo (blank = find them). */
-const peopleCount = ref<number | null>(null);
-const lastMulti = ref<{ ids: string[]; srcId: string } | null>(null);
-type Box = { x: number; y: number; width: number; height: number };
-function overlapRatio(a: Box, b: Box) {
-  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-  return w > 0 && h > 0 ? (w * h) / Math.min(a.width * a.height, b.width * b.height) : 0;
-}
-/** Originals: this photo first, then other photos stacked over the same spot (not face layers). */
-const multiSources = computed<PageImage[]>(() => {
-  const pi = img.value; const b = restoreTarget.value; const pg = page.value;
-  if (!pi || !b || !pg) return [];
-  const bb = boxOf(b);
-  const seen = new Set([displayFile(pi), displayFile(b)]);
-  const others = pg.images.filter((i) => {
-    if (i.id === pi.id || i.id === b.id || i.visible === false || i.filename.includes('__face_')) return false;
-    if (overlapRatio(boxOf(i), bb) <= 0.5) return false;
-    const f = displayFile(i); if (seen.has(f)) return false; seen.add(f); return true;
-  });
-  return [pi, ...others];
-});
 /** One undo step: add several layers on top, send the used originals behind, drop a previous run's layers. */
 function addLayers(layers: PageImage[], backIds: string[], description: string, removeIds: string[]) {
   const pg = page.value!;
@@ -255,17 +253,62 @@ function addLayers(layers: PageImage[], backIds: string[], description: string, 
     },
   });
 }
-async function faceRestoreMulti() {
-  const pi = img.value; const b = restoreTarget.value; const pg = page.value;
+function newFreeLayer(rec: ImageRecord, box: Box, z: number): PageImage {
+  return {
+    id: uuid(), filename: rec.relativePath, slotId: 'free', free: true,
+    position: { x: box.x, y: box.y, width: box.width, height: box.height, rotation: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false },
+    crop: { x: 0, y: 0, width: 1, height: 1 }, parsedLabels: rec.parsedLabels ?? {}, overrides: {}, effects: defaultEffects(),
+    border: null, shadow: null, opacity: 1, zIndex: z, visible: true,
+  };
+}
+function register(rec: ImageRecord) {
+  const reg = project.project?.imageRegistry;
+  if (reg && !reg.some((r) => r.relativePath === rec.relativePath)) reg.push(rec);
+}
+const faceOpts = () => ({ feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100 });
+
+/** One person: THIS photo's face onto the photo below (the original flow, unchanged). */
+async function faceRestore() {
+  const pi = img.value; const b = faceTarget.value; const pg = page.value;
   if (!pi || !b || !pg || !folder.value || faceBusy.value) return;
-  const srcs = multiSources.value;
   faceBusy.value = true;
   try {
-    const n = Math.round(Number(peopleCount.value) || 0);
-    const r = await window.pebble.editorFaceLayers({
-      sourceFolder: folder.value, sourceRels: srcs.map(displayFile), targetRel: displayFile(b), count: n > 0 ? n : undefined,
-      feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
-    });
+    const r = await window.pebble.editorFaceLayer({ sourceFolder: folder.value, sourceRel: displayFile(pi), targetRel: displayFile(b), ...faceOpts() });
+    if (!r.ok || !r.record || !r.box || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 6000); return; }
+    const bb = boxOf(b);
+    const k = bb.width / r.targetWidth; // target photo px → page px
+    const top = Math.max(...pg.images.map((i) => i.zIndex)) + 1;
+    register(r.record);
+    const layer = newFreeLayer(r.record, { x: bb.x + r.box.x * k, y: bb.y + r.box.y * k, width: r.box.width * k, height: r.box.height * k }, top);
+    const { relativePath } = await window.pebble.saveEraseMask(folder.value, layer.id, r.maskDataUrl!, 'erase');
+    layer.eraseMask = relativePath;
+    // Re-running with new settings replaces the previous face layer made from this photo.
+    const prev = lastFace.value && lastFace.value.srcId === pi.id ? pg.images.find((i) => i.id === lastFace.value!.newId) : null;
+    addLayer(layer, pi.id, prev ? 'Face restore again' : 'Face restore', prev?.id ?? null);
+    lastFace.value = { newId: layer.id, srcId: pi.id };
+    app.toast('Face restored — refine the edge with Erase / restore.', 'success', 3500);
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
+  finally { faceBusy.value = false; }
+}
+
+// Several people (checkbox) — and the main photo with face photos (always this path).
+const MULTI_KEY = 'pebble.blend.severalPeople';
+const multi = ref(localStorage.getItem(MULTI_KEY) === '1');
+function setMulti(v: boolean) { multi.value = v; localStorage.setItem(MULTI_KEY, v ? '1' : '0'); }
+/** How many people the user says are in the photo (blank = find them). */
+const peopleCount = ref<number | null>(null);
+const lastMulti = ref<{ ids: string[]; srcId: string } | null>(null);
+/** Every face on the target (or just the largest, one-person mode on the main photo), each
+ *  matched to its person in the face sources and fitted on its own. */
+async function faceRestoreMulti() {
+  const pi = img.value; const b = faceTarget.value; const pg = page.value;
+  if (!pi || !b || !pg || !folder.value || faceBusy.value) return;
+  const srcs = faceSources.value;
+  if (!srcs.length) { app.toast('Add face photos first (Faces tab, or + here).', 'info', 4500); return; }
+  faceBusy.value = true;
+  try {
+    const n = multi.value ? Math.round(Number(peopleCount.value) || 0) : 1;
+    const r = await window.pebble.editorFaceLayers({ sourceFolder: folder.value, sourceRels: srcs, targetRel: displayFile(b), count: n > 0 ? n : undefined, ...faceOpts() });
     if (!r.ok || !r.layers?.length || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 7000); return; }
     const bb = boxOf(b);
     const k = bb.width / r.targetWidth; // target photo px → page px
@@ -282,85 +325,36 @@ async function faceRestoreMulti() {
     }
     // Re-running replaces the previous set of face layers made from this photo.
     const prev = lastMulti.value && lastMulti.value.srcId === pi.id ? lastMulti.value.ids.filter((id) => pg.images.some((i) => i.id === id)) : [];
+    // Originals on the page that gave a face (and the selection, when it isn't the target) go behind.
     const usedSrc = new Set(r.layers.map((l) => l.sourceRel));
-    const backIds = srcs.filter((s) => s.id === pi.id || usedSrc.has(displayFile(s))).map((s) => s.id);
-    addLayers(layers, backIds, prev.length ? 'Restore faces again' : `Face restore (${layers.length} people)`, prev);
+    const backIds = pg.images.filter((s) => s.id !== b.id && !isFace(s) && (s.id === pi.id || (usedSrc.has(displayFile(s)) && s.zIndex > b.zIndex))).map((s) => s.id);
+    addLayers(layers, backIds, prev.length ? 'Restore faces again' : `Face restore (${layers.length})`, prev);
     lastMulti.value = { ids: layers.map((l) => l.id), srcId: pi.id };
     const found = r.facesBelow ?? layers.length;
     const byPos = r.layers.filter((l) => l.matchedBy === 'position').length;
     const parts = [`Restored ${layers.length} of ${found} face${found === 1 ? '' : 's'}`];
-    if (byPos) parts.push(`${byPos} matched by position — the AI changed ${byPos === 1 ? 'that face' : 'those faces'} a lot, check ${byPos === 1 ? 'it' : 'them'}`);
-    if (r.unmatched) parts.push(`${r.unmatched} not found in the original${srcs.length > 1 ? 's' : ''}`);
-    if (n > 0 && found < n) parts.push(`only ${found} of ${n} people were found below`);
-    app.toast(`${parts.join(' · ')}. Each face is its own layer — refine edges with Erase / restore.`, r.unmatched || byPos || (n > 0 && found < n) ? 'info' : 'success', 8000);
-  } catch (e) { app.toast(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''), 'error', 6000); }
+    if (byPos) parts.push(`${byPos} matched by position — check ${byPos === 1 ? 'it' : 'them'}`);
+    if (r.unmatched) parts.push(`${r.unmatched} not in the face photos`);
+    if (n > 1 && found < n) parts.push(`only ${found} of ${n} people found`);
+    app.toast(`${parts.join(' · ')}.`, r.unmatched || byPos || (n > 1 && found < n) ? 'info' : 'success', 6000);
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
   finally { faceBusy.value = false; }
 }
 
-const isFaceLayer = computed(() => !!img.value && img.value.filename.includes('__face_'));
-// ── One face at a time: restore in an area · match lighting ───────────────────
-const isFace = (i: PageImage) => i.filename.includes('__face_');
-/** Blend Studio's AI picture: the locked background under the selection (null elsewhere). */
-const lockedBase = computed<PageImage | null>(() => {
-  const pi = img.value; const pg = page.value;
-  if (!pi || !pg) return null;
-  const box = boxOf(pi);
-  return pg.images.find((i) => i.id !== pi.id && i.background && i.locked && i.visible !== false && !isFace(i) && overlapRatio(boxOf(i), box) > 0.5) ?? null;
-});
-/** The AI image the faces go onto: Blend Studio's locked background (several originals may be
- *  stacked over it — a merge), else the highest visible NON-face photo under the selection. */
-const faceBase = computed<PageImage | null>(() => {
-  const pi = img.value; const pg = page.value;
-  if (!pi || !pg) return null;
-  if (lockedBase.value) return lockedBase.value;
-  const under = [...pg.images].filter((i) => i.id !== pi.id && i.visible !== false && i.zIndex <= pi.zIndex && !isFace(i))
-    .sort((a, b) => b.zIndex - a.zIndex)[0];
-  if (under) return under;
-  // The ORIGINAL after a restore sits BEHIND the AI picture: target the picture over it
-  // (the locked background first, else the lowest photo covering it).
-  const box = boxOf(pi);
-  const over = pg.images.filter((i) => i.id !== pi.id && i.visible !== false && !isFace(i) && overlapRatio(boxOf(i), box) > 0.5);
-  return over.find((i) => i.background || i.locked) ?? over.sort((a, b) => a.zIndex - b.zIndex)[0] ?? null;
-});
-/**
- * What face restore puts faces ONTO: the photo directly below when that is a normal photo
- * (the first run — unchanged), else the AI picture found above (the original was moved
- * behind it by an earlier restore).
- */
-const restoreTarget = computed<PageImage | null>(() => lockedBase.value ?? (below.value && !isFace(below.value) ? below.value : faceBase.value));
-const targetName = computed(() => (restoreTarget.value ? restoreTarget.value.filename.split('/').pop() : ''));
-/** Original photos for `base`: the selection first (when it is one), then others stacked over it. */
-function originalsFor(base: PageImage): PageImage[] {
-  const pi = img.value; const pg = page.value;
-  if (!pg) return [];
-  const bb = boxOf(base);
-  const seen = new Set([displayFile(base)]);
-  const out: PageImage[] = [];
-  const add = (i: PageImage) => { const f = displayFile(i); if (seen.has(f)) return; seen.add(f); out.push(i); };
-  if (pi && pi.id !== base.id && !isFace(pi)) add(pi);
-  for (const i of [...pg.images].sort((a, b) => b.zIndex - a.zIndex)) {
-    if (i.id === base.id || isFace(i) || overlapRatio(boxOf(i), bb) <= 0.5) continue;
-    add(i);
-  }
-  return out;
-}
 const areaBusy = ref(false);
 /** Draw a box on the canvas → the ONE face inside it gets (back) its face layer. Replaces a face layer already there. */
 async function restoreFaceInArea() {
-  const base = faceBase.value; const pg = page.value;
+  const base = faceTarget.value; const pg = page.value;
   if (!base || !pg || !folder.value || faceBusy.value || areaBusy.value) return;
-  const srcs = originalsFor(base);
-  if (!srcs.length) { app.toast('No original photo in this frame — add the original on top first.', 'info', 5000); return; }
-  const rect = await editor.pickRegion('Drag a box around the face to restore');
+  const srcs = faceSources.value;
+  if (!srcs.length) { app.toast('Add face photos first (Faces tab, or + here).', 'info', 4500); return; }
+  const rect = await editor.pickRegion('Drag a box around the face');
   if (!rect) return;
   const bb = boxOf(base);
   const region = { x: (rect.x - bb.x) / bb.width, y: (rect.y - bb.y) / bb.height, width: rect.width / bb.width, height: rect.height / bb.height };
   areaBusy.value = true;
   try {
-    const r = await window.pebble.editorFaceLayers({
-      sourceFolder: folder.value, sourceRels: srcs.map(displayFile), targetRel: displayFile(base), region,
-      feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
-    });
+    const r = await window.pebble.editorFaceLayers({ sourceFolder: folder.value, sourceRels: srcs, targetRel: displayFile(base), region, ...faceOpts() });
     if (!r.ok || !r.layers?.length || !r.targetWidth) { app.toast(r.error || 'Face restore failed.', 'error', 7000); return; }
     const l = r.layers[0];
     const k = bb.width / r.targetWidth;
@@ -371,32 +365,24 @@ async function restoreFaceInArea() {
     layer.eraseMask = relativePath;
     // A face layer already sitting on that face is replaced (same undo step).
     const replace = pg.images.filter((i) => isFace(i) && overlapRatio(boxOf(i), box) > 0.5).map((i) => i.id);
-    const usedSrc = srcs.filter((s) => displayFile(s) === l.sourceRel && s.zIndex > base.zIndex).map((s) => s.id);
+    const usedSrc = pg.images.filter((s) => s.id !== base.id && !isFace(s) && displayFile(s) === l.sourceRel && s.zIndex > base.zIndex).map((s) => s.id);
     addLayers([layer], usedSrc, replace.length ? 'Restore face in area (replace)' : 'Restore face in area', replace);
-    app.toast(`Face restored${l.matchedBy === 'position' ? ' (matched by position — the AI changed this face a lot, check it)' : ''}. Match lighting is in this panel for the new face.`, l.matchedBy === 'position' ? 'info' : 'success', 6000);
-  } catch (e) { app.toast(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''), 'error', 6000); }
+    app.toast(l.matchedBy === 'position' ? 'Face restored (matched by position — check it).' : 'Face restored.', l.matchedBy === 'position' ? 'info' : 'success', 4000);
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
   finally { areaBusy.value = false; }
 }
 
 // ── Change photo: the same person's face from ANOTHER photo, same spot ──────────
 const changeBusy = ref(false);
-/** Photos stacked in this frame the face could come from (the merge's sources, other originals). */
-const changeChoices = computed<PageImage[]>(() => (isFaceLayer.value && faceBase.value ? originalsFor(faceBase.value) : []));
-const thumbs = reactive<Record<string, string>>({});
-function thumbOf(pi: PageImage): string {
-  const t = recOf(pi)?.thumbnailPath;
-  if (t && thumbs[t] === undefined) { thumbs[t] = ''; window.pebble.readImageBase64(t).then((d) => { thumbs[t] = d; }).catch(() => {}); }
-  return t ? thumbs[t] : '';
-}
 /**
- * Replace the selected face layer with this person's face from `rel` (or a photo picked now):
- * the face in the middle of the layer is found on the AI picture, the most similar face of
- * the chosen photo is fitted onto it (5-point alignment, mask, skin tone). One undo step.
+ * Replace the selected face layer with this person's face from `rel` (or photos added now):
+ * the face in the middle of the layer is found on the target, the most similar face of the
+ * chosen photo is fitted onto it (5-point alignment, mask, skin tone). One undo step.
  */
 async function changeFacePhoto(rel?: string) {
-  const pi = img.value; const base = faceBase.value; const pg = page.value;
+  const pi = img.value; const base = faceTarget.value; const pg = page.value;
   if (!pi || !base || !pg || !folder.value || changeBusy.value || faceBusy.value || areaBusy.value) return;
-  const srcRel = rel ?? await window.pebble.editorPickFacePhoto(folder.value);
+  const srcRel = rel ?? (await addFacePhotos())[0];
   if (!srcRel) return;
   const bb = boxOf(base); const lb = boxOf(pi);
   // The face sits in the middle of its layer: look only there (neighbours' faces stay out).
@@ -405,10 +391,7 @@ async function changeFacePhoto(rel?: string) {
   const region = { x: (cx - rw / 2 - bb.x) / bb.width, y: (cy - rh / 2 - bb.y) / bb.height, width: rw / bb.width, height: rh / bb.height };
   changeBusy.value = true;
   try {
-    const r = await window.pebble.editorFaceLayers({
-      sourceFolder: folder.value, sourceRels: [srcRel], targetRel: displayFile(base), region, anyFace: true,
-      feather: feather.value / 100, toneMatch: tone.value / 100, expand: faceSize.value / 100, maskTop: forehead.value / 100,
-    });
+    const r = await window.pebble.editorFaceLayers({ sourceFolder: folder.value, sourceRels: [srcRel], targetRel: displayFile(base), region, anyFace: true, ...faceOpts() });
     if (!r.ok || !r.layers?.length || !r.targetWidth) { app.toast(r.error || 'Could not use that photo.', 'error', 7000); return; }
     const l = r.layers[0];
     const k = bb.width / r.targetWidth;
@@ -418,19 +401,17 @@ async function changeFacePhoto(rel?: string) {
     layer.eraseMask = relativePath;
     addLayers([layer], [], 'Change face photo', [pi.id]);
     const name = srcRel.split('/').pop();
-    app.toast(l.matchedBy === 'closest'
-      ? `Face taken from ${name} (not recognised for sure — the most similar face in it). Match lighting if it needs it.`
-      : `Face taken from ${name}. Match lighting if it needs it.`, l.matchedBy === 'closest' ? 'info' : 'success', 6000);
-  } catch (e) { app.toast(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''), 'error', 6000); }
+    app.toast(l.matchedBy === 'closest' ? `Face from ${name} (the most similar face in it — not recognised for sure).` : `Face from ${name}.`, l.matchedBy === 'closest' ? 'info' : 'success', 4500);
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
   finally { changeBusy.value = false; }
 }
 
 const lightStrength = ref(100);
 const lightBusy = ref(false);
 const isLit = computed(() => !!img.value && /_lit_\d+\.png$/i.test(img.value.filename));
-/** Match the selected face layer's lighting, temperature and saturation to the AI face under it. */
+/** Match the selected face layer's lighting, temperature and saturation to the picture under it. */
 async function matchLighting() {
-  const pi = img.value; const base = faceBase.value;
+  const pi = img.value; const base = faceTarget.value;
   if (!pi || !base || !folder.value || !isFaceLayer.value || lightBusy.value) return;
   const bb = boxOf(base); const lb = boxOf(pi);
   lightBusy.value = true;
@@ -444,8 +425,8 @@ async function matchLighting() {
     register(r.record);
     change(pi, { filename: r.record.relativePath }, 'Match lighting');
     if (project.project) project.syncUsage(project.project);
-    app.toast('Lighting matched to the AI image — undo to compare, or change the strength and match again.', 'success', 4000);
-  } catch (e) { app.toast(String((e as Error).message || e), 'error', 6000); }
+    app.toast('Lighting matched — undo to compare.', 'success', 3000);
+  } catch (e) { app.toast(errText(e), 'error', 6000); }
   finally { lightBusy.value = false; }
 }
 /** Back to the face as restored (before Match lighting). */
@@ -494,103 +475,102 @@ async function aiEdit() {
 
 <template>
   <div v-if="img" class="space-y-4">
-    <section class="space-y-2">
-      <div class="pa-section">Blend mode</div>
-      <select class="pa-input w-full" :value="img.blendMode ?? 'normal'" @change="setMode(($event.target as HTMLSelectElement).value as ImageBlendMode)">
+    <!-- LOOK (Style tab, every editor): how this layer mixes with what is below -->
+    <section v-if="part === 'look'" class="space-y-2">
+      <select class="pa-input w-full" :value="img.blendMode ?? 'normal'" title="Blend mode — how this layer mixes with what is below"
+              @change="setMode(($event.target as HTMLSelectElement).value as ImageBlendMode)">
         <option v-for="m in MODES" :key="m.value" :value="m.value">{{ m.label }} — {{ m.hint }}</option>
       </select>
       <AppSlider label="Opacity" :min="0" :max="100" :reset-to="100" :model-value="Math.round(img.opacity * 100)" unit="%" @update:model-value="setOpacity" />
-      <button type="button" class="pa-btn w-full" title="Put this layer behind everything — it stays in Layers, drag it up there to bring it back" @click="sendToBack(img)">
+      <button type="button" class="pa-btn w-full" title="Put this layer behind everything — it stays in Layers" @click="sendToBack(img)">
         <AppIcon name="arrow-down" :size="14" />Send to back
       </button>
     </section>
 
-    <!-- Album: one finished picture per photo — blending happens in Blend Studio. -->
-    <p v-if="!advanced" class="pa-hint">Face blending (real faces onto an AI version, lighting, AI edit) is done outside the album: with this photo selected, click <b class="text-pebble-text">Enhance</b> in the top bar → Blend Studio. The result comes back here as one picture.</p>
+    <!-- TOOLS (Blend tab, photo editors only): faces, paint in / out, AI edit -->
+    <template v-else-if="advanced">
+    <section class="space-y-2">
+      <div class="pa-section">Faces</div>
+      <span data-face-restore />
+      <p v-if="faceTarget" class="pa-hint truncate" :title="faceTarget.filename">Onto: <b class="text-pebble-text">{{ targetIsSelf ? 'this photo' : targetName }}</b></p>
 
-    <template v-if="advanced">
+      <!-- Face photos: where faces come from. On a face layer, click one = Change photo. -->
+      <div class="space-y-1">
+        <div class="text-2xs text-pebble-text-dim">{{ isFaceLayer ? 'Change photo — take this face from:' : `From (${faceSources.length}):` }}</div>
+        <div class="flex flex-wrap gap-1">
+          <component :is="isFaceLayer ? 'button' : 'div'" v-for="rel in faceSources" :key="rel" type="button" :data-face-choice="isFaceLayer ? '' : undefined"
+                     class="w-10 h-10 rounded border border-pebble-border overflow-hidden bg-pebble-bg"
+                     :class="isFaceLayer ? 'hover:border-pebble-accent disabled:opacity-50' : ''"
+                     :disabled="isFaceLayer ? changeBusy : undefined" :title="isFaceLayer ? `Use this person's face from ${rel.split('/').pop()}` : rel.split('/').pop()"
+                     @click="isFaceLayer && changeFacePhoto(rel)">
+            <img v-if="thumbOf(rel)" :src="thumbOf(rel)" class="w-full h-full object-cover pointer-events-none" />
+            <span v-else class="block text-[9px] leading-3 p-0.5 break-all">{{ rel.split('/').pop() }}</span>
+          </component>
+          <button type="button" data-face-upload class="w-10 h-10 rounded border border-dashed border-pebble-border hover:border-pebble-accent grid place-items-center disabled:opacity-50"
+                  :disabled="addingFaces || changeBusy" :title="isFaceLayer ? 'Pick another photo of this person — the face is found and put in this exact spot' : 'Add face photos (also in the Faces tab)'"
+                  @click="isFaceLayer ? changeFacePhoto() : addFacePhotos()"><AppIcon name="image-plus" :size="14" /></button>
+        </div>
+        <p v-if="changeBusy" class="pa-hint">Finding the face…</p>
+      </div>
+
+      <!-- A face layer: its own tools -->
+      <template v-if="isFaceLayer">
+        <AppButton class="w-full" size="sm" icon="sun" :disabled="lightBusy || !faceTarget"
+                   title="Match this face's light, warmth and colour to the picture under it"
+                   @click="matchLighting">{{ lightBusy ? 'Matching…' : isLit ? 'Match lighting again' : 'Match lighting' }}</AppButton>
+        <AppSlider label="Strength" :min="0" :max="100" :reset-to="100" v-model="lightStrength" unit="%" />
+        <button v-if="isLit" type="button" class="text-2xs text-pebble-text-dim hover:text-pebble-text underline-offset-2 hover:underline" @click="unlight">Back to the face as restored</button>
+      </template>
+
+      <!-- A photo: restore faces onto the target -->
+      <template v-else-if="faceTarget">
+        <label class="flex items-center gap-2 text-xs text-pebble-text cursor-pointer select-none" title="Every person gets their own face layer, matched by who they are">
+          <input type="checkbox" :checked="multi" @change="setMulti(($event.target as HTMLInputElement).checked)" />Several people
+          <input v-if="multi" v-model.number="peopleCount" type="number" min="2" max="40" step="1" class="pa-input w-16 !h-6 text-xs ml-auto" placeholder="Auto"
+                 title="How many people — helps find small or turned faces. Blank = find them." />
+        </label>
+        <AppButton v-if="multi || targetIsSelf" class="w-full" icon="sparkles" :disabled="faceBusy || !faceSources.length"
+                   :title="faceSources.length ? 'Find the faces, match each person to the face photos and fit each one' : 'Add face photos first'"
+                   @click="faceRestoreMulti">{{ faceBusy ? 'Finding faces…' : lastMulti && lastMulti.srcId === img.id ? 'Restore again' : multi ? 'Restore all faces' : 'Restore face from face photos' }}</AppButton>
+        <AppButton v-else class="w-full" icon="sparkles" :disabled="faceBusy"
+                   title="Put THIS photo's face onto the photo below — aligned, skin tone matched, soft edge"
+                   @click="faceRestore">{{ faceBusy ? 'Finding faces…' : lastFace && lastFace.srcId === img.id ? 'Restore face again' : 'Face restore onto photo below' }}</AppButton>
+      </template>
+      <button v-if="faceTarget" type="button" class="pa-btn w-full" :disabled="areaBusy || faceBusy || !faceSources.length"
+              title="Draw a box around one face — it is matched to the right person in the face photos and replaced"
+              @click="restoreFaceInArea"><AppIcon name="crop" :size="14" />{{ areaBusy ? 'Restoring that face…' : 'Replace a face in an area…' }}</button>
+      <button type="button" class="flex items-center gap-1 text-2xs text-pebble-text-dim hover:text-pebble-text" @click="showFaceOpts = !showFaceOpts">
+        <AppIcon :name="showFaceOpts ? 'chevron-down' : 'chevron-right'" :size="12" />Face options
+      </button>
+      <div v-if="showFaceOpts" class="space-y-1.5 pl-3">
+        <AppSlider label="Soft edge" :min="0" :max="40" :reset-to="14" v-model="feather" unit="%" />
+        <AppSlider label="Skin tone match" :min="0" :max="100" :reset-to="85" v-model="tone" unit="%" />
+        <AppSlider label="Face area" :min="85" :max="150" :reset-to="108" v-model="faceSize" unit="%" />
+        <AppSlider label="Forehead" :min="0" :max="80" :reset-to="40" v-model="forehead" unit="%" />
+      </div>
+    </section>
+
+    <section v-if="below && !isFaceLayer" class="space-y-2">
+      <div class="pa-section">With the photo below</div>
+      <div class="flex gap-2">
+        <button type="button" class="pa-btn flex-1" :disabled="!canAlign" :title="canAlign ? 'Same position and size as the photo below' : 'Only for photos placed on top'" @click="alignToBelow"><AppIcon name="align-center" :size="14" />Align</button>
+        <button type="button" class="pa-btn flex-1" title="Swap this layer with the one below" @click="swapOrder"><AppIcon name="layers" :size="14" />Swap order</button>
+      </div>
+    </section>
+
     <section class="space-y-2">
       <div class="pa-section">Paint it in or out</div>
       <div class="flex gap-2">
         <button type="button" class="pa-btn flex-1" title="Hide this layer, then paint it back only where you want it (Restore brush)" @click="paintIn"><AppIcon name="brush" :size="14" />Paint in</button>
         <button type="button" class="pa-btn flex-1" title="Brush parts of this layer away (Erase brush) — restore anytime" @click="paintOut"><AppIcon name="eraser" :size="14" />Paint out</button>
       </div>
-      <p class="pa-hint">Blend two versions by hand: put one on top, then paint where it shows.</p>
-    </section>
-
-    <section class="space-y-2">
-      <div class="pa-section">With the photo below</div>
-      <template v-if="below || restoreTarget">
-        <span data-face-restore />
-        <div v-if="isFaceLayer" class="rounded-md border border-pebble-border p-2 space-y-1.5">
-          <div class="text-xs font-medium text-pebble-text">This face</div>
-          <div class="space-y-1">
-            <div class="text-2xs text-pebble-text-dim">Change photo — take this person's face from:</div>
-            <div class="flex flex-wrap gap-1">
-              <button v-for="c in changeChoices" :key="c.id" type="button" data-face-choice
-                      class="w-11 h-11 rounded border border-pebble-border hover:border-pebble-accent overflow-hidden bg-pebble-bg disabled:opacity-50"
-                      :disabled="changeBusy" :title="`Use this person's face from ${c.filename.split('/').pop()}`" @click="changeFacePhoto(displayFile(c))">
-                <img v-if="thumbOf(c)" :src="thumbOf(c)" class="w-full h-full object-cover pointer-events-none" />
-                <span v-else class="text-[9px] leading-3 px-0.5 break-all">{{ c.filename.split('/').pop() }}</span>
-              </button>
-              <button type="button" data-face-upload class="w-11 h-11 rounded border border-dashed border-pebble-border hover:border-pebble-accent flex items-center justify-center disabled:opacity-50"
-                      :disabled="changeBusy" title="Pick any photo of this person (e.g. one where they look at the camera) — their face is found and put in this exact spot"
-                      @click="changeFacePhoto()"><AppIcon name="image-plus" :size="14" /></button>
-            </div>
-            <p v-if="changeBusy" class="pa-hint">Finding the face and fitting it…</p>
-          </div>
-          <AppButton class="w-full" size="sm" icon="sun" :disabled="lightBusy || !faceBase"
-                     title="Match this face's light, warmth and colour to the AI picture under it — the AI's own rendering of this person is the reference, so the face sits in the new scene"
-                     @click="matchLighting">{{ lightBusy ? 'Matching…' : isLit ? 'Match lighting again' : 'Match lighting' }}</AppButton>
-          <AppSlider label="Strength" :min="0" :max="100" :reset-to="100" v-model="lightStrength" unit="%" />
-          <button v-if="isLit" type="button" class="text-2xs text-pebble-text-dim hover:text-pebble-text underline-offset-2 hover:underline" @click="unlight">Back to the face as restored</button>
-          <p class="pa-hint">Brightness, warmth, saturation and the light's direction (a brighter side, a warm cast) are taken from the AI face below; the original's eyes, smile and detail stay. Always from the restored face — matching again never stacks.</p>
-        </div>
-        <p v-if="restoreTarget" class="pa-hint truncate" :title="restoreTarget.filename">{{ restoreTarget === below ? 'Below' : 'Faces go onto' }}: <b class="text-pebble-text">{{ targetName }}</b></p>
-        <div v-if="below" class="flex gap-2">
-          <button type="button" class="pa-btn flex-1" :disabled="!canAlign" :title="canAlign ? 'Same position and size as the photo below' : 'Only for photos placed on top (free photos)'" @click="alignToBelow"><AppIcon name="align-center" :size="14" />Align</button>
-          <button type="button" class="pa-btn flex-1" title="Swap this layer with the one below" @click="swapOrder"><AppIcon name="layers" :size="14" />Swap order</button>
-        </div>
-        <label class="flex items-center gap-2 text-xs text-pebble-text cursor-pointer select-none"
-               title="For group photos: every person below gets their own face layer, matched by who they are and aligned on their own">
-          <input type="checkbox" :checked="multi" @change="setMulti(($event.target as HTMLInputElement).checked)" />Several people in the photo
-        </label>
-        <div v-if="multi" class="space-y-1 pl-5">
-          <label class="flex items-center gap-2 text-xs text-pebble-text-dim">People in the photo
-            <input v-model.number="peopleCount" type="number" min="2" max="40" step="1" class="pa-input w-16 text-xs" placeholder="Auto"
-                   title="How many people are in the photo — helps find small or turned faces and makes it faster. Leave blank to find them automatically." />
-          </label>
-          <p class="pa-hint">Originals: <b class="text-pebble-text">{{ multiSources.length }}</b> photo{{ multiSources.length === 1 ? '' : 's' }} (this one{{ multiSources.length > 1 ? ' + others stacked in this frame' : '' }}). If someone is missing from this photo, stack another original that has them in this frame too.</p>
-        </div>
-        <AppButton v-if="multi" class="w-full" icon="sparkles" :disabled="faceBusy || isFaceLayer"
-                   :title="isFaceLayer ? 'This layer is already a restored face' : 'Find every face below, match each person to the original(s) and fit each face on its own'"
-                   @click="faceRestoreMulti">{{ faceBusy ? 'Finding and matching faces…' : lastMulti && lastMulti.srcId === img.id ? 'Restore faces again' : 'Restore all faces onto photo below' }}</AppButton>
-        <AppButton v-else class="w-full" icon="sparkles" :disabled="faceBusy || isFaceLayer"
-                   :title="isFaceLayer ? 'This layer is already a restored face' : 'Put THIS photo\'s face onto the photo below — aligned, skin tone matched, soft edge'"
-                   @click="faceRestore">{{ faceBusy ? 'Finding faces…' : lastFace && faceSource?.id === img.id ? 'Restore face again' : 'Face restore onto photo below' }}</AppButton>
-        <button type="button" class="pa-btn w-full" :disabled="areaBusy || faceBusy || !faceBase"
-                title="Draw a box around one face on the picture — that face is found, matched to the right person in the original and put back (replaces a face layer already there)"
-                @click="restoreFaceInArea"><AppIcon name="crop" :size="14" />{{ areaBusy ? 'Restoring that face…' : 'Restore a face in an area…' }}</button>
-        <button type="button" class="flex items-center gap-1 text-2xs text-pebble-text-dim hover:text-pebble-text" @click="showFaceOpts = !showFaceOpts">
-          <AppIcon :name="showFaceOpts ? 'chevron-down' : 'chevron-right'" :size="12" />Face options
-        </button>
-        <div v-if="showFaceOpts" class="space-y-1.5 pl-3">
-          <AppSlider label="Soft edge" :min="0" :max="40" :reset-to="14" v-model="feather" unit="%" />
-          <AppSlider label="Skin tone match" :min="0" :max="100" :reset-to="85" v-model="tone" unit="%" />
-          <AppSlider label="Face area" :min="85" :max="150" :reset-to="108" v-model="faceSize" unit="%" />
-          <AppSlider label="Forehead" :min="0" :max="80" :reset-to="40" v-model="forehead" unit="%" />
-          <p class="pa-hint">Change, then “Restore again” — it replaces the previous face layer(s).</p>
-        </div>
-        <p class="pa-hint">Needs a face in both photos. The face becomes a new layer with a soft mask (refine it with Erase / restore); this photo moves to the back.</p>
-      </template>
-      <p v-else class="pa-hint">Put this photo on top of another one to align, swap or restore a face.</p>
     </section>
 
     <section class="space-y-2">
       <div class="pa-section">AI edit</div>
-      <textarea v-model="aiPrompt" class="pa-input w-full min-h-[60px] resize-y text-xs" placeholder="e.g. make the sky a dramatic sunset · remove the people in the background" />
-      <AppButton class="w-full" variant="secondary" icon="sparkles" :disabled="aiBusy || !aiPrompt.trim()" @click="aiEdit">{{ aiBusy ? 'Editing… (up to a minute)' : 'AI edit → new layer' }}</AppButton>
-      <p class="pa-hint">Uses the Image API / MCP tool saved in AI Enhance. The result lands on top, same size — blend it with the tools above.</p>
+      <textarea v-model="aiPrompt" class="pa-input w-full min-h-[60px] resize-y text-xs" placeholder="e.g. make the sky a dramatic sunset" />
+      <AppButton class="w-full" variant="secondary" icon="sparkles" :disabled="aiBusy || !aiPrompt.trim()"
+                 title="Uses the Image API / MCP tool saved in AI Enhance; the result lands on top as a new layer" @click="aiEdit">{{ aiBusy ? 'Editing… (up to a minute)' : 'AI edit → new layer' }}</AppButton>
     </section>
     </template>
   </div>
