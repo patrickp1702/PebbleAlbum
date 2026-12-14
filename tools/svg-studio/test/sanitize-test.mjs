@@ -62,6 +62,34 @@ check('xml-stylesheet PI', `<?xml-stylesheet href="https://evil/x.css"?>${S('<re
 check('xml:base', S('<g xml:base="https://evil/"><use href="#a"/></g>'), { absent: ['xml:base', 'evil'] });
 check('not svg', '<html><body>hi</body></html>', { throws: true });
 check('garbage', 'not xml at all <<<', { throws: true });
+// ── Audit additions (Dec 15): bypasses verified against Chromium's CSS/XML parsers ──
+check('prefixed svg-ns <s:style>', `<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:style>@import url(https://evil/x.css); rect{fill:url(https://evil/y)}</s:style></svg>`, { absent: ['@import', 'evil'] });
+check('xhtml-ns <h:style>', `<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml"><h:style>@import "https://evil/x.css";</h:style></svg>`, { absent: ['@import', 'evil'] });
+check('@import split by CDATA', S('<style>@imp<![CDATA[ort "https://evil/x.css";]]></style>'), { absent: ['evil'] });
+check('@import split by comment', S('<style>@imp<!---->ort "https://evil/x.css";</style>'), { absent: ['evil'] });
+check('CSS non-hex escape @imp\\ort', S('<style>@imp\\ort "https://evil/x.css";</style>'), { absent: ['evil'] });
+check('CSS non-hex escape u\\rl( in sheet', S('<style>.a{mask-image:u\\rl(https://evil/m.png)}</style>'), { absent: ['evil'] });
+check('CSS non-hex escape u\\rl( in style attr', S('<rect style="mask-image:u\\rl(https://evil/m.png)" width="1" height="1"/>'), { absent: ['evil'], present: ['<rect'] });
+check('image-set() bare string URL (attr)', S('<rect style="mask-image:image-set(\'https://evil/m.png\' 1x)" width="1" height="1"/>'), { absent: ['evil'] });
+check('-webkit-image-set() bare string URL (sheet)', S('<style>svg{background-image:-webkit-image-set("https://evil/b.png" 1x)}</style>'), { absent: ['evil'] });
+check('<set attributeName="xml:base">', S('<g><set attributeName="xml:base" to="https://evil/"/></g>'), { absent: ['evil', 'xml:base'] });
+check('onbegin on animation', S('<rect width="1" height="1"><animate attributeName="opacity" values="0;1" dur="1s" onbegin="alert(1)"/></rect>'), { absent: ['onbegin', 'alert'], present: ['<animate'] });
+check('<set href> on <image>', S('<image width="1" height="1"><set attributeName="href" to="https://evil/x.png"/></image>'), { absent: ['evil', '<set'] });
+check('&#106;avascript: href', S('<a href="&#106;avascript:alert(1)"><circle r="1"/></a>'), { absent: ['avascript', '<a'], present: ['<circle'] });
+check('UPPERCASE <SCRIPT>/<FOREIGNOBJECT>', S('<SCRIPT>alert(1)</SCRIPT><FOREIGNOBJECT><x/></FOREIGNOBJECT>'), { absent: ['script', 'foreignobject', 'alert'] });
+check('@font-face external src', S('<style>@font-face{font-family:x;src:url(https://evil/f.woff)}</style>'), { absent: ['evil'] });
+// Functional: legit content the editor can author must survive a save.
+check('animateMotion kept (editor authors it)', S('<rect width="1" height="1"><animateMotion dur="1s" path="M0 0L5 5"/></rect>'), { present: ['<animateMotion'] });
+check('Illustrator entity namespaces open', `<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]><svg xmlns="&ns_svg;" width="10" height="10"><rect width="5" height="5"/></svg>`, { present: ['<rect'] });
+check('animateMotion mpath external href dropped', S('<path id="p" d="M0 0L5 5"/><rect width="1" height="1"><animateMotion dur="1s"><mpath href="https://evil/p.svg#q"/></animateMotion></rect>'), { absent: ['evil'], present: ['<animateMotion', '<mpath'] });
+check('animateMotion local mpath kept', S('<path id="p" d="M0 0L5 5"/><rect width="1" height="1"><animateMotion dur="1s"><mpath href="#p"/></animateMotion></rect>'), { present: ['href="#p"'] });
+check('<set attributeName="svg:href"> prefixed', S('<a href="#c"><set attributeName="x:href" to="javascript:alert(1)"/><circle id="c" r="1"/></a>'), { absent: ['javascript', '<set'] });
+check('entity with markup value not expanded', `<!DOCTYPE svg [<!ENTITY x "<script>alert(1)</script>">]><svg xmlns="http://www.w3.org/2000/svg"><text>&x;</text></svg>`, { throws: true });
+check('entity with javascript: value not expanded', `<!DOCTYPE svg [<!ENTITY x "javascript:alert(1)">]><svg xmlns="http://www.w3.org/2000/svg"><a href="&x;"><circle r="1"/></a></svg>`, { throws: true });
+check('style attr quoted https string', S('<rect style="fill:red;cursor:\'https://evil/c.cur\'" width="1" height="1"/>'), { absent: ['evil'], present: ['fill:red'] });
+check('legit font-family string kept', S('<text style="font-family:\'Playfair Display\', serif;fill:#333">Hi</text>'), { present: ['Playfair Display', 'fill:#333'] });
+check('legit <style> kept', S('<style>.a{fill:#B8934F;stroke:url(#g)}</style><rect class="a" width="1" height="1"/>'), { present: ['fill:#B8934F', 'url(#g)'] });
+
 check('gold art untouched', S('<defs><linearGradient id="gold-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8C6A32"/></linearGradient></defs><path fill="url(#gold-a)" fill-rule="evenodd" d="M0 0h5v5z"/>'), { present: ['url(#gold-a)', '#8C6A32', 'fill-rule="evenodd"', 'd="M0 0h5v5z"'] });
 
 console.log(`\n${pass} passed, ${fail} failed`);

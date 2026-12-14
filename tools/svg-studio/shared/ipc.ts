@@ -156,7 +156,11 @@ export interface AddToPebbleResult {
 export interface PebbleLibraryItem { name: string; path: string; target: PebbleTarget }
 
 export interface SavedFile { path: string; name: string }
-export interface OpenedSvg { path: string; name: string; svg: string }
+export interface OpenedSvg {
+  path: string; name: string; svg: string;
+  /** What the safety pass removed that the user may notice (e.g. embedded images in unsupported formats). Optional. */
+  note?: string;
+}
 
 export interface ExportRasterRequest {
   svg: string;

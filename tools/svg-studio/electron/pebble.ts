@@ -41,7 +41,7 @@ async function freePath(dir: string, stem: string, ext: string): Promise<string>
 
 export async function addToPebble(req: AddToPebbleRequest): Promise<AddToPebbleResult> {
   const target = req.target;
-  if (!DIRS[target]) throw new Error(`Unknown target "${String(target)}".`);
+  if (typeof target !== 'string' || !Object.hasOwn(DIRS, target)) throw new Error(`Unknown target "${String(target)}".`);
   const clean = sanitizeSvg(req.svg);
   const dir = path.join(pebbleLibraryRoot(), DIRS[target]);
   await fs.mkdir(dir, { recursive: true });
@@ -69,7 +69,7 @@ export async function addToPebble(req: AddToPebbleRequest): Promise<AddToPebbleR
 }
 
 export async function listPebble(target: PebbleTarget): Promise<PebbleLibraryItem[]> {
-  if (!DIRS[target]) return [];
+  if (typeof target !== 'string' || !Object.hasOwn(DIRS, target)) return [];
   const dir = path.join(pebbleLibraryRoot(), DIRS[target]);
   let files: string[] = [];
   try { files = await fs.readdir(dir); } catch { return []; }

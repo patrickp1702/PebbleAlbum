@@ -35,7 +35,7 @@ function createWindow(): void {
       preload: path.join(here, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
   setMainWindow(win);

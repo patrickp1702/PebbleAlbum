@@ -19,6 +19,16 @@ export function sanitizeUserSvg(src: string): string | null {
   if (!/<svg[\s>]/i.test(s)) return null;
   if (/<script/i.test(s) || /<foreignObject/i.test(s) || /<iframe/i.test(s) || /<embed/i.test(s) || /<object/i.test(s)) return null;
   if (/<!ENTITY/i.test(s)) return null;
+  // Prefixed script / foreignObject (e.g. <x:script xmlns:x=svg>).
+  if (/<(?:[\w.-]+:)?(?:script|foreignObject)/i.test(s)) return null;
+  // SMIL that retargets href / xml:base (<set attributeName="href" to="https://...">, <animate ...>).
+  for (const m of s.matchAll(/<(?:[\w.-]+:)?(?:set|animate\w*)\b[^>]*>/gi)) {
+    if (/attributeName\s*=\s*["']?\s*(?:xlink:|xml:)?(?:href|base)\b/i.test(m[0])) return null;
+  }
+  // CSS escapes (@imp\ort, u\rl(...)) inside <style> or style="" attributes; image-set().
+  for (const m of s.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) if (m[1].includes('\\')) return null;
+  for (const m of s.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) if ((m[1] ?? m[2] ?? '').includes('\\')) return null;
+  if (/image-set\s*\(/i.test(s)) return null;
   // Event-handler attributes (onload=, onclick=, ...).
   if (/[\s"'/]on[a-z]+\s*=/i.test(s)) return null;
   if (/javascript\s*:/i.test(s)) return null;

@@ -99,17 +99,43 @@ export async function providerInfo(): Promise<StudioProviderInfo> {
     return { configured: false, provider: null, label: `Settings unreadable: ${scrub(e)}`, model: null, fallbacks: [], file };
   }
   if (!cfg) return { configured: false, provider: null, label: 'No AI provider set up (Pebble → AI Enhance → Image API)', model: null, fallbacks: [], file };
-  const fb = apiFallback(cfg);
+  if (cfg.provider === 'mock') return { configured: true, provider: 'mock', label: labelOf(cfg), model: 'mock', fallbacks: [], file };
+  const chain = providerChain(cfg);
+  const first = chain[0] ?? cfg;
   return {
-    configured: true,
-    provider: cfg.provider,
-    label: labelOf(cfg),
-    model: cfg.provider === 'mcp' ? cfg.mcp?.tool || null : cfg.model || null,
-    mcpServer: cfg.provider === 'mcp' ? cfg.mcp?.server || null : null,
-    mcpTool: cfg.provider === 'mcp' ? cfg.mcp?.tool || null : null,
-    fallbacks: fb ? [labelOf(fb)] : [],
+    configured: chain.length > 0,
+    provider: first.provider,
+    label: chain.length ? labelOf(first) : 'The AI settings are incomplete (Pebble → AI Enhance → Image API)',
+    model: first.provider === 'mcp' ? first.mcp?.tool || null : first.model || null,
+    mcpServer: first.provider === 'mcp' ? first.mcp?.server || null : null,
+    mcpTool: first.provider === 'mcp' ? first.mcp?.tool || null : null,
+    fallbacks: chain.slice(1).map(labelOf),
     file,
   };
+}
+
+/**
+ * The order generation tries providers in: the MCP image tool (TabBridge) whenever its
+ * settings are complete — even if an API provider is the active one — then the active
+ * provider, then any other complete provider kept in the file. Deduplicated. The offline
+ * mock is never mixed in (choosing it is an explicit test mode, handled by the caller).
+ */
+export function providerChain(cfg: AiProviderConfig): AiProviderConfig[] {
+  const out: AiProviderConfig[] = [];
+  const keyOf = (c: AiProviderConfig) => (c.provider === 'mcp' ? `mcp:${c.mcp?.server}:${c.mcp?.tool}` : `${c.provider}:${c.model}:${c.baseUrl}`);
+  const add = (c: AiProviderConfig | null) => {
+    if (!c || c.provider === 'mock') return;
+    if (!out.some((o) => keyOf(o) === keyOf(c))) out.push(c);
+  };
+  // 1. MCP tool whenever configured.
+  if (cfg.mcp) {
+    try { add(cfg.provider === 'mcp' ? cfg : normalizeProviderConfig({ ...cfg, provider: 'mcp', apiProvider: cfg.provider as AiProviderConfig['apiProvider'] })); } catch { /* incomplete MCP settings */ }
+  }
+  // 2. The active provider.
+  if (cfg.provider !== 'mcp') add(cfg);
+  // 3. The API provider kept alongside an active MCP provider.
+  add(apiFallback(cfg));
+  return out;
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
@@ -189,9 +215,8 @@ export async function generate(req: GenerateArtRequest): Promise<SourceImage> {
   }
   if (!cfg) throw new Error('No AI provider is set up. In Pebble open AI Enhance → Image API (or use "Try sample").');
 
-  const chain: AiProviderConfig[] = [cfg];
-  const fb = apiFallback(cfg);
-  if (fb) chain.push(fb);
+  const chain = providerChain(cfg);
+  if (!chain.length) throw new Error('The AI settings are incomplete. In Pebble open AI Enhance → Image API (or use "Try sample").');
   const errors: string[] = [];
   const image = await blank();
   for (let i = 0; i < chain.length; i++) {

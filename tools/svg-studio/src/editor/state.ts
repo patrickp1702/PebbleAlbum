@@ -43,6 +43,8 @@ export interface TextEditState {
 
 export const ed = reactive({
   viewport: null as HTMLElement | null,
+  /** Shadow root the document is mounted in (hit-testing must query it, not `document`). */
+  shadow: null as ShadowRoot | null,
   vw: 0,
   vh: 0,
   /** Cursor in user units (status bar), null when outside. */

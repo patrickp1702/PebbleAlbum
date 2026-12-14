@@ -19,10 +19,12 @@ const here = __dirname;
 const repo = resolve(here, '../..');
 
 const shared = { '@shared-studio': resolve(here, 'shared') };
+/** Studio-only packages live in devDependencies (Pebble's installer must not ship them); keep them external. */
+const studioDeps = ['potrace', 'svgo', 'image-q'];
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin({ include: studioDeps })],
     resolve: { alias: shared },
     build: {
       outDir: resolve(here, 'out/main'),

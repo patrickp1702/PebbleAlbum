@@ -4,6 +4,7 @@
  */
 import { markRaw } from 'vue';
 import { useDocStore, isGraphic, matrixAttr, SVG_NS } from '@studio/stores/doc';
+import { ed } from './state';
 import { shapeModel, transformModel, serializePath, GEOMETRY_ATTRS, SHAPE_TAGS, type PathModel } from './pathData';
 
 type Doc = ReturnType<typeof useDocStore>;
@@ -24,7 +25,9 @@ export function childOf(el: Element, container: Element): Element | null {
 /** Document elements under a client point (topmost first), excluding the root. */
 export function elementsAt(cx: number, cy: number, doc: Doc = useDocStore()): Element[] {
   const out: Element[] = [];
-  for (const e of document.elementsFromPoint(cx, cy)) {
+  // The document lives in a shadow root: document.elementsFromPoint would only return its host.
+  const scopeRoot: DocumentOrShadowRoot = ed.shadow ?? document;
+  for (const e of scopeRoot.elementsFromPoint(cx, cy)) {
     if (e !== doc.root && doc.root.contains(e) && !out.includes(e)) out.push(e);
   }
   return out;

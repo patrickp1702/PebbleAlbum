@@ -23,7 +23,12 @@ const DROP_ELEMENTS = new Set([
   'script', 'foreignobject', 'iframe', 'embed', 'object', 'handler', 'listener', 'audio', 'video', 'canvas',
   'html', 'body', 'frame', 'frameset', 'meta', 'link', 'base',
 ]);
-const ANIMATIONS = new Set(['animate', 'set', 'animatetransform', 'animatemotion', 'animatecolor']);
+/** Animations that name a target attribute (animateMotion has none: it is kept; its <mpath href> obeys the href rule). */
+const ANIMATIONS = new Set(['animate', 'set', 'animatetransform', 'animatecolor']);
+const localName = (name: string | undefined): string => {
+  const full = String(name || '').toLowerCase();
+  return full.includes(':') ? full.slice(full.lastIndexOf(':') + 1) : full; // <svg:script>, <h:style>
+};
 const SAFE_DATA_IMAGE = /^data:image\/(png|jpe?g|gif|webp)[;,]/i;
 const BAD_SCHEME = /(java|vb)script\s*:|data\s*:\s*text\/|livescript\s*:/i;
 
@@ -49,8 +54,14 @@ function urlsAreLocal(v: string): boolean {
 }
 
 function cssIsUnsafe(decl: string): boolean {
+  // CSS escapes (\6a, \o …) can hide anything — no legitimate drawing needs them here.
+  if (decl.includes('\\')) return true;
   const n = normalise(decl).toLowerCase();
-  return BAD_SCHEME.test(n) || /expression\s*\(|behavior\s*:|-moz-binding|@import/.test(n) || !urlsAreLocal(n);
+  return BAD_SCHEME.test(n)
+    || /expression\s*\(|behavior\s*:|-moz-binding|@import|image-set\s*\(|(^|[^a-z-])image\s*\(|cross-fade\s*\(|element\s*\(/.test(n)
+    // A quoted string that looks like a URL ("https://…", "file:…") — fetchable without url().
+    || /(["'])[^"']*(:|\/\/)[^"']*\1/.test(n)
+    || !urlsAreLocal(n);
 }
 
 /** Clean a CSS declaration list (style="…"): drop unsafe declarations. */
@@ -60,6 +71,7 @@ export function cleanStyleAttr(css: string): string {
 
 /** Clean a stylesheet (<style>): drop @import rules and unsafe declarations. */
 export function cleanStylesheet(css: string): string {
+  if (css.includes('\\')) return ''; // escapes can rebuild @import / url( — drop the sheet
   let s = css.replace(/@import[^;]*;?/gi, '').replace(/@namespace[^;]*;?/gi, '');
   s = s.replace(/\{([^{}]*)\}/g, (_, body: string) => `{${cleanStyleAttr(body)}}`);
   // Anything unsafe left outside a block (malformed CSS) → drop the whole sheet.
@@ -68,7 +80,7 @@ export function cleanStylesheet(css: string): string {
 
 function cleanElement(el: XNode): void {
   const attrs = el.attributes || {};
-  const tag = (el.name || '').toLowerCase();
+  const tag = localName(el.name);
   for (const name of Object.keys(attrs)) {
     const lname = name.toLowerCase();
     const raw = attrs[name];
@@ -87,9 +99,10 @@ function cleanElement(el: XNode): void {
     if (BAD_SCHEME.test(v) || /@import/i.test(v) || !urlsAreLocal(v)) delete attrs[name];
   }
   if (tag === 'style') {
-    for (const c of el.children || []) {
-      if ((c.type === 'text' || c.type === 'cdata') && typeof c.value === 'string') c.value = cleanStylesheet(c.value);
-    }
+    // One sheet from ALL text + CDATA children (a rule can be split across them), cleaned, as one text node.
+    const css = (el.children || []).filter((c) => c.type === 'text' || c.type === 'cdata').map((c) => c.value || '').join('');
+    const clean = cleanStylesheet(css);
+    el.children = clean.trim() ? [{ type: 'text', value: clean }] : [];
   }
 }
 
@@ -98,12 +111,12 @@ function walk(parent: XNode): void {
   for (const node of parent.children || []) {
     if (node.type === 'doctype' || node.type === 'instruction') continue;
     if (node.type !== 'element') { out.push(node); continue; }
-    const full = (node.name || '').toLowerCase();
-    const tag = full.includes(':') ? full.slice(full.lastIndexOf(':') + 1) : full; // <svg:script>, <x:script>
+    const tag = localName(node.name);
     if (DROP_ELEMENTS.has(tag)) continue;
     if (ANIMATIONS.has(tag)) {
-      const target = String(node.attributes?.attributeName || node.attributes?.attributename || '').toLowerCase();
-      if (!target || target.includes('href') || target.startsWith('on') || target === 'style') continue;
+      const target = String(node.attributes?.attributeName || node.attributes?.attributename || '').toLowerCase().trim();
+      const t = localName(target);
+      if (!t || t.includes('href') || t.startsWith('on') || t === 'style' || t === 'base' || t === 'src' || target.startsWith('xml:')) continue;
     }
     cleanElement(node);
     walk(node);
@@ -123,8 +136,19 @@ function walk(parent: XNode): void {
 export function sanitizeSvg(svg: string, opts: { pretty?: boolean } = {}): string {
   if (typeof svg !== 'string' || !svg.trim()) throw new Error('Empty SVG.');
   if (svg.length > 60 * 1024 * 1024) throw new Error('SVG is too large (over 60 MB).');
-  // DOCTYPE (with its internal entity subset) goes before parsing: no entity expansion at all.
-  const pre = svg.replace(/^﻿/, '').replace(/<!DOCTYPE[^[>]*(\[[\s\S]*?\])?\s*>/gi, '');
+  let text = svg.replace(/^﻿/, '');
+  // Illustrator declares namespace URIs as entities (<!ENTITY ns_svg "http://www.w3.org/2000/svg">,
+  // xmlns="&ns_svg;"). Expand ONLY simple entities whose value is an http(s) URI (no markup,
+  // no '&', so nothing recursive); every other entity is dropped with the DOCTYPE.
+  const doctype = /<!DOCTYPE[^[>]*(\[[\s\S]*?\])?\s*>/i.exec(text);
+  const nsEntities = new Map<string, string>();
+  if (doctype?.[1]) {
+    for (const m of doctype[1].matchAll(/<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(["'])(https?:\/\/[^"'<>&%\s]{1,200})\2\s*>/g)) nsEntities.set(m[1], m[3]);
+  }
+  // DOCTYPE (with its internal entity subset) goes before parsing: no other entity expansion at all.
+  text = text.replace(/<!DOCTYPE[^[>]*(\[[\s\S]*?\])?\s*>/gi, '');
+  if (nsEntities.size) text = text.replace(/&([A-Za-z_][\w.-]*);/g, (m, n: string) => nsEntities.get(n) ?? m);
+  const pre = text;
   let rootOk = false;
   const plugin = {
     name: 'studioSanitize',
@@ -133,7 +157,7 @@ export function sanitizeSvg(svg: string, opts: { pretty?: boolean } = {}): strin
         enter: (root: XNode) => {
           walk(root);
           const first = (root.children || []).find((c) => c.type === 'element');
-          rootOk = !!first && /^(svg:)?svg$/i.test(first.name || '');
+          rootOk = !!first && localName(first.name) === 'svg';
         },
       },
     }),

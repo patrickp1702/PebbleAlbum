@@ -3,13 +3,14 @@
  * Errors thrown here reach the renderer as rejected promises (messages are scrubbed of
  * secrets by the AI layer; file paths are the user's own).
  */
-import { ipcMain, shell } from 'electron';
+import { app, ipcMain, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { CH, type AddToPebbleRequest, type ExportRasterRequest, type GenerateArtRequest, type PebbleTarget, type TraceRequest } from '../shared/ipc';
 import { generate, importImage, providerInfo, sampleImage, scrub, sendStatus, sourcePathOf } from './ai';
 import { exportRaster, libraryDelete, libraryList, librarySave, openSvg, saveSvg } from './files';
-import { addToPebble, listPebble } from './pebble';
+import { addToPebble, listPebble, pebbleLibraryRoot } from './pebble';
+import { isInside, isKnownPath } from './paths';
 import { sanitizeSvg } from './sanitize';
 import { setDocState } from './state';
 import { traceImage } from './vectorize/service';
@@ -37,7 +38,11 @@ export function registerStudioIpc(): void {
   handle(CH.exportRaster, (req: ExportRasterRequest) => exportRaster(req));
   handle(CH.addToPebble, (req: AddToPebbleRequest) => addToPebble(req));
   handle(CH.listPebble, (target: PebbleTarget) => listPebble(target));
-  handle(CH.revealPath, (p: string) => { if (typeof p === 'string' && path.isAbsolute(p)) shell.showItemInFolder(p); });
+  handle(CH.revealPath, (p: string) => {
+    // Only the library, the tool's own folder, or files this session opened/saved.
+    if (typeof p !== 'string' || !path.isAbsolute(p)) return;
+    if (isInside(p, pebbleLibraryRoot()) || isInside(p, app.getPath('userData')) || isKnownPath(p)) shell.showItemInFolder(p);
+  });
   handle(CH.libraryList, () => libraryList());
   handle(CH.librarySave, (name: string, svg: string) => librarySave(name, svg));
   handle(CH.libraryDelete, (id: string) => libraryDelete(id));

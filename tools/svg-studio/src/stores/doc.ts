@@ -171,7 +171,7 @@ export const useDocStore = defineStore('doc', () => {
       for (const a of Array.from(el.attributes)) if (a.name.startsWith('data-studio-')) el.removeAttribute(a.name);
     });
     for (const a of Array.from(clone.attributes)) if (a.name.startsWith('data-studio-')) clone.removeAttribute(a.name);
-    clone.removeAttribute('style'); // the canvas sets display styles on the live root
+    // (the root's own `style` is the author's: the canvas sizes a wrapper, never the root)
     if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', SVG_NS);
     let xml = new XMLSerializer().serializeToString(clone);
     if (pretty) xml = prettyXml(xml);
@@ -185,7 +185,6 @@ export const useDocStore = defineStore('doc', () => {
       for (const a of Array.from(el.attributes)) if (a.name.startsWith('data-studio-') && a.name !== 'data-studio-locked') el.removeAttribute(a.name);
     });
     for (const a of Array.from(clone.attributes)) if (a.name.startsWith('data-studio-')) clone.removeAttribute(a.name);
-    clone.removeAttribute('style');
     if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', SVG_NS);
     return new XMLSerializer().serializeToString(clone);
   }

@@ -10,6 +10,7 @@ import { sanitizeSvg } from './sanitize';
 import { intrinsicSize, renderToWidth } from './svgRender';
 import { mainWindow } from './state';
 import { studioDir } from './ai';
+import { isKnownPath, rememberPath } from './paths';
 
 const MAX_SVG_BYTES = 50 * 1024 * 1024;
 
@@ -31,21 +32,35 @@ export async function openSvg(): Promise<OpenedSvg | null> {
   const r = await openDialog({ title: 'Open SVG', properties: ['openFile'], filters: [{ name: 'SVG', extensions: ['svg'] }] });
   if (r.canceled || !r.filePaths[0]) return null;
   const file = r.filePaths[0];
+  rememberPath(file);
   const st = await fs.stat(file);
   if (st.size > MAX_SVG_BYTES) throw new Error('That SVG is larger than 50 MB.');
-  const svg = sanitizeSvg(await fs.readFile(file, 'utf8'));
-  return { path: file, name: path.basename(file), svg };
+  const raw = await fs.readFile(file, 'utf8');
+  const svg = sanitizeSvg(raw);
+  const images = (t: string) => (t.match(/<(\w+:)?image\b[^>]*\bhref\s*=/gi) || []).length;
+  const external = (t: string) => (t.match(/\bhref\s*=\s*["']\s*(?!#)[^"']/gi) || []).length;
+  const lost = images(raw) - images(svg);
+  const lostLinks = external(raw) - external(svg) - Math.max(0, lost);
+  const parts = [
+    lost > 0 ? `${lost} embedded image${lost === 1 ? '' : 's'} removed (only PNG/JPEG/GIF/WebP data images are kept)` : '',
+    lostLinks > 0 ? `${lostLinks} external link${lostLinks === 1 ? '' : 's'} removed` : '',
+  ].filter(Boolean);
+  return { path: file, name: path.basename(file), svg, ...(parts.length ? { note: `Safety pass: ${parts.join('; ')}.` } : {}) };
 }
 
 export async function saveSvg(svg: string, suggestedName: string, target?: string | null): Promise<SavedFile | null> {
   const clean = sanitizeSvg(svg, { pretty: true });
-  let file = target ? path.resolve(target) : null;
+  // Overwrite only a path this process got from a dialog earlier (absolute, .svg); anything
+  // else — a renderer-made path, a .pebble, a relative path — goes through the Save dialog.
+  let file = typeof target === 'string' && path.isAbsolute(target) && /\.svg$/i.test(target) && isKnownPath(target) ? path.resolve(target) : null;
   if (!file) {
     const r = await saveDialog({ title: 'Save SVG', defaultPath: withExt(suggestedName, 'svg'), filters: [{ name: 'SVG', extensions: ['svg'] }] });
     if (r.canceled || !r.filePath) return null;
     file = r.filePath.toLowerCase().endsWith('.svg') ? r.filePath : `${r.filePath}.svg`;
   }
+  if (!/\.svg$/i.test(file)) throw new Error('SVG Studio only writes .svg files here.');
   await fs.writeFile(file, clean.endsWith('\n') ? clean : `${clean}\n`, 'utf8');
+  rememberPath(file);
   return { path: file, name: path.basename(file) };
 }
 
@@ -67,6 +82,7 @@ export async function exportRaster(req: ExportRasterRequest): Promise<SavedFile 
   if (fmt === 'jpeg') img = img.flatten({ background: bg || '#ffffff' }).jpeg({ quality: 92, mozjpeg: true });
   else img = (bg ? img.flatten({ background: bg }) : img).png({ compressionLevel: 9 });
   await img.toFile(file);
+  rememberPath(file);
   return { path: file, name: path.basename(file) };
 }
 

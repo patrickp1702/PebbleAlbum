@@ -28,7 +28,7 @@ export async function openDocument(): Promise<void> {
     if (!f) return;
     doc.load(f.svg, { name: f.name, path: f.path, label: 'Open' });
     doc.reference = null;
-    report(`Opened ${f.name}.`);
+    report(f.note ? `Opened ${f.name}. ${f.note}` : `Opened ${f.name}.`);
   } catch (e) { window.alert(`Could not open the SVG.\n\n${errText(e)}`); }
 }
 

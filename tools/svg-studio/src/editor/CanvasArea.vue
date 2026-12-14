@@ -7,7 +7,7 @@
  * Routes pointer events to the active tool (tools/*), wheel = pan,
  * ⌘/ctrl+wheel or pinch = zoom at the cursor, Space-drag / middle-drag = pan.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useDocStore, type ToolId } from '@studio/stores/doc';
 import { ed, clientToScreen, toUser, zoomAt, fitView, resetTransient } from './state';
 import { TOOLS, panTool, type Tool, type PointerCtx } from './tools';
@@ -26,23 +26,54 @@ const host = ref<HTMLDivElement>();
 const textInput = ref<HTMLInputElement>();
 
 // ── mounting the document ──
+// The live root is mounted inside a SHADOW ROOT on the host div: the document's own <style>
+// rules stay inside it (they cannot restyle the editor UI) and the app's CSS cannot leak in.
+// The view transform sizes/positions a wrapper div; the root's own `style` attribute is never
+// touched (it belongs to the document and is saved as is).
+const SHADOW_CSS = `
+:host { all: initial; display: block; }
+#studio-doc > svg {
+  position: absolute !important; left: 0 !important; top: 0 !important; right: auto !important; bottom: auto !important;
+  width: 100% !important; height: 100% !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
+  display: block !important; transform: none !important; max-width: none !important; max-height: none !important;
+  box-sizing: border-box !important; overflow: visible;
+}`;
+let wrap: HTMLDivElement | null = null;
 let fitted = false;
+function ensureShadow(): HTMLDivElement | null {
+  if (wrap) return wrap;
+  const h = host.value;
+  if (!h) return null;
+  const sr = h.shadowRoot ?? h.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = SHADOW_CSS;
+  wrap = document.createElement('div');
+  wrap.id = 'studio-doc';
+  sr.replaceChildren(style, wrap);
+  ed.shadow = markRaw(sr);
+  return wrap;
+}
 function applyDisplay(): void {
-  const r = doc.root;
+  const w = wrap;
+  if (!w) return;
   const vb = doc.viewBox();
-  const s = r.style;
-  s.position = 'absolute';
-  s.left = `${doc.panX + vb.x * doc.zoom}px`;
-  s.top = `${doc.panY + vb.y * doc.zoom}px`;
-  s.width = `${vb.width * doc.zoom}px`;
-  s.height = `${vb.height * doc.zoom}px`;
-  s.overflow = 'visible';
-  s.display = 'block';
+  const set = (k: string, v: string) => w.style.setProperty(k, v, 'important');
+  set('position', 'absolute');
+  set('display', 'block');
+  set('left', `${doc.panX + vb.x * doc.zoom}px`);
+  set('top', `${doc.panY + vb.y * doc.zoom}px`);
+  set('width', `${vb.width * doc.zoom}px`);
+  set('height', `${vb.height * doc.zoom}px`);
+  set('margin', '0');
+  set('padding', '0');
+  set('transform', 'none');
+  set('visibility', 'visible');
+  set('opacity', '1');
 }
 function mount(): void {
-  const h = host.value;
-  if (!h) return;
-  if (h.firstChild !== doc.root) h.replaceChildren(doc.root);
+  const w = ensureShadow();
+  if (!w) return;
+  if (w.firstChild !== doc.root) w.replaceChildren(doc.root);
   applyDisplay();
   try { doc.root.pauseAnimations(); doc.root.setCurrentTime(ed.animTime); } catch { /* */ }
   const fresh = !doc.undoStack.length && !doc.redoStack.length;
@@ -205,7 +236,7 @@ onBeforeUnmount(() => { ro?.disconnect(); offKeys?.(); ed.viewport = null; });
       <div class="relative flex-1 min-w-0 overflow-hidden bg-pebble-surface">
         <Rulers />
         <div ref="viewport" class="absolute overflow-hidden select-none" data-viewport
-             style="left: 20px; top: 20px; right: 0; bottom: 0; background: var(--studio-canvas-bg, rgb(var(--ui-canvas))); touch-action: none"
+             style="left: 20px; top: 20px; right: 0; bottom: 0; contain: layout paint; background: var(--studio-canvas-bg, rgb(var(--ui-canvas))); touch-action: none"
              :style="{ cursor }"
              @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp"
              @pointerleave="onLeave" @dblclick="onDblClick" @wheel="onWheel" @contextmenu.prevent>
