@@ -178,8 +178,20 @@ export const useDocStore = defineStore('doc', () => {
     return xml;
   }
 
+  /** History XML: like serialize() but keeps `data-studio-locked` so locks survive undo/redo. */
+  function serializeForHistory(): string {
+    const clone = root.value.cloneNode(true) as SVGSVGElement;
+    clone.querySelectorAll('*').forEach((el) => {
+      for (const a of Array.from(el.attributes)) if (a.name.startsWith('data-studio-') && a.name !== 'data-studio-locked') el.removeAttribute(a.name);
+    });
+    for (const a of Array.from(clone.attributes)) if (a.name.startsWith('data-studio-')) clone.removeAttribute(a.name);
+    clone.removeAttribute('style');
+    if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', SVG_NS);
+    return new XMLSerializer().serializeToString(clone);
+  }
+
   function snapshot(label: string): HistoryEntry {
-    return { label, xml: serialize(), selection: selectionPaths() };
+    return { label, xml: serializeForHistory(), selection: selectionPaths() };
   }
 
   function replaceRoot(svg: SVGSVGElement): void {
@@ -254,7 +266,7 @@ export const useDocStore = defineStore('doc', () => {
     redoStack.value = [];
     fileName.value = opts.name || 'Untitled.svg';
     filePath.value = opts.path ?? null;
-    base = { label: opts.label || 'Open', xml: serialize(), selection: [] };
+    base = { label: opts.label || 'Open', xml: serializeForHistory(), selection: [] };
     dirty.value = false;
     rev.value++;
   }
@@ -410,6 +422,31 @@ export const useDocStore = defineStore('doc', () => {
 
   function setStatus(msg: string): void { status.value = msg; }
 
+  // ── Editor additions (additive) ────────────────────────────────────────────
+  /**
+   * Replace the whole document with `text` (XML source view) as ONE undo step.
+   * Throws (document untouched) when the text is not valid SVG.
+   */
+  function applyXml(text: string, label = 'Edit XML'): void {
+    const svg = parseSvg(text);
+    if (!svg.getAttribute('viewBox')) {
+      const w = parseFloat(svg.getAttribute('width') || '') || 800;
+      const h = parseFloat(svg.getAttribute('height') || '') || 800;
+      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    }
+    const paths = selectionPaths();
+    replaceRoot(svg);
+    selection.value = paths.map((p) => atPath(root.value, p)).filter((e): e is Element => !!e && e !== root.value).map((e) => markRaw(e));
+    commit(label);
+  }
+  /** Locked = this element or an ancestor carries data-studio-locked (not selectable on the canvas). */
+  function isLocked(el: Element): boolean {
+    for (let cur: Element | null = el; cur && cur !== root.value; cur = cur.parentElement) if (cur.hasAttribute('data-studio-locked')) return true;
+    return false;
+  }
+  /** Hidden = display="none" on the element itself. */
+  function isHidden(el: Element): boolean { return el.getAttribute('display') === 'none' || (el as SVGElement).style?.display === 'none'; }
+
   return {
     // state
     root, rev, fileName, filePath, dirty, selection, focus, selected, tool, zoom, panX, panY,
@@ -424,6 +461,8 @@ export const useDocStore = defineStore('doc', () => {
     // geometry
     toRootMatrix, bboxOf, selectionBBox, applyRootTransform, viewBox,
     setStatus,
+    // editor additions
+    applyXml, isLocked, isHidden,
   };
 });
 

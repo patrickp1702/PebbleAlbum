@@ -662,7 +662,7 @@ export function buildVignetteOverlay(pi: PageImage, rect?: ChromeRect): Rect | n
 
 /** True for full-page wash decorations that must sit BEHIND photos. */
 function isWashOverlay(id: string, mode?: string): boolean {
-  return mode === 'center_background' || id.includes('wash');
+  return mode === 'center_background' || (!id.startsWith('user_') && id.includes('wash'));
 }
 
 async function placeOverlay(

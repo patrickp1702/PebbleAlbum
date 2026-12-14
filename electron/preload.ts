@@ -116,6 +116,7 @@ const api: PebbleApi = {
   addPhotos: (sourceFolder) => ipcRenderer.invoke('folder:addPhotos', sourceFolder),
   listCustomStickers: () => ipcRenderer.invoke('stickers:list'),
   deleteCustomSticker: (p) => ipcRenderer.invoke('stickers:delete', p),
+  listUserOverlays: () => ipcRenderer.invoke('overlays:listUser'),
 
   // Slideshow music + video export
   listMusic: () => ipcRenderer.invoke('music:list'),

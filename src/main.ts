@@ -11,6 +11,8 @@ import { useAppStore } from './stores/appStore';
 import './style.css';
 import './assets/fonts.css';
 import { ensureFontsLoaded } from './engine/fontLoader';
+import { refreshUserOverlays } from './engine/decoEngine';
+import { useEditorStore } from './stores/editorStore';
 
 // Fabric's WebGL filter helper canvas defaults to 4096² — smaller than a typical
 // 24MP portrait photo (e.g. 3376×6000), whose filtered output would be truncated
@@ -36,3 +38,4 @@ app.mount('#app');
 const store = useAppStore();
 void store.loadRecents();
 void store.loadVersion();
+void refreshUserOverlays().then(() => useEditorStore().requestRender());

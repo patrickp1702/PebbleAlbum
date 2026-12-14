@@ -15,6 +15,7 @@ import { registerAiIpc } from './ipc/ai.ipc';
 import { registerAnalyzeIpc } from './ipc/analyze.ipc';
 import { registerFilesIpc } from './ipc/files.ipc';
 import { registerCutoutIpc } from './ipc/cutout.ipc';
+import { registerOverlaysIpc } from './ipc/overlays.ipc';
 import { registerMusicIpc } from './ipc/music.ipc';
 import { registerFolderDupIpc } from './ipc/folderdup.ipc';
 import { registerEnhanceIpc } from './ipc/enhance.ipc';
@@ -158,6 +159,7 @@ app.whenReady().then(() => {
   registerAnalyzeIpc();
   registerFilesIpc();
   registerCutoutIpc();
+  registerOverlaysIpc();
   registerMusicIpc();
   registerFolderDupIpc();
   registerEnhanceIpc();

@@ -14,7 +14,7 @@ if [ "$PROV" = mock ] && [ ! -f "$S/Documents/Pebble/ai-provider.json" ]; then
 fi
 cd "$REPO"
 HOME="$S" PEBBLE_LIBRARY_DIR="$S/PebbleAlbum" PEBBLE_HOME="${PEBBLE_HOME:-$S/Documents/Pebble}" STUDIO_USER_DATA="$S/userData" STUDIO_DEBUG_PORT="$PORT" \
-  nohup ./node_modules/.bin/electron tools/svg-studio/out/main/index.js > "$S/studio.log" 2>&1 &
+  nohup "$(node -p "require('electron')")" tools/svg-studio/out/main/index.js > "$S/studio.log" 2>&1 &
 echo $! > "$S/studio.pid"
 for i in $(seq 1 40); do curl -s "http://127.0.0.1:$PORT/json" >/dev/null 2>&1 && break; sleep 0.25; done
 echo "SVG Studio pid $(cat "$S/studio.pid") on CDP :$PORT (HOME=$S)"

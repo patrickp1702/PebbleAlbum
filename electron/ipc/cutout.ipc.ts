@@ -9,7 +9,8 @@
  *    `~/PebbleAlbum/stickers/` (PicsArt-style: any cutout can become a reusable
  *    sticker available in every project).
  */
-import { ipcMain, app } from 'electron';
+import { ipcMain } from 'electron';
+import { libraryDir } from '../libraryDir';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -68,7 +69,7 @@ export async function saveEraseMask(sourceFolder: string, imageId: string, dataU
 }
 
 function stickersDir(): string {
-  return path.join(app.getPath('home'), 'PebbleAlbum', 'stickers');
+  return path.join(libraryDir(), 'stickers');
 }
 
 export interface CustomSticker { path: string; name: string; width: number; height: number }

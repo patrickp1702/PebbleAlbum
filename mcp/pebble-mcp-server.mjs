@@ -32,6 +32,7 @@ import * as RF from './render-fidelity.mjs';
 import sharp from 'sharp';
 import { registerEnhanceTools } from './enhance/tools.mjs';
 import { listResults, syncVersions } from './enhance/aiFiles.mjs';
+import * as UO from './user-overlays.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = process.env.PEBBLE_APP_ROOT || path.join(HERE, '..');
@@ -55,6 +56,7 @@ function readJsonSync(p, fallback) {
 const LAYOUTS = readJsonSync(path.join(CONFIG_DIR, 'layouts.json'), []);
 const THEMES = readJsonSync(path.join(CONFIG_DIR, 'themes.json'), []);
 const PATTERNS = (readJsonSync(path.join(CONFIG_DIR, 'patterns.json'), { patterns: [] }).patterns) || [];
+UO.refreshUserOverlays(PATTERNS); // user corners/frames (SVG Studio) — re-scanned on catalog/render calls
 const FONTS = (readJsonSync(path.join(CONFIG_DIR, 'fonts.json'), { fonts: [] }).fonts) || [];
 // Decoration art colour (tintable line-art stickers, frames & corners) — shared with the app.
 const ART = readJsonSync(path.join(CONFIG_DIR, 'artColors.json'), { gold: '#B8934F', goldFamily: [], tintableStickers: [], palette: [] });
@@ -490,6 +492,7 @@ function buildOverlaySvg(proj, page, scale, W, H) {
 // ---- background layers: page/theme bg, procedural patterns, SVG overlays ----------
 const overlayCache = new Map();
 function overlaySource(def) {
+  if (def.user && UO.USER_OVERLAY_SVGS.has(def.id)) return UO.USER_OVERLAY_SVGS.get(def.id);
   const id = safeAssetId(path.basename(String(def.asset || def.id), '.svg'));
   if (!overlayCache.has(id)) { let v = null; try { v = fss.readFileSync(path.join(ASSETS_DIR, 'overlays', `${id}.svg`), 'utf-8'); } catch { /* missing */ } overlayCache.set(id, v); }
   return overlayCache.get(id);
@@ -526,6 +529,7 @@ async function grainLayer(W, H, intensity, seed) {
  * frames, bands) tinted with the theme accent (or the decoration's params.color).
  */
 async function backgroundArtLayers(proj, page, theme, W, H) {
+  UO.refreshUserOverlays(PATTERNS);
   const meta = proj.meta; const layers = [];
   const cs = RF.patternCanvasSize(meta);
   const baseColor = page.backgroundColor || theme?.colors?.background || '#ffffff';
@@ -1452,7 +1456,7 @@ tool('list_catalog', 'List valid ids for a catalog. kind: layouts | themes | pat
         return [txt({ basis, hint: 'Put portrait photos in portrait slots and landscape in landscape slots. Use varied layouts — avoid repeating one layout more than twice in the album.', layouts })];
       }
       case 'themes': return [txt(THEMES.map((t) => ({ id: t.id, name: t.name, accent: t.colors?.accent, artColor: t.colors?.decor ?? null, fonts: t.fonts, proverbCategory: t.proverbCategory })))];
-      case 'patterns': return [txt(PATTERNS.map((p) => ({ id: p.id, label: p.label, type: p.type })))];
+      case 'patterns': UO.refreshUserOverlays(PATTERNS); return [txt(PATTERNS.map((p) => ({ id: p.id, label: p.label, type: p.type })))];
       case 'stickers': return [txt({ stickers: listStickerIds(), tintable: listStickerIds().filter((id) => TINTABLE_STICKERS.has(id)), artPalette: ART.palette, note: 'tintable stickers (gold line art) take color: "theme" | hex (add_sticker / update_decoration); others keep their own colours.' })];
       case 'borderFrames': return [txt(BORDER_FRAMES)];
       case 'filters': return [txt(FILTERS)];
@@ -2610,6 +2614,7 @@ const PATTERN_PARAM_PROPS = {
 tool('add_pattern', 'Add a decorative page pattern (drawn BEHIND the photos). patternId from list_catalog patterns (e.g. bokeh_circles, confetti, floral_corner, scallop_border, triangles_scatter, linen_texture). Optional appearance overrides stored in the decoration\'s `params`: opacity (0..1), color (hex), scale (multiplier), positions (subset array). Returns the decoration id. Adding a pattern that is already on the page updates its params instead of duplicating. Tune later with update_decoration.',
   schema({ ...projProp, ...pageProp, patternId: S.str, ...PATTERN_PARAM_PROPS }, ['project', 'page', 'patternId']),
   async ({ project, page, patternId, opacity, color, finish, scale, positions }) => edit(project, (proj) => {
+    UO.refreshUserOverlays(PATTERNS);
     const def = PATTERNS.find((p) => p.id === patternId);
     if (!def) throw new Error(`Unknown patternId "${patternId}". See list_catalog patterns.`);
     const p = getPage(proj, page);
@@ -2726,6 +2731,7 @@ tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (
       if (a.rotation !== undefined) pos.rotation = a.rotation;
       return [txt(`Updated sticker ${a.decorationId}: ${Math.round(pos.width)}×${Math.round(pos.height)} at (${Math.round(pos.x)}, ${Math.round(pos.y)}), rotation ${pos.rotation}, opacity ${d.opacity}${d.params?.color ? `, colour ${d.params.color}` : TINTABLE_STICKERS.has(d.params?.svg) ? ', colour: theme' : ''}${d.params?.finish === 'flat' ? ' (flat)' : ''}.`)];
     }
+    UO.refreshUserOverlays(PATTERNS);
     const def = PATTERNS.find((x) => x.id === d.renderer);
     if (!def) throw new Error(`Decoration "${a.decorationId}" is not a pattern or sticker.`);
     d.params = applyPatternParams(def, d.params || {}, a);
@@ -2733,7 +2739,7 @@ tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (
   }));
 
 /** The user's global custom-sticker (cutout) library: ~/PebbleAlbum/stickers. */
-function customStickersDir() { return path.join(os.homedir(), 'PebbleAlbum', 'stickers'); }
+function customStickersDir() { return path.join(UO.libraryDir(), 'stickers'); }
 async function listCustomStickerFiles() {
   try { return (await fs.readdir(customStickersDir())).filter((f) => f.toLowerCase().endsWith('.png')); } catch { return []; }
 }

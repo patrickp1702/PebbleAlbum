@@ -36,6 +36,16 @@ export const OVERLAY_SVGS: Record<string, string> = Object.fromEntries(
   }),
 );
 
+/** Ids of the user-made overlays currently registered (so a re-scan can drop removed ones). */
+let userOverlayIds: string[] = [];
+
+/** Replace the registered user overlays (SVG Studio corners/frames) in the runtime overlay map. */
+export function registerUserOverlays(items: { id: string; svg: string }[]): void {
+  for (const id of userOverlayIds) delete OVERLAY_SVGS[id];
+  userOverlayIds = [];
+  for (const it of items) { OVERLAY_SVGS[it.id] = it.svg; userOverlayIds.push(it.id); }
+}
+
 /** Sorted list of available overlay ids (handy for panels / debugging). */
 export const OVERLAY_IDS: string[] = Object.keys(OVERLAY_SVGS).sort();
 

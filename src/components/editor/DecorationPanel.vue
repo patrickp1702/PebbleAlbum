@@ -30,7 +30,7 @@
 import { computed, ref, onMounted, reactive, watch, nextTick } from 'vue';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
-import { PATTERNS } from '@/engine/decoEngine';
+import { PATTERNS, patternsVersion, refreshUserOverlays } from '@/engine/decoEngine';
 import { SHAPE_PRESETS, type ShapePreset } from '@/engine/shapeDecorations';
 import { useHistoryStore } from '@/stores/historyStore';
 import { patternPreview } from '@/engine/decoPreview';
@@ -74,7 +74,7 @@ function thumbOf(s: SvgSticker): string {
   if (s.raster) return rasterThumbs[s.id] ?? '';
   return stickerDataUrl(s.id, s.tintable && artColor.value ? { color: artColor.value } : undefined) ?? '';
 }
-onMounted(() => { void loadCustomStickers(); void loadRasterThumbs(); });
+onMounted(() => { void loadCustomStickers(); void loadRasterThumbs(); void refreshUserOverlays(); });
 
 function addCustomSticker(s: CustomSticker) {
   const page = project.pages[editor.activePageIndex];
@@ -94,12 +94,12 @@ async function removeCustomSticker(s: CustomSticker) {
   try { await window.pebble.deleteCustomSticker(s.path); await loadCustomStickers(); } catch { /* keep list */ }
 }
 const drawable = PATTERNS.filter((p) => p.type === 'canvas_draw');
-const overlays = PATTERNS.filter((p) => p.type === 'svg_overlay' || p.type === 'image_overlay');
+const overlays = computed(() => { void patternsVersion.value; return PATTERNS.filter((p) => p.type === 'svg_overlay' || p.type === 'image_overlay'); });
 // Frames & corners grouped by the optional `group` in patterns.json (fine-line gold art first).
-const OVERLAY_GROUP_ORDER = ['Elegant gold & greenery', 'Classic'];
-const overlayGroups = OVERLAY_GROUP_ORDER
-  .map((name) => ({ name, items: overlays.filter((p) => (p.group ?? 'Classic') === name) }))
-  .filter((g) => g.items.length > 0);
+const OVERLAY_GROUP_ORDER = ['Elegant gold & greenery', 'My corners & frames', 'Classic'];
+const overlayGroups = computed(() => OVERLAY_GROUP_ORDER
+  .map((name) => ({ name, items: overlays.value.filter((p) => (p.group ?? 'Classic') === name) }))
+  .filter((g) => g.items.length > 0));
 
 /** Add a line / shape preset (undoable) and select it so its properties open. */
 const history = useHistoryStore();
@@ -232,7 +232,7 @@ const emojiView = computed(() => [...themeStickers.value, ...GENERAL_STICKERS]
   .map((s, i) => ({ s, i, name: emojiName(s) }))
   .filter((e) => matches(e.name, e.s, 'emoji')));
 const drawableView = computed(() => drawable.filter((p) => matches(p.label, p.id.replace(/_/g, ' '), 'page pattern')));
-const overlayGroupsView = computed(() => overlayGroups
+const overlayGroupsView = computed(() => overlayGroups.value
   .map((g) => ({ name: g.name, id: `grp:overlay:${g.name}`, items: g.items.filter((p) => matches(p.label, p.id.replace(/_/g, ' '), g.name, 'frames corners')) }))
   .filter((g) => g.items.length > 0));
 const overlayCount = computed(() => overlayGroupsView.value.reduce((n, g) => n + g.items.length, 0));
@@ -240,7 +240,7 @@ const overlayCount = computed(() => overlayGroupsView.value.reduce((n, g) => n +
 /** Tintable frames & corners already on this page (each gets a colour dot). */
 const activeArtOverlays = computed(() => (project.pages[editor.activePageIndex]?.decorations ?? [])
   .filter((d) => d.type !== 'sticker' && isTintableDecoration(d)));
-const overlayLabel = (id?: string) => overlays.find((p) => p.id === id)?.label ?? id ?? '';
+const overlayLabel = (id?: string) => overlays.value.find((p) => p.id === id)?.label ?? id ?? '';
 const overlayDot = (d: (typeof activeArtOverlays.value)[number]) => currentArtColor(d, project.theme);
 /** Which on-page overlay has its colour row open (one at a time). */
 const colorOpenId = ref<string | null>(null);

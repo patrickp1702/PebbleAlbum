@@ -230,6 +230,8 @@ export interface PebbleApi {
   addPhotos: (sourceFolder: string) => Promise<ImageRecord[]>;
   listCustomStickers: () => Promise<CustomSticker[]>;
   deleteCustomSticker: (path: string) => Promise<void>;
+  /** User-made corners/frames from <library>/corners + <library>/frames (sanitised SVGs; SVG Studio output). */
+  listUserOverlays: () => Promise<UserOverlay[]>;
 
   // Slideshow music + video export
   /** Bundled default tracks + the user's ~/PebbleAlbum/music library. */
@@ -565,6 +567,9 @@ export interface DupReport {
 
 /** A saved cutout PNG inside the album's source folder (cutouts/…). */
 export interface CutoutSaveResult { absolutePath: string; relativePath: string; width: number; height: number }
+
+/** A user-made corner / frame SVG from the art library (ids user_corner_<stem> / user_frame_<stem>). */
+export interface UserOverlay { id: string; kind: 'corner' | 'frame'; label: string; svg: string; goldArt: boolean }
 
 /** A PNG in the user's global "My Stickers" library (~/PebbleAlbum/stickers). */
 export interface CustomSticker { path: string; name: string; width: number; height: number }

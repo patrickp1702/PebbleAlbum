@@ -1,0 +1,240 @@
+/**
+ * ai.ts — AI generation for SVG Studio, through the SAME provider setup as Pebble's
+ * AI Enhance (PEBBLE_HOME/ai-provider.json + mcp-servers.json, read-only). Reuses
+ * Pebble's modules by import: providerConfig.mjs (settings), providers.mjs (adapters).
+ *
+ * Image models here are "edit" models: they take an input image. We send a blank white
+ * 1024×1024 canvas and ask the model to draw on it. Offline/mock: a bundled sample PNG
+ * goes through Pebble's mock provider instead (so the whole pipeline is exercised).
+ *
+ * Results are PNGs in <userData>/svg-studio/work/<id>.png — never inside an album.
+ * Secrets: no key / MCP env value is ever logged, returned or shown (labels are built
+ * from provider kind + model/tool names; errors are scrubbed).
+ */
+import { app, dialog } from 'electron';
+import { promises as fs, existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+import { readProviderConfig, normalizeProviderConfig, PROVIDER_DEFAULTS, providerConfigPath } from '../../../mcp/enhance/providerConfig';
+import { generateImage } from '../../../mcp/enhance/providers';
+import { presetForTool } from '../../../mcp/enhance/mcpClient';
+import type { AiProviderConfig } from '../../../src/types/ipc.types';
+import type { ArtKind, ArtStyle, GenerateArtRequest, SourceImage, StudioProviderInfo } from '../shared/ipc';
+import { mainWindow } from './state';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+export function pebbleHome(): string {
+  return process.env.PEBBLE_HOME || path.join(os.homedir(), 'Documents', 'Pebble');
+}
+export function studioDir(...parts: string[]): string {
+  return path.join(app.getPath('userData'), 'svg-studio', ...parts);
+}
+export function workDir(): string { return studioDir('work'); }
+
+/** Bundled resources: out/main → ../../resources (built and dev), or the source tree. */
+export function resourcePath(name: string): string {
+  const candidates = [
+    path.resolve(here, '../../resources', name),
+    path.resolve(here, '../resources', name),
+    path.resolve(process.cwd(), 'tools/svg-studio/resources', name),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? candidates[0];
+}
+
+export function sendStatus(msg: string): void {
+  mainWindow()?.webContents.send('studio:status', msg);
+}
+
+// ── Secrets hygiene ──────────────────────────────────────────────────────────
+let knownSecrets: string[] = [];
+function rememberSecrets(cfg: AiProviderConfig | null): void {
+  knownSecrets = [];
+  if (cfg?.apiKey && cfg.apiKey.length >= 4) knownSecrets.push(cfg.apiKey);
+}
+export function scrub(msg: unknown): string {
+  let s = String((msg as Error)?.message ?? msg ?? '');
+  for (const k of knownSecrets) s = s.split(k).join('[key]');
+  return s
+    .replace(/(Bearer\s+)[A-Za-z0-9._\-]+/gi, '$1[key]')
+    .replace(/\b(sk-|AIza)[A-Za-z0-9*._\-]{4,}/g, '$1[key]')
+    .replace(/([?&](key|api_key|token)=)[^&\s]+/gi, '$1[key]')
+    .slice(0, 600);
+}
+
+// ── Provider info ────────────────────────────────────────────────────────────
+function labelOf(cfg: AiProviderConfig): string {
+  if (cfg.provider === 'mcp') {
+    const server = cfg.mcp?.server || 'MCP';
+    const tool = cfg.mcp?.tool || '?';
+    const srv = presetForTool(tool)?.label || `MCP ${server}`;
+    return `${srv} · ${tool}`;
+  }
+  if (cfg.provider === 'mock') return 'Mock (offline test)';
+  const d = PROVIDER_DEFAULTS[cfg.provider];
+  return `${d?.label || cfg.provider}${cfg.model ? ` · ${cfg.model}` : ''}`;
+}
+
+/** The API-key provider kept alongside an active MCP provider, if it is complete. */
+function apiFallback(cfg: AiProviderConfig): AiProviderConfig | null {
+  if (cfg.provider !== 'mcp' || !cfg.apiProvider || cfg.apiProvider === 'mock') return null;
+  try {
+    return normalizeProviderConfig({ provider: cfg.apiProvider, apiKey: cfg.apiKey, model: cfg.model, baseUrl: cfg.baseUrl, size: cfg.size, quality: cfg.quality });
+  } catch { return null; }
+}
+
+async function loadConfig(): Promise<AiProviderConfig | null> {
+  const cfg = await readProviderConfig(pebbleHome());
+  rememberSecrets(cfg);
+  return cfg;
+}
+
+export async function providerInfo(): Promise<StudioProviderInfo> {
+  const home = pebbleHome();
+  const file = providerConfigPath(home);
+  let cfg: AiProviderConfig | null = null;
+  try { cfg = await loadConfig(); } catch (e) {
+    return { configured: false, provider: null, label: `Settings unreadable: ${scrub(e)}`, model: null, fallbacks: [], file };
+  }
+  if (!cfg) return { configured: false, provider: null, label: 'No AI provider set up (Pebble → AI Enhance → Image API)', model: null, fallbacks: [], file };
+  const fb = apiFallback(cfg);
+  return {
+    configured: true,
+    provider: cfg.provider,
+    label: labelOf(cfg),
+    model: cfg.provider === 'mcp' ? cfg.mcp?.tool || null : cfg.model || null,
+    mcpServer: cfg.provider === 'mcp' ? cfg.mcp?.server || null : null,
+    mcpTool: cfg.provider === 'mcp' ? cfg.mcp?.tool || null : null,
+    fallbacks: fb ? [labelOf(fb)] : [],
+    file,
+  };
+}
+
+// ── Prompts ──────────────────────────────────────────────────────────────────
+const KIND_TEXT: Record<ArtKind, string> = {
+  sticker: 'a single decorative symbol / sticker motif, centred, as one compact shape with a clear silhouette',
+  corner: 'a decorative corner ornament for the TOP-LEFT corner of a page: the ornament hugs the top edge and the left edge and grows out of the top-left corner, sweeping right along the top and down along the left side; the rest of the canvas (centre, right and bottom) stays completely empty',
+  // We assemble the frame ourselves (vectorize: frameSource 'corner'): ask for ONE corner piece.
+  frame: 'ONE ornamental corner piece for the TOP-LEFT corner of a photo frame, designed to be mirrored into the four corners of the frame: the ornament hugs the top edge and the left edge and grows out of the top-left corner, sweeping right along the top and down along the left side, with ends that taper off gracefully so a thin border line can continue from them; the rest of the canvas (centre, right and bottom) stays completely empty',
+  sketch: 'a hand-drawn line-art sketch illustration, centred',
+};
+const STYLE_TEXT: Record<ArtStyle, string> = {
+  gold: 'single-colour dark ink line art on pure white, elegant fine lines of even weight, no shading, no fills, no gradients, no text (it will be turned into gold foil later)',
+  line: 'clean single-colour black line art on pure white, smooth confident strokes of even weight, no shading, no hatching, no text',
+  flat: 'flat vector illustration, a few solid colours, no gradients, no shadows, no texture, clean outlines, pure white background',
+};
+
+export function buildPrompt(userPrompt: string, kind: ArtKind, style: ArtStyle): string {
+  const subject = String(userPrompt || '').trim().slice(0, 1500);
+  return [
+    `Draw on this blank white canvas: ${KIND_TEXT[kind]}.`,
+    subject ? `Subject: ${subject}.` : '',
+    `Style: ${STYLE_TEXT[style]}.`,
+    'Requirements: pure white background (#FFFFFF) everywhere outside the art, no text, no letters, no watermark, no signature, no border unless asked,',
+    `${kind === 'corner' || kind === 'frame' ? 'anchored in the top-left corner' : 'centred'} with a generous empty margin, crisp sharp edges, high contrast, suitable for vector tracing.`,
+  ].filter(Boolean).join(' ');
+}
+
+// ── Work images ──────────────────────────────────────────────────────────────
+const ID_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/i;
+function newId(prefix: string): string {
+  return `${prefix}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+/** Absolute path of a work image by id (ids are validated: no path tricks). */
+export function sourcePathOf(id: string): string {
+  if (!ID_RE.test(id)) throw new Error('Bad image id.');
+  return path.join(workDir(), `${id}.png`);
+}
+
+async function preview(buf: Buffer): Promise<string> {
+  const png = await sharp(buf).resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+  return `data:image/png;base64,${png.toString('base64')}`;
+}
+
+async function storeWorkImage(buf: Buffer, id: string, meta: Omit<SourceImage, 'id' | 'path' | 'dataUrl' | 'width' | 'height'>): Promise<SourceImage> {
+  await fs.mkdir(workDir(), { recursive: true });
+  const png = await sharp(buf).rotate().resize({ width: 4096, height: 4096, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+  const file = sourcePathOf(id);
+  await fs.writeFile(file, png);
+  const m = await sharp(png).metadata();
+  return { id, path: file, dataUrl: await preview(png), width: m.width || 0, height: m.height || 0, ...meta };
+}
+
+let blankCanvas: Buffer | null = null;
+async function blank(): Promise<Buffer> {
+  if (!blankCanvas) blankCanvas = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  return blankCanvas;
+}
+
+const MOCK_CFG = { provider: 'mock', apiKey: '', model: 'mock' } as AiProviderConfig;
+
+export async function generate(req: GenerateArtRequest): Promise<SourceImage> {
+  const kind: ArtKind = (['sticker', 'corner', 'frame', 'sketch'] as const).includes(req.kind) ? req.kind : 'sticker';
+  const style: ArtStyle = (['gold', 'line', 'flat'] as const).includes(req.style) ? req.style : 'line';
+  const prompt = buildPrompt(req.prompt, kind, style);
+  const home = pebbleHome();
+  let cfg: AiProviderConfig | null = null;
+  if (!req.mock) {
+    try { cfg = await loadConfig(); } catch (e) { throw new Error(scrub(e)); }
+  }
+  const useMock = req.mock || cfg?.provider === 'mock';
+  if (useMock) {
+    const sample = resourcePath(style === 'flat' && kind !== 'sketch' ? 'sample-color.png' : 'sample-line.png');
+    sendStatus('Mock provider (offline): using the bundled sample image…');
+    const r = await generateImage(MOCK_CFG, { image: await fs.readFile(sample), mime: 'image/png', prompt }, { home });
+    sendStatus('Done (mock).');
+    return storeWorkImage(r.buffer, newId('mock'), { model: 'mock', prompt, note: r.note, kind, style });
+  }
+  if (!cfg) throw new Error('No AI provider is set up. In Pebble open AI Enhance → Image API (or use "Try sample").');
+
+  const chain: AiProviderConfig[] = [cfg];
+  const fb = apiFallback(cfg);
+  if (fb) chain.push(fb);
+  const errors: string[] = [];
+  const image = await blank();
+  for (let i = 0; i < chain.length; i++) {
+    const c = chain[i];
+    const label = labelOf(c);
+    sendStatus(i === 0 ? `Generating with ${label}…` : `Trying the fallback: ${label}…`);
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const r = await generateImage(c, { image, mime: 'image/png', prompt }, { home, onStatus: (m) => sendStatus(scrub(m)) });
+      sendStatus('Done.');
+      const note = [r.note, i > 0 ? `fallback after: ${errors.join(' | ')}` : ''].filter(Boolean).join(' · ') || undefined;
+      // eslint-disable-next-line no-await-in-loop
+      return await storeWorkImage(r.buffer, newId('gen'), { model: label, prompt, note: note ? scrub(note) : undefined, kind, style });
+    } catch (e) {
+      const msg = scrub(e);
+      errors.push(`${label}: ${msg}`);
+      sendStatus(`${label} failed: ${msg}`);
+    }
+  }
+  throw new Error(errors.join('\n'));
+}
+
+export async function importImage(): Promise<SourceImage | null> {
+  const w = mainWindow();
+  const opts: Electron.OpenDialogOptions = {
+    title: 'Import an image to vectorise',
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+  };
+  const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts);
+  if (r.canceled || !r.filePaths[0]) return null;
+  const file = r.filePaths[0];
+  const buf = await fs.readFile(file);
+  return storeWorkImage(buf, newId('import'), { model: 'imported', note: path.basename(file) });
+}
+
+export async function sampleImage(which: 'line' | 'color'): Promise<SourceImage> {
+  const w = which === 'color' ? 'color' : 'line';
+  const buf = await fs.readFile(resourcePath(`sample-${w}.png`));
+  return storeWorkImage(buf, `sample-${w}`, {
+    model: 'sample',
+    note: w === 'line' ? 'Bundled sample: rose corner line art' : 'Bundled sample: flat-colour balloons',
+    kind: w === 'line' ? 'corner' : 'sticker',
+    style: w === 'line' ? 'gold' : 'flat',
+  });
+}

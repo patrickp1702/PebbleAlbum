@@ -1,2 +1,45 @@
-/** STUB — replaced by the AI/files agent: registers every handler in shared/ipc.ts CH. */
-export function registerStudioIpc(): void { /* stub */ }
+/**
+ * ipc.ts — registers every handler of the StudioApi contract (shared/ipc.ts CH).
+ * Errors thrown here reach the renderer as rejected promises (messages are scrubbed of
+ * secrets by the AI layer; file paths are the user's own).
+ */
+import { ipcMain, shell } from 'electron';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { CH, type AddToPebbleRequest, type ExportRasterRequest, type GenerateArtRequest, type PebbleTarget, type TraceRequest } from '../shared/ipc';
+import { generate, importImage, providerInfo, sampleImage, scrub, sendStatus, sourcePathOf } from './ai';
+import { exportRaster, libraryDelete, libraryList, librarySave, openSvg, saveSvg } from './files';
+import { addToPebble, listPebble } from './pebble';
+import { sanitizeSvg } from './sanitize';
+import { setDocState } from './state';
+import { traceImage } from './vectorize/service';
+
+/** Wrap a handler so its error message is scrubbed and readable (no "Error invoking remote method" noise). */
+function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => Promise<R> | R): void {
+  ipcMain.handle(channel, async (_e, ...args) => {
+    try { return await fn(...(args as A)); } catch (e) { throw new Error(scrub(e)); }
+  });
+}
+
+export function registerStudioIpc(): void {
+  handle(CH.providerInfo, () => providerInfo());
+  handle(CH.generate, (req: GenerateArtRequest) => generate(req));
+  handle(CH.importImage, () => importImage());
+  handle(CH.sampleImage, (which: 'line' | 'color') => sampleImage(which));
+  handle(CH.trace, async (req: TraceRequest) => {
+    const sourcePath = sourcePathOf(req.sourceId);
+    if (!existsSync(sourcePath)) throw new Error('The source image is gone (generate or import it again).');
+    return traceImage({ sourcePath, kind: req.kind, options: req.options }, (m) => sendStatus(m));
+  });
+  handle(CH.sanitize, (svg: string) => sanitizeSvg(svg));
+  handle(CH.openSvg, () => openSvg());
+  handle(CH.saveSvg, (svg: string, name: string, p?: string | null) => saveSvg(svg, name, p));
+  handle(CH.exportRaster, (req: ExportRasterRequest) => exportRaster(req));
+  handle(CH.addToPebble, (req: AddToPebbleRequest) => addToPebble(req));
+  handle(CH.listPebble, (target: PebbleTarget) => listPebble(target));
+  handle(CH.revealPath, (p: string) => { if (typeof p === 'string' && path.isAbsolute(p)) shell.showItemInFolder(p); });
+  handle(CH.libraryList, () => libraryList());
+  handle(CH.librarySave, (name: string, svg: string) => librarySave(name, svg));
+  handle(CH.libraryDelete, (id: string) => libraryDelete(id));
+  ipcMain.on(CH.setDirty, (_e, dirty: boolean, title: string) => setDocState(!!dirty, String(title || '')));
+}

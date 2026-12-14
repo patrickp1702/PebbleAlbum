@@ -8,6 +8,8 @@
  * Colour tokens like "theme.accent" are resolved against the active theme
  * before a renderer runs.
  */
+import { ref } from 'vue';
+import { registerUserOverlays } from '@/config/overlays';
 import patternsData from '@/config/patterns.json';
 import type { Theme } from '@shared/theme.types';
 
@@ -48,9 +50,45 @@ interface PatternDef {
   bandFactor?: number;
   /** Rotate the `bottom` band 180° so the art mirrors the top band (grows up from the edge). */
   flipBottom?: boolean;
+  /** User-made art from the library (SVG Studio): registered at runtime, id user_corner_* / user_frame_*. */
+  user?: boolean;
 }
 
 export const PATTERNS = (patternsData as { patterns: PatternDef[] }).patterns;
+
+/**
+ * Replace the user corners/frames (SVG Studio output) in the live catalog — PATTERNS is mutated
+ * in place so existing references stay valid; `patternsVersion` bumps so pickers can react.
+ */
+export const patternsVersion = ref(0);
+export function registerUserPatterns(items: { id: string; label: string; kind: 'corner' | 'frame'; goldArt: boolean }[]): void {
+  for (let i = PATTERNS.length - 1; i >= 0; i -= 1) if (PATTERNS[i].user) PATTERNS.splice(i, 1);
+  for (const it of items) {
+    if (PATTERNS.some((p) => p.id === it.id)) continue;
+    const base: PatternDef = {
+      id: it.id, label: it.label, type: 'svg_overlay', group: 'My corners & frames',
+      tint: false, recolor: it.goldArt ? 'gold' : undefined, opacity: 1, user: true,
+    };
+    PATTERNS.push(it.kind === 'corner'
+      ? { ...base, positions: ['top-left', 'top-right', 'bottom-left', 'bottom-right'], scaleFactor: 0.24 }
+      : { ...base, mode: 'full_frame' });
+  }
+  patternsVersion.value += 1;
+}
+
+let userOverlaySig = '';
+/** Re-scan <library>/corners + /frames (cheap) and register them; no-op when nothing changed. */
+export async function refreshUserOverlays(): Promise<void> {
+  try {
+    const list = await window.pebble?.listUserOverlays?.();
+    if (!list) return;
+    const sig = JSON.stringify(list.map((o) => [o.id, o.label, o.goldArt, o.svg.length, o.svg.slice(0, 64), o.svg.slice(-64)]));
+    if (sig === userOverlaySig) return;
+    userOverlaySig = sig;
+    registerUserOverlays(list);
+    registerUserPatterns(list);
+  } catch { /* library unreadable: keep what we have */ }
+}
 
 export function getPattern(id: string): PatternDef | undefined {
   return PATTERNS.find((p) => p.id === id);

@@ -442,7 +442,7 @@ export function patternDocument(bodies, cw, ch, W, H) {
 // ============================================================================
 // svg_overlay placement (port of buildSvgBackgroundObjects / buildSvgOverlayObjects)
 // ============================================================================
-export function isWashOverlay(id, mode) { return mode === 'center_background' || String(id).includes('wash'); }
+export function isWashOverlay(id, mode) { return mode === 'center_background' || (!String(id).startsWith('user_') && String(id).includes('wash')); }
 
 /**
  * Where an svg_overlay pattern's art goes, in album px. Each entry:

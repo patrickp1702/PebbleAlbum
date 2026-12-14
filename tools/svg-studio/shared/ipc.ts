@@ -82,12 +82,31 @@ export interface TraceOptions {
   solidColor: string;
   /** Frames: keep this fraction (0..0.9) of the centre transparent (a clean window). 0 = off. */
   frameWindow: number;
-  /** Frames: rebuild all four corners by mirroring the top-left quarter. */
+  /** Frames, frameSource 'quarter': rebuild all four corners by mirroring the top-left quarter. */
   mirrorCorners: boolean;
   /** Trace dark-on-light (false) or light-on-dark (true) in line mode. */
   invert: boolean;
   /** Long side in px used for tracing (source resolution capped here). 512..4096. */
   maxSize: number;
+  /**
+   * Background 'auto' only: also clear enclosed background-coloured areas the border
+   * flood cannot reach (gaps between strings, inside rings). Optional; default true.
+   * Turn off for art with large white fills.
+   */
+  clearHoles?: boolean;
+  /**
+   * Frames (kind 'frame') only. 'corner' = the image is ONE top-left corner ornament: it is
+   * trimmed and placed, with mirrored copies, at the four corners of a transparent canvas of
+   * `frameAspect` (symmetric by construction). 'quarter' = the image is a whole frame: mirror
+   * its top-left quarter (`mirrorCorners`) and clear `frameWindow`. Optional; absent = 'quarter'.
+   */
+  frameSource?: 'corner' | 'quarter';
+  /** Frames, 'corner': canvas width / height (1.5 = 3:2 landscape). Default 1.5. */
+  frameAspect?: number;
+  /** Frames, 'corner': corner art size as a fraction of the frame's SHORT side (0.15..0.5). Default 0.42. */
+  frameCornerSize?: number;
+  /** Frames, 'corner': a thin inner hairline rectangle linking the four corners. */
+  frameBorder?: boolean;
 }
 
 export interface TraceRequest {
@@ -222,9 +241,10 @@ export function defaultTraceOptions(kind: ArtKind, style: ArtStyle): TraceOption
     background: 'auto',
     recolor: style === 'gold' ? 'gold' : 'none',
     solidColor: '#2b2b2b',
-    frameWindow: kind === 'frame' ? 0.62 : 0,
+    frameWindow: 0,
     mirrorCorners: kind === 'frame',
     invert: false,
     maxSize: 2048,
+    ...(kind === 'frame' ? { frameSource: 'corner' as const, frameAspect: 1.5, frameCornerSize: 0.42, frameBorder: style !== 'flat' } : {}),
   };
 }
