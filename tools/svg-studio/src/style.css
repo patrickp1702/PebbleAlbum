@@ -1,0 +1,8 @@
+/* SVG Studio — Pebble's design tokens + the tool's own small additions. */
+@import '../../../src/style.css';
+
+html, body, #app { height: 100%; margin: 0; overflow: hidden; }
+body { background: rgb(var(--ui-canvas)); color: rgb(var(--ui-text)); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 13px; user-select: none; }
+input, textarea, select { user-select: text; }
+.studio-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.studio-scroll::-webkit-scrollbar-thumb { background: rgb(var(--ui-border-strong) / 0.6); border-radius: 4px; }
