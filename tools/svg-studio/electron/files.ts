@@ -40,6 +40,11 @@ export async function openSvgFile(file: string): Promise<OpenedSvg> {
   const st = await fs.stat(file);
   if (st.size > MAX_SVG_BYTES) throw new Error('That SVG is larger than 50 MB.');
   const raw = await fs.readFile(file, 'utf8');
+  return { path: file, ...svgFromText(raw, path.basename(file)) };
+}
+
+/** Sanitise SVG text and say what the safety pass removed that the user may notice. */
+export function svgFromText(raw: string, name: string): { name: string; svg: string; note?: string } {
   const svg = sanitizeSvg(raw);
   const images = (t: string) => (t.match(/<(\w+:)?image\b[^>]*\bhref\s*=/gi) || []).length;
   const external = (t: string) => (t.match(/\bhref\s*=\s*["']\s*(?!#)[^"']/gi) || []).length;
@@ -49,7 +54,7 @@ export async function openSvgFile(file: string): Promise<OpenedSvg> {
     lost > 0 ? `${lost} embedded image${lost === 1 ? '' : 's'} removed (only PNG/JPEG/GIF/WebP data images are kept)` : '',
     lostLinks > 0 ? `${lostLinks} external link${lostLinks === 1 ? '' : 's'} removed` : '',
   ].filter(Boolean);
-  return { path: file, name: path.basename(file), svg, ...(parts.length ? { note: `Safety pass: ${parts.join('; ')}.` } : {}) };
+  return { name, svg, ...(parts.length ? { note: `Safety pass: ${parts.join('; ')}.` } : {}) };
 }
 
 export async function saveSvg(svg: string, suggestedName: string, target?: string | null): Promise<SavedFile | null> {

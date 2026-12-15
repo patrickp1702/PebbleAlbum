@@ -205,6 +205,14 @@ export interface StudioSession {
   note?: string;
 }
 
+/**
+ * Result of Upload image (dialog, drop or pasted file): a raster to vectorise in the chat
+ * (the same trace card as an AI image), or an SVG to use as is (sanitised).
+ */
+export type UploadedImage =
+  | { kind: 'image'; name: string; source: SourceImage }
+  | { kind: 'svg'; name: string; svg: string; note?: string };
+
 /** Result of File › Open: an SVG, or a saved project (.svgstudio). */
 export type OpenedFile =
   | ({ kind: 'svg' } & OpenedSvg)
@@ -225,7 +233,7 @@ export interface LibraryItem { id: string; name: string; svg: string; savedAt: s
 
 /** Commands sent from the native menu to the renderer (`studio:menu`). */
 export type MenuCommand =
-  | 'new' | 'open' | 'save' | 'saveAs' | 'closeTab' | 'reopenTab' | 'nextTab' | 'prevTab' | 'exportSvg' | 'exportPng' | 'exportJpeg' | 'addToPebble'
+  | 'new' | 'open' | 'upload' | 'save' | 'saveAs' | 'closeTab' | 'reopenTab' | 'nextTab' | 'prevTab' | 'exportSvg' | 'exportPng' | 'exportJpeg' | 'addToPebble'
   | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'selectAll'
   | 'group' | 'ungroup' | 'zoomIn' | 'zoomOut' | 'zoomFit' | 'zoom100' | 'toggleXml' | 'toggleChat';
 
@@ -236,7 +244,10 @@ export interface StudioApi {
   generate(req: GenerateArtRequest): Promise<SourceImage>;
   /** Progress lines while generating/tracing. Returns an unsubscribe function. */
   onStatus(cb: (msg: string) => void): () => void;
-  importImage(): Promise<SourceImage | null>;
+  /** Upload dialog: PNG/JPEG/WebP/GIF/TIFF/AVIF (→ traced in the chat) or SVG (→ used as is). */
+  uploadImage(): Promise<UploadedImage | null>;
+  /** The same for a file dropped on the window or pasted (its bytes; ≤ 50 MB). */
+  uploadImageData(name: string, data: Uint8Array): Promise<UploadedImage>;
   /** The bundled sample PNG ('line' = gold rose corner line art, 'color' = a flat multi-colour sticker). */
   sampleImage(which: 'line' | 'color'): Promise<SourceImage>;
   trace(req: TraceRequest): Promise<TraceResult>;
@@ -273,7 +284,8 @@ export const CH = {
   providerInfo: 'studio:providerInfo',
   generate: 'studio:generate',
   status: 'studio:status',
-  importImage: 'studio:importImage',
+  uploadImage: 'studio:uploadImage',
+  uploadImageData: 'studio:uploadImageData',
   sampleImage: 'studio:sampleImage',
   trace: 'studio:trace',
   sanitize: 'studio:sanitize',

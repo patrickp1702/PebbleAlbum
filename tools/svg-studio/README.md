@@ -39,6 +39,17 @@ npm run svg-studio          # run the built app
   ⌘O opens `.svg` files too. Opening a project is treated as untrusted input: the drawing is
   sanitised, the chat reduced to plain fields, images re-encoded.
 
+## Upload an image
+
+**⌘U**, the upload button in the header or the chat, or **drop files anywhere on the window**:
+
+- **PNG, JPEG, WebP, GIF, TIFF, AVIF** → a card in the tab's chat, exactly like an AI image:
+  it is traced to SVG at once (the composer's kind + style chips set the defaults; tune with
+  *Vectorise*), then *Open in editor* or *Add to Pebble*.
+- **SVG / SVGZ** → used as is (sanitised): in an empty tab it becomes the drawing, otherwise it is
+  added as one group (a tiny icon is scaled up to half the artboard).
+- Files up to 50 MB; several dropped files are handled in order. (A pasted PNG stays an `<image>`.)
+
 ## Editing tips
 
 - **Make part of a path its own element:** Node tool (A) → click the path, then drag a rectangle or a

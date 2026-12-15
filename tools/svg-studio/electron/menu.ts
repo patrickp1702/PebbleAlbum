@@ -36,6 +36,7 @@ export function buildMenu(): void {
     submenu: [
       item('New Tab', 'new', 'CmdOrCtrl+N'),
       item('Open…', 'open', 'CmdOrCtrl+O'),
+      item('Upload Image…', 'upload', 'CmdOrCtrl+U'),
       { type: 'separator' },
       item('Save Project', 'save', 'CmdOrCtrl+S'),
       item('Save Project As…', 'saveAs', 'Shift+CmdOrCtrl+S'),

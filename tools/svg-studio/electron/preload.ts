@@ -13,7 +13,8 @@ const api: StudioApi = {
     ipcRenderer.on(CH.status, h);
     return () => { ipcRenderer.removeListener(CH.status, h); };
   },
-  importImage: () => ipcRenderer.invoke(CH.importImage),
+  uploadImage: () => ipcRenderer.invoke(CH.uploadImage),
+  uploadImageData: (name, data) => ipcRenderer.invoke(CH.uploadImageData, name, data),
   sampleImage: (which) => ipcRenderer.invoke(CH.sampleImage, which),
   trace: (req) => ipcRenderer.invoke(CH.trace, req),
   sanitize: (svg) => ipcRenderer.invoke(CH.sanitize, svg),

@@ -7,9 +7,10 @@ import { app, ipcMain, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { CH, type StudioSession, type TabSnapshot, type AddToPebbleRequest, type ExportRasterRequest, type GenerateArtRequest, type PebbleTarget, type TraceRequest } from '../shared/ipc';
-import { generate, importImage, providerInfo, sampleImage, scrub, sendStatus, sourcePathOf } from './ai';
+import { generate, providerInfo, sampleImage, scrub, sendStatus, sourcePathOf } from './ai';
 import { exportRaster, libraryDelete, libraryList, librarySave, openSvg, saveSvg } from './files';
 import { addToPebble, listPebble, pebbleLibraryRoot } from './pebble';
+import { uploadImage, uploadImageData } from './upload';
 import { isInside, isKnownPath } from './paths';
 import { sanitizeSvg } from './sanitize';
 import { openFile, saveProject, sessionLoad, sessionSave, sessionSaveSync, sourcePreview } from './session';
@@ -26,7 +27,8 @@ function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => Pro
 export function registerStudioIpc(): void {
   handle(CH.providerInfo, () => providerInfo());
   handle(CH.generate, (req: GenerateArtRequest) => generate(req));
-  handle(CH.importImage, () => importImage());
+  handle(CH.uploadImage, () => uploadImage());
+  handle(CH.uploadImageData, (name: string, data: Uint8Array) => uploadImageData(name, data));
   handle(CH.sampleImage, (which: 'line' | 'color') => sampleImage(which));
   handle(CH.trace, async (req: TraceRequest) => {
     const sourcePath = sourcePathOf(req.sourceId);

@@ -55,13 +55,18 @@ function scopeCss(g: Element, defsLike: Element[]): void {
   }
 }
 
-export async function pasteSvgDocument(text: string): Promise<boolean> {
+/**
+ * `from` names an uploaded file (status + undo label say "Upload rose.svg" instead of "Paste").
+ * Returns how it was placed: 'drawing' (it became the document), 'group', or null (nothing usable).
+ */
+export async function pasteSvgDocument(text: string, from?: string): Promise<'drawing' | 'group' | null> {
+  const what = from ? `Upload ${from}` : 'Paste SVG';
   const doc = useDocStore();
   let clean: string;
-  try { clean = await studio.sanitize(text); } catch (e) { doc.setStatus(`Paste: ${(e as Error).message}`); return false; }
+  try { clean = await studio.sanitize(text); } catch (e) { doc.setStatus(`${what}: ${(e as Error).message}`); return null; }
   if (!/xmlns=/.test(clean.slice(0, clean.indexOf('>')))) clean = clean.replace(/<svg/i, `<svg xmlns="${SVG_NS}"`);
   let svg: SVGSVGElement;
-  try { svg = parseSvg(clean); } catch (e) { doc.setStatus(`Paste: ${(e as Error).message}`); return false; }
+  try { svg = parseSvg(clean); } catch (e) { doc.setStatus(`${what}: ${(e as Error).message}`); return null; }
 
   const vbAttr = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
   const w0 = len(svg.getAttribute('width')), h0 = len(svg.getAttribute('height'));
@@ -73,10 +78,10 @@ export async function pasteSvgDocument(text: string): Promise<boolean> {
   const empty = !Array.from(doc.root.children).some((c) => isGraphic(c));
   if (empty) {
     if (!svg.getAttribute('viewBox')) svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
-    doc.applyXml(new XMLSerializer().serializeToString(svg), 'Paste SVG');
+    doc.applyXml(new XMLSerializer().serializeToString(svg), what);
     fitView();
-    doc.setStatus('Pasted the SVG as the drawing');
-    return true;
+    doc.setStatus(from ? `Opened ${from} as the drawing` : 'Pasted the SVG as the drawing');
+    return 'drawing';
   }
 
   const graphics: Element[] = [];
@@ -86,12 +91,14 @@ export async function pasteSvgDocument(text: string): Promise<boolean> {
     else if (DEFS_LIKE.has(c.localName)) defsLike.push(c);
     else if (isGraphic(c)) graphics.push(c);
   }
-  if (!graphics.length) { doc.setStatus('The pasted SVG has nothing to draw'); return false; }
+  if (!graphics.length) { doc.setStatus(from ? `${from} has nothing to draw` : 'The pasted SVG has nothing to draw'); return null; }
 
   // Scale: the pasted SVG's own size, shrunk to fit 80 % of the artboard if it is bigger.
   const art = doc.viewBox();
   let s = Math.min((w0 || vb.w) / vb.w, (h0 || vb.h) / vb.h);
   if (vb.w * s > art.width * 0.9 || vb.h * s > art.height * 0.9) s *= Math.min((art.width * 0.8) / (vb.w * s), (art.height * 0.8) / (vb.h * s));
+  // An uploaded file that would be tiny (e.g. a 24 px icon on a 1200 px drawing) is scaled up to half the artboard.
+  else if (from && Math.max(vb.w * s / art.width, vb.h * s / art.height) < 0.15) s *= Math.min((art.width * 0.5) / (vb.w * s), (art.height * 0.5) / (vb.h * s));
   const cx = art.x + art.width / 2, cy = art.y + art.height / 2;
   const tx = cx - (vb.x + vb.w / 2) * s, ty = cy - (vb.y + vb.h / 2) * s;
   const r = (n: number) => Math.round(n * 1e4) / 1e4;
@@ -110,7 +117,7 @@ export async function pasteSvgDocument(text: string): Promise<boolean> {
   if (defsLike.length) { const d = doc.defs(); for (const x of defsLike) d.appendChild(x); }
   doc.insert(g, null, null, { commit: false });
   doc.select(markRaw(g));
-  doc.commit('Paste SVG');
-  doc.setStatus(`Pasted the SVG (${graphics.length} element${graphics.length === 1 ? '' : 's'}) as a group — ⇧⌘G ungroups it`);
-  return true;
+  doc.commit(what);
+  doc.setStatus(`${from ? `Added ${from}` : 'Pasted the SVG'} (${graphics.length} element${graphics.length === 1 ? '' : 's'}) as a group — ⇧⌘G ungroups it`);
+  return 'group';
 }

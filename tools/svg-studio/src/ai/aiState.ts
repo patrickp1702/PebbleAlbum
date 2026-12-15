@@ -39,6 +39,9 @@ export const ai = reactive({
   lastSaved: null as { path: string; name: string; what: string } | null,
 });
 
+/** The chat composer's kind + style chips (also the trace defaults of an uploaded image). */
+export const composer = reactive({ kind: 'sticker' as ArtKind, style: 'gold' as ArtStyle });
+
 let seq = 0;
 /** Unique across restarts too (chat cards come back from the session). */
 export const nextId = (): number => (seq = Math.max(seq + 1, Date.now()));

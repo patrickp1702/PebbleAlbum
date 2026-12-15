@@ -13,6 +13,7 @@ import IconBtn from '@studio/ui/IconBtn.vue';
 import StudioIcon from '@studio/ui/StudioIcon.vue';
 import AddToPebbleDialog from './AddToPebbleDialog.vue';
 import { exportRaster, exportSvg, newDocument, openAddToPebble, openDocument, saveDocument } from './fileActions';
+import { uploadImage } from './upload';
 import { tabs, activate, closeTab, cycleTab, reopenClosedTab, tabTitle, tabDirty } from '@studio/stores/tabs';
 
 const doc = useDocStore();
@@ -23,6 +24,7 @@ function onCommand(cmd: MenuCommand): void {
   switch (cmd) {
     case 'new': newDocument(); break;
     case 'open': void openDocument(); break;
+    case 'upload': void uploadImage(); break;
     case 'save': void saveDocument(false); break;
     case 'saveAs': void saveDocument(true); break;
     case 'closeTab': closeTab(); break;
@@ -59,6 +61,7 @@ onBeforeUnmount(() => { off?.(); window.removeEventListener('mousedown', onDocCl
       <span class="text-sm font-semibold text-pebble-text tracking-tight">SVG Studio</span>
     </div>
     <IconBtn icon="ai-open" label="Open an SVG or a project…" shortcut="⌘O" data-open @click="openDocument" />
+    <IconBtn icon="ai-import" label="Upload an image (traced to SVG in the chat) or an SVG (added to the drawing)…" shortcut="⌘U" data-upload-header @click="uploadImage" />
     <IconBtn icon="save" label="Save project (drawing + chat, reopen any time)" shortcut="⌘S" data-save @click="saveDocument(false)" />
     <IconBtn icon="ai-save-as" label="Save project as…" shortcut="⇧⌘S" data-save-as @click="saveDocument(true)" />
     <div ref="exportRoot" class="relative">

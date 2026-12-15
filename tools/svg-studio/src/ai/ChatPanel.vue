@@ -5,18 +5,18 @@
  * preview), and the composer (kind + style chips, Generate ⌘Enter, Import image,
  * Try sample offline). Live status lines come from studio.onStatus.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue';
 import type { ArtKind, ArtStyle } from '@shared-studio/ipc';
 import { studio } from '@studio/lib/api';
 import StudioIcon from '@studio/ui/StudioIcon.vue';
 import IconBtn from '@studio/ui/IconBtn.vue';
 import TracePreview from './TracePreview.vue';
-import { ai, errText, nextId, type ChatResult } from './aiState';
+import { ai, composer, errText, nextId, type ChatResult } from './aiState';
+import { uploadImage } from './upload';
 import { tabs, setTabChatId } from '@studio/stores/tabs';
 
 const prompt = ref('');
-const kind = ref<ArtKind>('sticker');
-const style = ref<ArtStyle>('gold');
+const { kind, style } = toRefs(composer);
 // A different kind or style is a different piece of art: the next message starts a new AI chat.
 watch([kind, style], () => { if (ai.chatId) { ai.chatId = null; ai.status = ''; } });
 const list = ref<HTMLElement | null>(null);
@@ -85,19 +85,6 @@ async function generate(mock = false): Promise<void> {
   }
 }
 
-async function importImage(): Promise<void> {
-  try {
-    const src = await studio.importImage();
-    if (!src) return;
-    const card = pushResult(src.note || 'Imported image');
-    card.source = src; card.pending = false;
-    void scrollDown();
-  } catch (e) {
-    const card = pushResult('Imported image');
-    card.error = errText(e); card.pending = false;
-  }
-}
-
 function newChat(): void {
   ai.chatId = null;
 }
@@ -106,6 +93,9 @@ function removeEntry(id: number): void {
   const i = ai.entries.findIndex((e) => e.id === id);
   if (i >= 0) ai.entries.splice(i, 1);
 }
+
+// Cards added from outside the panel (upload, drop) scroll into view too.
+watch(() => ai.entries.length, (n, o) => { if (n > o) void scrollDown(); });
 
 function onKey(e: KeyboardEvent): void {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void generate(); }
@@ -140,6 +130,9 @@ onBeforeUnmount(() => offStatus?.());
       <div v-if="!ai.entries.length" class="pt-6 text-center space-y-2">
         <StudioIcon name="ai-chat" :size="28" class="mx-auto text-pebble-text-off" />
         <p class="pa-hint max-w-[240px] mx-auto">Describe a symbol, corner, frame, icon or sketch. The image is traced into clean SVG you can edit and add to Pebble.</p>
+        <button type="button" class="pa-btn mx-auto" data-upload-empty title="PNG, JPEG, WebP… are traced to SVG here; an SVG goes straight into the drawing. You can also drop files on the window." @click="uploadImage">
+          <StudioIcon name="ai-import" :size="14" /> Upload an image or SVG
+        </button>
       </div>
       <template v-for="e in ai.entries" :key="e.id">
         <div v-if="e.role === 'user'" class="flex justify-end">
@@ -194,7 +187,7 @@ onBeforeUnmount(() => offStatus?.());
       <textarea v-model="prompt" rows="3" :placeholder="ai.chatId ? 'Ask for a change, e.g. make the lines thinner' : 'e.g. a rose with two buds and leaves'" data-prompt
                 class="pa-input w-full resize-none !text-sm" @keydown="onKey" />
       <div class="flex items-center gap-1">
-        <IconBtn icon="ai-import" label="Import an image to vectorise" @click="importImage" />
+        <IconBtn icon="ai-import" label="Upload an image (traced to SVG) or an SVG (used as is) — or drop a file on the window" shortcut="⌘U" data-upload @click="uploadImage" />
         <IconBtn icon="ai-sample" label="Try sample (offline, no AI)" data-try-sample @click="generate(true)" />
         <span class="flex-1 text-2xs text-pebble-text-off truncate px-1" :title="ai.status">{{ ai.busy ? ai.status : '' }}</span>
         <button type="button" class="pa-btn !bg-pebble-accent !text-pebble-on-accent !border-transparent hover:!bg-pebble-accent-hover"

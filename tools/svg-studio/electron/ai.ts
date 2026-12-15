@@ -184,7 +184,7 @@ export function buildFollowUpPrompt(userPrompt: string, kind: ArtKind, style: Ar
 
 // ── Work images ──────────────────────────────────────────────────────────────
 export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/i;
-function newId(prefix: string): string {
+export function newId(prefix: string): string {
   return `${prefix}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 /** Absolute path of a work image by id (ids are validated: no path tricks). */
@@ -198,7 +198,7 @@ export async function preview(buf: Buffer): Promise<string> {
   return `data:image/png;base64,${png.toString('base64')}`;
 }
 
-async function storeWorkImage(buf: Buffer, id: string, meta: Omit<SourceImage, 'id' | 'path' | 'dataUrl' | 'width' | 'height'>): Promise<SourceImage> {
+export async function storeWorkImage(buf: Buffer, id: string, meta: Omit<SourceImage, 'id' | 'path' | 'dataUrl' | 'width' | 'height'>): Promise<SourceImage> {
   await fs.mkdir(workDir(), { recursive: true });
   const png = await sharp(buf).rotate().resize({ width: 4096, height: 4096, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
   const file = sourcePathOf(id);
@@ -270,20 +270,6 @@ export async function generate(req: GenerateArtRequest): Promise<SourceImage> {
     }
   }
   throw new Error(errors.join('\n'));
-}
-
-export async function importImage(): Promise<SourceImage | null> {
-  const w = mainWindow();
-  const opts: Electron.OpenDialogOptions = {
-    title: 'Import an image to vectorise',
-    properties: ['openFile'],
-    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-  };
-  const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts);
-  if (r.canceled || !r.filePaths[0]) return null;
-  const file = r.filePaths[0];
-  const buf = await fs.readFile(file);
-  return storeWorkImage(buf, newId('import'), { model: 'imported', note: path.basename(file) });
 }
 
 export async function sampleImage(which: 'line' | 'color'): Promise<SourceImage> {
