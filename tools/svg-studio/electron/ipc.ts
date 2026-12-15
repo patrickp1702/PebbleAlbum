@@ -6,12 +6,13 @@
 import { app, ipcMain, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { CH, type AddToPebbleRequest, type ExportRasterRequest, type GenerateArtRequest, type PebbleTarget, type TraceRequest } from '../shared/ipc';
+import { CH, type StudioSession, type TabSnapshot, type AddToPebbleRequest, type ExportRasterRequest, type GenerateArtRequest, type PebbleTarget, type TraceRequest } from '../shared/ipc';
 import { generate, importImage, providerInfo, sampleImage, scrub, sendStatus, sourcePathOf } from './ai';
 import { exportRaster, libraryDelete, libraryList, librarySave, openSvg, saveSvg } from './files';
 import { addToPebble, listPebble, pebbleLibraryRoot } from './pebble';
 import { isInside, isKnownPath } from './paths';
 import { sanitizeSvg } from './sanitize';
+import { openFile, saveProject, sessionLoad, sessionSave, sessionSaveSync, sourcePreview } from './session';
 import { setDocState } from './state';
 import { traceImage } from './vectorize/service';
 
@@ -34,6 +35,14 @@ export function registerStudioIpc(): void {
   });
   handle(CH.sanitize, (svg: string) => sanitizeSvg(svg));
   handle(CH.openSvg, () => openSvg());
+  handle(CH.openFile, () => openFile());
+  handle(CH.saveProject, (tab: TabSnapshot, name: string, p?: string | null) => saveProject(tab, name, p));
+  handle(CH.sourcePreview, (id: string) => sourcePreview(id));
+  handle(CH.sessionLoad, () => sessionLoad());
+  handle(CH.sessionSave, (s: StudioSession) => sessionSave(s));
+  ipcMain.on(CH.sessionSaveSync, (e, s: StudioSession) => {
+    try { sessionSaveSync(s); e.returnValue = true; } catch (err) { console.error('[svg-studio] session save failed:', scrub(err)); e.returnValue = false; }
+  });
   handle(CH.saveSvg, (svg: string, name: string, p?: string | null) => saveSvg(svg, name, p));
   handle(CH.exportRaster, (req: ExportRasterRequest) => exportRaster(req));
   handle(CH.addToPebble, (req: AddToPebbleRequest) => addToPebble(req));

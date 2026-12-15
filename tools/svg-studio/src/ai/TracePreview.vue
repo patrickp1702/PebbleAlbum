@@ -59,6 +59,7 @@ const autoThreshold = computed({
   get: () => opts.threshold < 0,
   set: (v: boolean) => { opts.threshold = v ? -1 : 140; },
 });
+const separate = computed({ get: () => opts.separateShapes !== false, set: (v: boolean) => { opts.separateShapes = v; } });
 const holes = computed({ get: () => opts.clearHoles !== false, set: (v: boolean) => { opts.clearHoles = v; } });
 const stats = computed(() => {
   const r = result.value;
@@ -101,8 +102,10 @@ function resetDefaults(): void {
 function openInEditor(): void {
   const r = result.value;
   if (!r) return;
-  if (doc.dirty && !window.confirm('Replace the current drawing with the traced SVG? Unsaved changes will be lost.')) return;
-  doc.load(r.svg, { name: `${slugify(props.entry.prompt, 'traced')}.svg`, label: 'Traced' });
+  // Undoable: the previous drawing stays one ⌘Z away (and the tab counts as unsaved work).
+  doc.applyXml(r.svg, 'Open traced SVG');
+  doc.fileName = `${slugify(props.entry.prompt, 'traced')}.svg`;
+  doc.dirty = true;
   doc.reference = { dataUrl: r.cleanedDataUrl || src.value.dataUrl, x: 0, y: 0, width: r.width, height: r.height, visible: false, opacity: 0.5 };
   ai.lastKind = props.entry.kind;
   ai.lastPrompt = props.entry.prompt;
@@ -156,6 +159,9 @@ function addToPebble(): void {
           </label>
         </template>
         <AppSlider v-else v-model="opts.colors" label="Colours" :min="2" :max="16" :reset-to="6" />
+        <label class="flex items-center gap-1.5 text-xs text-pebble-text-dim" title="One path per shape (outline with its holes) instead of one big path per colour">
+          <input v-model="separate" type="checkbox" data-separate-shapes /> Separate shapes
+        </label>
         <AppSlider v-model="opts.smoothing" label="Smoothing" :min="0" :max="1.33" :step="0.01" :reset-to="1" />
         <AppSlider v-model="opts.simplify" label="Simplify" :min="0" :max="1" :step="0.05" :reset-to="0.2" />
         <AppSlider v-model="opts.turdSize" label="Speck size" :min="0" :max="200" unit=" px²" :reset-to="props.entry.kind === 'sketch' ? 4 : 8" />

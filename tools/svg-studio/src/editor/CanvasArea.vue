@@ -14,16 +14,19 @@ import { TOOLS, panTool, type Tool, type PointerCtx } from './tools';
 import { syncNodeTarget } from './tools/node';
 import { commitText, cancelText } from './tools/text';
 import { installShortcuts } from './shortcuts';
+import { beginGuideDrag } from './guides';
 import SelectionOverlay from './SelectionOverlay.vue';
 import Rulers from './Rulers.vue';
 import Breadcrumbs from './Breadcrumbs.vue';
 import BottomDock from './BottomDock.vue';
 import XmlSourceView from './XmlSourceView.vue';
+import ContextMenu from './ContextMenu.vue';
 
 const doc = useDocStore();
 const viewport = ref<HTMLDivElement>();
 const host = ref<HTMLDivElement>();
 const textInput = ref<HTMLInputElement>();
+const ctxMenu = ref<InstanceType<typeof ContextMenu>>();
 
 // ── mounting the document ──
 // The live root is mounted inside a SHADOW ROOT on the host div: the document's own <style>
@@ -113,6 +116,11 @@ function isUi(t: EventTarget | null): boolean {
 function onPointerDown(e: PointerEvent): void {
   if (isUi(e.target)) return;
   if (e.button === 2) return;
+  const gi = (e.target as Element | null)?.closest?.('[data-guide]');
+  if (gi && e.button === 0 && !ed.spaceDown && doc.tool !== 'pan') {
+    const g = ed.userGuides[+gi.getAttribute('data-guide')!];
+    if (g) { beginGuideDrag(gi.getAttribute('data-guide-axis') as 'x' | 'y', e, g); return; }
+  }
   if (ed.text) {
     // a click outside the inline editor finishes the text (and only that, with the text tools)
     commitText();
@@ -239,7 +247,7 @@ onBeforeUnmount(() => { ro?.disconnect(); offKeys?.(); ed.viewport = null; });
              style="left: 20px; top: 20px; right: 0; bottom: 0; contain: layout paint; background: var(--studio-canvas-bg, rgb(var(--ui-canvas))); touch-action: none"
              :style="{ cursor }"
              @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp"
-             @pointerleave="onLeave" @dblclick="onDblClick" @wheel="onWheel" @contextmenu.prevent>
+             @pointerleave="onLeave" @dblclick="onDblClick" @wheel="onWheel" @contextmenu="ctxMenu?.show($event)">
           <div class="absolute bg-white pointer-events-none" :style="artboard" style="box-shadow: 0 2px 14px rgba(0,0,0,0.45), 0 0 0 1px rgba(0,0,0,0.25)" />
           <img v-if="reference" :src="reference.src" alt="" class="absolute pointer-events-none max-w-none" :style="reference.style" draggable="false" />
           <div ref="host" class="absolute inset-0" />
@@ -252,6 +260,7 @@ onBeforeUnmount(() => { ro?.disconnect(); offKeys?.(); ed.viewport = null; });
       </div>
       <XmlSourceView v-if="doc.xmlOpen" />
     </div>
+    <ContextMenu ref="ctxMenu" />
     <BottomDock />
     <div class="h-6 shrink-0 flex items-center gap-3 px-2 text-2xs text-pebble-text-dim bg-pebble-surface border-t border-pebble-border tabular-nums" data-statusbar>
       <button type="button" class="hover:text-pebble-text" title="Fit (⌘0)" @click="fitView()">{{ zoomPct }}</button>

@@ -3,19 +3,51 @@
 A standalone desktop tool (Electron + Vue 3 + Pinia + Tailwind, its own window and
 build) for making vector art for PebbleAlbum: describe it in the chat, the AI
 generates an image through the **same provider setup as AI Enhance**, the image is
-vectorised into clean SVG, and the result opens in a full SVG editor. Save it as
-`.svg` / export PNG or JPEG, or **Add to Pebble** as a sticker, corner ornament or
-photo frame.
+vectorised into clean SVG (one `<path>` per shape), and the result opens in a full SVG
+editor. Export `.svg` / PNG / JPEG, or **Add to Pebble** as a sticker, corner ornament
+or photo frame. Kinds: symbol, corner, frame, sketch, icon; styles: gold foil, line
+art, filled (solid), flat colours.
 
 It does not open or modify album projects (`.pebble`) and runs with Pebble closed.
 
 ## Run
+
+**From Pebble:** on the Welcome screen, under **Design tools**, click **SVG Studio**. It opens in its
+own window (its own process). If its build is missing or older than its sources, Pebble builds it first
+("Building SVG Studio…"); clicking again while it is open just focuses it (single-instance lock).
+Works when Pebble runs from the project folder (dev / built `out`), not from a packaged install.
+
+Standalone (no Pebble needed):
 
 ```bash
 npm run svg-studio:dev      # dev server + window (hot reload for the renderer)
 npm run svg-studio:build    # typecheck + build into tools/svg-studio/out
 npm run svg-studio          # run the built app
 ```
+
+## Tabs, chats and projects
+
+- **Tabs** (header; ⌘N new, ⌘W close, ⌃Tab next): each tab is its own drawing **and its own AI chat**.
+  Inside one tab every message continues the same AI chat (TabBridge `Gemini__image` gets the
+  previous `chatId`, so "make the lines thinner" refines the last image); **New chat** in the chat
+  header, or a new tab, starts a fresh one.
+- **Session:** all open tabs (drawing, undo history — the last 40 steps —, view, reference layer,
+  chat) are kept in `svg-studio/session.json` in the tool's userData and come back on the next start.
+  Closing the window therefore never asks about unsaved changes.
+- **Projects** (⌘S Save project, ⇧⌘S Save project as, ⌘O Open): a `.svgstudio` file holds the drawing,
+  its chat and the chat's source images, to close and reopen any time (also on another machine).
+  ⌘O opens `.svg` files too. Opening a project is treated as untrusted input: the drawing is
+  sanitised, the chat reduced to plain fields, images re-encoded.
+
+## Editing tips
+
+- **Make part of a path its own element:** Node tool (A) → click the path, then drag a rectangle or a
+  lasso (⌥-drag, or the lasso toggle) over the points, or click a piece of the drawing to select that
+  whole shape → **⇧⌘E Separate**. A filled path is cut exactly along the dragged region; line art
+  splits into the selected segments. The new element is selected, ready to move, delete, ⌘D
+  duplicate or clone. **Break apart** (⇧⌘E with the Select tool) splits a path into all its shapes.
+- **Paste an SVG** from anywhere (⌘V): it is sanitised, then becomes the drawing if the tab is empty,
+  else one group fitted to the artboard (⇧⌘G ungroups).
 
 ## Where things go
 
@@ -46,7 +78,8 @@ for the whole page with a transparent centre.
 | Editor (canvas, tools, toolbars, rulers, Elements/Animations, XML) | `src/editor/*` |
 | Inspector panels (Fill, Stroke, …) | `src/panels/*` |
 | AI chat, trace preview, files, Add to Pebble | `src/ai/*` |
-| QA helpers | `test/launch-scratch.sh`, `test/cdp.mjs` |
+| Tabs + session | `src/stores/tabs.ts`, `electron/session.ts` (also `.svgstudio` projects) |
+| QA helpers | `test/launch-scratch.sh`, `test/cdp.mjs`; `STUDIO_QA_OPEN_FILE` / `STUDIO_QA_SAVE_DIR` answer the Open / Save-project dialogs in scripted tests |
 
 Reused from Pebble by import: `mcp/enhance/providerConfig.mjs`, `providers.mjs`,
 `mcpClient.mjs`, `mcpServers.mjs` (AI), `src/components/ui/icons.ts` (icon set), the

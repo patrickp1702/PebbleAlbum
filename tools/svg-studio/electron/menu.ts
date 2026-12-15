@@ -34,11 +34,16 @@ export function buildMenu(): void {
   template.push({
     label: 'File',
     submenu: [
-      item('New', 'new', 'CmdOrCtrl+N'),
+      item('New Tab', 'new', 'CmdOrCtrl+N'),
       item('Open…', 'open', 'CmdOrCtrl+O'),
       { type: 'separator' },
-      item('Save', 'save', 'CmdOrCtrl+S'),
-      item('Save As…', 'saveAs', 'Shift+CmdOrCtrl+S'),
+      item('Save Project', 'save', 'CmdOrCtrl+S'),
+      item('Save Project As…', 'saveAs', 'Shift+CmdOrCtrl+S'),
+      item('Close Tab', 'closeTab', 'CmdOrCtrl+W'),
+      item('Reopen Closed Tab', 'reopenTab', 'Shift+CmdOrCtrl+T'),
+      { type: 'separator' },
+      item('Next Tab', 'nextTab', 'Ctrl+Tab'),
+      item('Previous Tab', 'prevTab', 'Ctrl+Shift+Tab'),
       { type: 'separator' },
       {
         label: 'Export',

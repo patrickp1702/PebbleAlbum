@@ -40,6 +40,17 @@ export type BottomTab = 'elements' | 'animations' | null;
 
 export interface HistoryEntry { label: string; xml: string; selection: number[][] }
 
+/** A document's complete state, for tabs / the session / project files. */
+export interface DocState {
+  xml: string;
+  fileName: string;
+  filePath: string | null;
+  dirty: boolean;
+  history: { undo: HistoryEntry[]; redo: HistoryEntry[]; base: HistoryEntry } | null;
+  view: { zoom: number; panX: number; panY: number } | null;
+  reference: ReferenceImage | null;
+}
+
 export interface ReferenceImage {
   dataUrl: string;
   /** Placement in document user units (defaults to the viewBox). */
@@ -275,6 +286,36 @@ export const useDocStore = defineStore('doc', () => {
   }
   function markSaved(path: string, name: string): void { filePath.value = path; fileName.value = name; dirty.value = false; }
 
+  // ── Tabs: the whole document state in and out (tabs.ts swaps tabs through these) ──
+  /** Everything a tab needs to come back exactly as it was (history capped at `maxHistory` steps each way). */
+  function exportState(maxHistory = Infinity): DocState {
+    const cap = <T,>(a: T[]) => (a.length > maxHistory ? a.slice(a.length - maxHistory) : [...a]);
+    return {
+      xml: serializeForHistory(),
+      fileName: fileName.value,
+      filePath: filePath.value,
+      dirty: dirty.value,
+      history: { undo: cap(undoStack.value), redo: cap(redoStack.value), base: { ...base, xml: '', selection: selectionPaths() } },
+      view: { zoom: zoom.value, panX: panX.value, panY: panY.value },
+      reference: reference.value ? { ...reference.value } : null,
+    };
+  }
+  /** Replace the whole document state (a tab switch / restore). */
+  function importState(s: DocState): void {
+    load(s.xml, { name: s.fileName, path: s.filePath, label: s.history?.base.label || 'Open' });
+    if (s.history) {
+      undoStack.value = [...s.history.undo];
+      redoStack.value = [...s.history.redo];
+      base = { ...s.history.base, xml: serializeForHistory() };
+      selection.value = (s.history.base.selection || []).map((p) => atPath(root.value, p)).filter((e): e is Element => !!e).map((e) => markRaw(e));
+    }
+    dirty.value = !!s.dirty;
+    if (s.view && s.view.zoom > 0) { zoom.value = s.view.zoom; panX.value = s.view.panX; panY.value = s.view.panY; }
+    reference.value = s.reference ? { ...s.reference } : null;
+    focus.value = null;
+    rev.value++;
+  }
+
   // ── Selection helpers ──────────────────────────────────────────────────────
   function select(els: Element[] | Element | null, mode: 'replace' | 'add' | 'toggle' = 'replace'): void {
     const list = els ? (Array.isArray(els) ? els : [els]) : [];
@@ -462,6 +503,8 @@ export const useDocStore = defineStore('doc', () => {
     setStatus,
     // editor additions
     applyXml, isLocked, isHidden,
+    // tabs
+    exportState, importState,
   };
 });
 

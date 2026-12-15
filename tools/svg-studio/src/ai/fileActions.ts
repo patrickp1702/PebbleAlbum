@@ -1,44 +1,58 @@
 /**
- * fileActions.ts — New / Open / Save / Save As / Export, shared by the header, the
- * native menu commands and the Export panel. The main process sanitises every SVG.
+ * fileActions.ts — New tab / Open (.svg or project) / Save project / Export, shared by
+ * the header, the native menu commands and the Export panel. The main process
+ * sanitises every SVG (also the drawing inside a project file).
  */
 import { studio } from '@studio/lib/api';
 import { useDocStore } from '@studio/stores/doc';
 import { ai, errText } from './aiState';
-
-function confirmDiscard(what: string): boolean {
-  const doc = useDocStore();
-  return !doc.dirty || window.confirm(`${what}? The drawing has unsaved changes that will be lost.`);
-}
+import type { DocState } from '@studio/stores/doc';
+import { activate, activeIsPristine, activeSnapshot, activeTab, chatOf, newTab, replaceActive, stateOf, tabs } from '@studio/stores/tabs';
 
 function report(msg: string): void { useDocStore().setStatus(msg); }
 
+/** New tab (each tab has its own drawing and its own AI chat). */
 export function newDocument(): void {
-  if (!confirmDiscard('Start a new drawing')) return;
-  const doc = useDocStore();
-  doc.newDocument();
-  report('New drawing.');
+  newTab();
+  report('New tab.');
 }
 
+/** Open an .svg or a project (.svgstudio) — in the current tab if it is untouched, else in a new tab. */
 export async function openDocument(): Promise<void> {
-  if (!confirmDiscard('Open another file')) return;
   const doc = useDocStore();
   try {
-    const f = await studio.openSvg();
+    const f = await studio.openFile();
     if (!f) return;
-    doc.load(f.svg, { name: f.name, path: f.path, label: 'Open' });
+    if (f.kind === 'project') {
+      const already = tabs.list.find((t) => t.projectPath === f.path);
+      if (already) { activate(already.id); report(`${f.name} is already open.`); return; }
+      const init = { state: stateOf(f.tab), chat: chatOf(f.tab), projectPath: f.path };
+      if (activeIsPristine()) replaceActive(init); else newTab(init);
+      report(f.note ? `Opened ${f.name}. ${f.note}` : `Opened ${f.name}.`);
+      return;
+    }
+    const state: DocState = { xml: f.svg, fileName: f.name, filePath: f.path, dirty: false, history: null, view: null, reference: null };
+    if (activeIsPristine()) replaceActive({ state }); else newTab({ state });
     doc.reference = null;
     report(f.note ? `Opened ${f.name}. ${f.note}` : `Opened ${f.name}.`);
-  } catch (e) { window.alert(`Could not open the SVG.\n\n${errText(e)}`); }
+  } catch (e) { window.alert(`Could not open the file.\n\n${errText(e)}`); }
 }
 
+/** Save the live tab as a project (.svgstudio): the drawing, its AI chat and the chat's images. */
 export async function saveDocument(as = false): Promise<boolean> {
   const doc = useDocStore();
   try {
-    const f = await studio.saveSvg(doc.serialize(true), doc.fileName, as ? null : doc.filePath);
+    const t = activeTab();
+    const snap = activeSnapshot(0);
+    const f = await studio.saveProject(snap, t?.projectPath?.split(/[\\/]/).pop() || doc.fileName, as ? null : t?.projectPath ?? null);
     if (!f) return false;
-    doc.markSaved(f.path, f.name);
-    ai.lastSaved = { path: f.path, name: f.name, what: 'SVG' };
+    // The tab that was saved (the user may have switched tabs while a big project was written).
+    if (t) {
+      t.projectPath = f.path;
+      if (t.id === tabs.active) doc.dirty = false;
+      else { t.dirty = false; if (t.state) t.state.dirty = false; }
+    }
+    ai.lastSaved = { path: f.path, name: f.name, what: 'project' };
     report(`Saved ${f.path}`);
     return true;
   } catch (e) { window.alert(`Could not save.\n\n${errText(e)}`); return false; }

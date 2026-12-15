@@ -247,7 +247,7 @@ export function cloneModel(m: PathModel): PathModel {
   return m.map((s) => ({ closed: s.closed, nodes: s.nodes.map((n) => ({ ...n })) }));
 }
 
-export function transformModel(m: PathModel, mx: DOMMatrix): PathModel {
+export function transformModel(m: PathModel, mx: { a: number; b: number; c: number; d: number; e: number; f: number }): PathModel {
   const tp = (x: number, y: number) => ({ x: mx.a * x + mx.c * y + mx.e, y: mx.b * x + mx.d * y + mx.f });
   return m.map((s) => ({
     closed: s.closed,
@@ -276,8 +276,10 @@ export function detectSmooth(m: PathModel): PathModel {
 // ── Shapes → path model ──────────────────────────────────────────────────────
 
 const KAPPA = 0.5522847498;
+/** The bits of an Element the shape readers use (keeps this file DOM-free for the main process). */
+export interface ElLike { localName: string; getAttribute(name: string): string | null; hasAttribute(name: string): boolean }
 
-function num(el: Element, name: string, def = 0): number {
+function num(el: ElLike, name: string, def = 0): number {
   const v = el.getAttribute(name);
   if (v === null || v === '') return def;
   const f = parseFloat(v);
@@ -325,7 +327,7 @@ export function pointsAttr(s: string | null): Pt[] {
 }
 
 /** Path model of a basic shape or path in its OWN user space (no transform), or null. */
-export function shapeModel(el: Element): PathModel | null {
+export function shapeModel(el: ElLike): PathModel | null {
   switch (el.localName) {
     case 'path': return detectSmooth(parsePath(el.getAttribute('d')));
     case 'rect': {

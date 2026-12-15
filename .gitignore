@@ -15,3 +15,6 @@ Screenshot*.png
 electron.vite.config.*.mjs
 *.timestamp-*.mjs
 .ref-pdf/
+
+# SVG Studio QA output
+tools/svg-studio/test-out/

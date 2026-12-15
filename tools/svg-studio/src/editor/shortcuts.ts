@@ -8,16 +8,26 @@
 import { useDocStore, type ToolId } from '@studio/stores/doc';
 import type { MenuCommand } from '@shared-studio/ipc';
 import { studio } from '@studio/lib/api';
-import { ed, zoomAt, fitView, setZoom } from './state';
+import { ed, zoomAt, fitView, setZoom, type Rect } from './state';
 import { TOOLS } from './tools';
-import { deleteSelection, duplicate, group, ungroup, nudge, arrange } from './ops';
+import { deleteSelection, duplicate, group, ungroup, nudge, arrange, flip, toggleLockSel, toggleHideSel, showAll, selectSibling } from './ops';
 import { installClipboard, isTextField, menuCopy, menuPaste } from './clipboard';
-import { deleteNodes, nudgeNodes } from './tools/node';
+import { deleteNodes, nudgeNodes, selectAllNodes } from './tools/node';
+import { separateOrBreak } from './separate';
 
 export type EditorCommand =
   | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'selectAll'
   | 'group' | 'ungroup' | 'zoomIn' | 'zoomOut' | 'zoomFit' | 'zoom100' | 'toggleXml'
-  | 'front' | 'forward' | 'backward' | 'back';
+  | 'front' | 'forward' | 'backward' | 'back' | 'separate'
+  | 'zoomSel' | 'pasteInPlace' | 'lock' | 'hide' | 'showAll' | 'nextSel' | 'prevSel' | 'flipH' | 'flipV';
+
+/** Fit the selection (or the whole artboard when nothing is selected) in the viewport. */
+export function zoomToSelection(): void {
+  const b = useDocStore().selectionBBox();
+  if (!b || (!b.width && !b.height)) { fitView(); return; }
+  const r: Rect = { x: b.x, y: b.y, w: Math.max(b.width, 1e-3), h: Math.max(b.height, 1e-3) };
+  fitView(r, 80);
+}
 
 let last = { cmd: '', src: '', t: 0 };
 
@@ -32,9 +42,19 @@ export function run(cmd: EditorCommand, src: 'key' | 'menu' | 'ui' = 'ui'): void
     case 'cut': void menuCopy(true); break;
     case 'copy': void menuCopy(false); break;
     case 'paste': void menuPaste(); break;
+    case 'pasteInPlace': void menuPaste(0); break;
+    case 'zoomSel': zoomToSelection(); break;
+    case 'lock': toggleLockSel(); break;
+    case 'hide': toggleHideSel(); break;
+    case 'showAll': showAll(); break;
+    case 'nextSel': selectSibling(1); break;
+    case 'prevSel': selectSibling(-1); break;
+    case 'flipH': flip('h'); break;
+    case 'flipV': flip('v'); break;
     case 'duplicate': duplicate(); break;
     case 'delete': if (doc.tool === 'node' && ed.node.sel.length) deleteNodes(); else deleteSelection(); break;
-    case 'selectAll': doc.selectAll(); break;
+    case 'selectAll': if (doc.tool === 'node' && ed.node.model) selectAllNodes(); else doc.selectAll(); break;
+    case 'separate': separateOrBreak(); break;
     case 'group': group(); break;
     case 'ungroup': ungroup(); break;
     case 'zoomIn': zoomAt(1.25); break;
@@ -80,6 +100,10 @@ function onKeyDown(e: KeyboardEvent): void {
     else if (k === 'd') cmd = 'duplicate';
     else if (k === 'g') cmd = e.shiftKey ? 'ungroup' : 'group';
     else if (k === 'a') cmd = 'selectAll';
+    else if (k === 'e' && e.shiftKey) cmd = 'separate';
+    else if (k === 'v' && e.shiftKey) cmd = 'pasteInPlace';
+    else if (k === 'l' && !e.shiftKey) cmd = 'lock';
+    else if (k === 'h' && e.shiftKey) cmd = 'hide';
     else if (e.code === 'BracketRight' || e.key === ']' || e.key === '}') cmd = e.shiftKey ? 'front' : 'forward';
     else if (e.code === 'BracketLeft' || e.key === '[' || e.key === '{') cmd = e.shiftKey ? 'back' : 'backward';
     else if (e.code === 'Equal' || k === '=' || k === '+') cmd = 'zoomIn';
@@ -90,11 +114,14 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   if (e.altKey) return;
+  if (e.shiftKey && e.code === 'Digit2') { e.preventDefault(); run('zoomSel', 'key'); return; }
+  if (e.shiftKey && doc.tool !== 'node' && (e.code === 'KeyH' || e.code === 'KeyV')) { e.preventDefault(); run(e.code === 'KeyH' ? 'flipH' : 'flipV', 'key'); return; }
   switch (e.key) {
+    case 'Tab': if (doc.tool === 'select' && doc.selection.length && (!document.activeElement || document.activeElement === document.body)) { e.preventDefault(); run(e.shiftKey ? 'prevSel' : 'nextSel', 'key'); } return;
     case 'Delete': case 'Backspace': e.preventDefault(); run('delete', 'key'); return;
     case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': {
       e.preventDefault();
-      const d = e.shiftKey ? 10 : 1;
+      const d = e.shiftKey ? ed.nudge.big : ed.nudge.small;
       const dx = e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0;
       const dy = e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0;
       if (doc.tool === 'node' && ed.node.sel.length) nudgeNodes(dx, dy); else nudge(dx, dy);

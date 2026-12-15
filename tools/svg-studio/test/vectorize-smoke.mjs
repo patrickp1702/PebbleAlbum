@@ -60,6 +60,8 @@ const cases = [
   { name: 'frame-corner-color', src: color, kind: 'frame', style: 'flat', o: { colors: 4 } },
   { name: 'frame-quarter-window', src: line, kind: 'frame', style: 'gold', o: { frameSource: 'quarter', frameWindow: 0.62 } },
   { name: 'frame-quarter-fullpage', src: frameSrc, kind: 'frame', style: 'gold', o: { frameSource: 'quarter', frameWindow: 0.62 } },
+  { name: 'line-one-path', src: line, kind: 'corner', style: 'line', o: { separateShapes: false } },
+  { name: 'icon-filled', src: line, kind: 'icon', style: 'filled', o: {} },
   { name: 'color-12', src: color, kind: 'sticker', style: 'flat', o: { colors: 12 } },
   { name: 'color-6-keep-holes', src: color, kind: 'sticker', style: 'flat', o: { colors: 6, clearHoles: false } },
 ];
@@ -70,6 +72,7 @@ async function checker(w, h, cell = 24) {
 }
 
 let failed = false;
+const paths = {};
 for (const c of cases) {
   const options = { ...defaultTraceOptions(c.kind, c.style), ...c.o };
   const r = await vectorize({ sourcePath: c.src, kind: c.kind, options });
@@ -80,5 +83,12 @@ for (const c of cases) {
   await sharp(await checker(meta.width, meta.height)).composite([{ input: art }]).png().toFile(path.join(out, `${c.name}.png`));
   console.log(`${c.name.padEnd(22)} ${String(r.width).padStart(5)}×${String(r.height).padEnd(5)} paths=${String(r.paths).padStart(3)} layers=${String(r.layers).padStart(2)} bytes=${String(r.bytes).padStart(7)} ms=${r.ms}`);
   if (!r.paths) failed = true;
+  paths[c.name] = r.paths;
 }
+// One <path> per shape: the sample must give several paths, and the opt-out exactly one (line mode).
+// The line sample is ONE connected outline with many holes → one shape (holes must stay holes, not become filled paths).
+if (paths['line-ink'] !== 1) { console.error(`FAIL: line-ink is one connected shape, expected 1 <path>, got ${paths['line-ink']}`); failed = true; }
+if (paths['line-one-path'] !== 1) { console.error(`FAIL: separateShapes=false should give 1 <path>, got ${paths['line-one-path']}`); failed = true; }
+if (!(paths['color-6'] > 6)) { console.error(`FAIL: color-6 should have more paths than layers, got ${paths['color-6']}`); failed = true; }
+if (!(paths['icon-filled'] >= 1)) failed = true;
 process.exit(failed ? 1 : 0);

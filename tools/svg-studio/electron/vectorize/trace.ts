@@ -21,6 +21,7 @@ import { optimize } from 'svgo';
 import Potrace from 'potrace/lib/Potrace.js';
 import Bitmap from 'potrace/lib/types/Bitmap.js';
 import { promises as fs } from 'node:fs';
+import { splitShapes } from '../../shared/shapeSplit';
 import type { ArtKind, TraceOptions, TraceResult } from '../../shared/ipc';
 import {
   type Rgba, alphaField, assembleFrame, clearWindow, cloneRgba, decodeRgba, despeckle, luminanceOverWhite, mirrorQuarters, otsu,
@@ -219,10 +220,12 @@ const lumOf = (c: [number, number, number]) => 0.2126 * c[0] + 0.7152 * c[1] + 0
 // ── SVG output ──────────────────────────────────────────────────────────────
 function rid(): string { return Math.random().toString(36).slice(2, 8); }
 
-function goldGradient(id: string): string {
-  return `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1">${GOLD_STOPS.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</linearGradient>`;
+/** In user space, so it spans the whole drawing (not each separate shape). */
+function goldGradient(id: string, w: number, h: number): string {
+  return `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${w}" y2="${h}">${GOLD_STOPS.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</linearGradient>`;
 }
 
+/** svgo only runs convertPathData here: no mergePaths (it would glue the per-shape paths back together). */
 function optimisePaths(svg: string, w: number, h: number): string {
   const long = Math.max(w, h);
   const floatPrecision = long <= 600 ? 2 : 1;
@@ -232,6 +235,13 @@ function optimisePaths(svg: string, w: number, h: number): string {
       { name: 'convertPathData', params: { floatPrecision, makeArcs: undefined, utilizeAbsolute: true } },
     ],
   }).data;
+}
+
+/** `<path …attrs d="…"/>` per shape when separating, else one compound path. */
+function pathTags(d: string, attrs: string, separate: boolean): string {
+  const ds = separate ? splitShapes(d) : [d];
+  const list = ds.length ? ds : [d];
+  return list.map((sd) => `<path ${attrs} d="${sd}"/>`).join('');
 }
 
 export interface VectorizeInput { sourcePath: string; kind: ArtKind; options: TraceOptions }
@@ -245,6 +255,7 @@ export async function vectorize(input: VectorizeInput, onStatus?: StatusFn): Pro
   const defs: string[] = [];
   let layers = 1;
   const goldId = `gold-${rid()}`;
+  const separate = o.separateShapes !== false;
 
   if (o.mode === 'line') {
     const s = supersampleFor(w, h);
@@ -256,9 +267,9 @@ export async function vectorize(input: VectorizeInput, onStatus?: StatusFn): Pro
     const mask = thresholdField(lum, t, !o.invert, alpha);
     const d = traceMask(mask, w * s, h * s, potraceParams(o, s), 1 / s);
     let fill = INK;
-    if (o.recolor === 'gold') { fill = `url(#${goldId})`; defs.push(goldGradient(goldId)); }
+    if (o.recolor === 'gold') { fill = `url(#${goldId})`; defs.push(goldGradient(goldId, w, h)); }
     else if (o.recolor === 'solid') fill = o.solidColor || INK;
-    if (d) parts.push(`<path id="ink-${rid()}" fill="${fill}" fill-rule="evenodd" d="${d}"/>`);
+    if (d) parts.push(`<g id="ink">${pathTags(d, `fill="${fill}" fill-rule="evenodd"`, separate)}</g>`);
   } else {
     const q = quantise(img, o.colors);
     // Layers with pixels, largest first (bottom of the stack).
@@ -300,7 +311,7 @@ export async function vectorize(input: VectorizeInput, onStatus?: StatusFn): Pro
       }
       const d = traceMask(mask, w, h, pp, 1);
       if (!d) continue;
-      parts.push(`<g id="layer-${r + 1}"><path fill="${fills.get(order[r])}" fill-rule="evenodd" d="${d}"/></g>`);
+      parts.push(`<g id="layer-${r + 1}">${pathTags(d, `fill="${fills.get(order[r])}" fill-rule="evenodd"`, separate)}</g>`);
     }
   }
 

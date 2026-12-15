@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * AppHeader — the slim (40 px) top bar: tool name, file name + unsaved dot, New / Open /
- * Save / Save As / Export ▾ / Add to Pebble (primary) / AI chat toggle. Handles the
- * native menu's file commands (new, open, save, saveAs, exportSvg/Png/Jpeg, addToPebble)
- * and mounts the Add-to-Pebble dialog.
+ * AppHeader — the slim (40 px) top bar: tool name, New tab / Open / Save project /
+ * Save project as / Export ▾, the TABS (each its own drawing + AI chat; unsaved dot,
+ * close ×, middle-click closes), Add to Pebble (primary) / AI chat toggle. Handles the
+ * native menu's file + tab commands and mounts the Add-to-Pebble dialog.
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import type { MenuCommand } from '@shared-studio/ipc';
@@ -13,6 +13,7 @@ import IconBtn from '@studio/ui/IconBtn.vue';
 import StudioIcon from '@studio/ui/StudioIcon.vue';
 import AddToPebbleDialog from './AddToPebbleDialog.vue';
 import { exportRaster, exportSvg, newDocument, openAddToPebble, openDocument, saveDocument } from './fileActions';
+import { tabs, activate, closeTab, cycleTab, reopenClosedTab, tabTitle, tabDirty } from '@studio/stores/tabs';
 
 const doc = useDocStore();
 const exportOpen = ref(false);
@@ -24,6 +25,10 @@ function onCommand(cmd: MenuCommand): void {
     case 'open': void openDocument(); break;
     case 'save': void saveDocument(false); break;
     case 'saveAs': void saveDocument(true); break;
+    case 'closeTab': closeTab(); break;
+    case 'reopenTab': reopenClosedTab(); break;
+    case 'nextTab': cycleTab(1); break;
+    case 'prevTab': cycleTab(-1); break;
     case 'exportSvg': void exportSvg(); break;
     case 'exportPng': void exportRaster('png'); break;
     case 'exportJpeg': void exportRaster('jpeg'); break;
@@ -53,15 +58,9 @@ onBeforeUnmount(() => { off?.(); window.removeEventListener('mousedown', onDocCl
       <StudioIcon name="ai-trace" :size="16" class="text-pebble-accent-soft" />
       <span class="text-sm font-semibold text-pebble-text tracking-tight">SVG Studio</span>
     </div>
-    <div class="flex items-center gap-1.5 min-w-0 max-w-[280px] px-1" :title="doc.filePath || 'Not saved yet'">
-      <span class="text-xs text-pebble-text truncate" data-file-name>{{ doc.fileName }}</span>
-      <span v-if="doc.dirty" class="w-1.5 h-1.5 rounded-full bg-pebble-accent shrink-0" title="Unsaved changes" data-dirty-dot />
-    </div>
-    <div class="w-px h-5 bg-pebble-border mx-1" />
-    <IconBtn icon="ai-new" label="New" shortcut="⌘N" @click="newDocument" />
-    <IconBtn icon="ai-open" label="Open…" shortcut="⌘O" @click="openDocument" />
-    <IconBtn icon="save" label="Save" shortcut="⌘S" @click="saveDocument(false)" />
-    <IconBtn icon="ai-save-as" label="Save As…" shortcut="⇧⌘S" @click="saveDocument(true)" />
+    <IconBtn icon="ai-open" label="Open an SVG or a project…" shortcut="⌘O" data-open @click="openDocument" />
+    <IconBtn icon="save" label="Save project (drawing + chat, reopen any time)" shortcut="⌘S" data-save @click="saveDocument(false)" />
+    <IconBtn icon="ai-save-as" label="Save project as…" shortcut="⇧⌘S" data-save-as @click="saveDocument(true)" />
     <div ref="exportRoot" class="relative">
       <IconBtn icon="ai-export" label="Export" :active="exportOpen" @click="exportOpen = !exportOpen" />
       <div v-if="exportOpen" class="absolute left-0 top-9 z-40 w-36 py-1 rounded-md border border-pebble-border bg-pebble-surface shadow-pop" role="menu">
@@ -71,7 +70,24 @@ onBeforeUnmount(() => { off?.(); window.removeEventListener('mousedown', onDocCl
         </button>
       </div>
     </div>
-    <div class="flex-1" />
+    <div class="w-px h-5 bg-pebble-border mx-1" />
+    <!-- tabs: each is its own drawing + AI chat -->
+    <div class="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto studio-scroll" role="tablist" data-tabs>
+      <div v-for="t in tabs.list" :key="t.id" role="tab" :aria-selected="t.id === tabs.active"
+           class="group h-7 shrink-0 max-w-[180px] flex items-center gap-1 pl-2.5 pr-1 rounded-md text-xs cursor-default select-none border"
+           :class="t.id === tabs.active ? 'bg-pebble-bg border-pebble-border text-pebble-text' : 'border-transparent text-pebble-text-dim hover:bg-pebble-hover'"
+           :title="t.projectPath || (t.id === tabs.active ? doc.filePath : t.state?.filePath) || 'Not saved to a file yet'"
+           :data-tab="t.id" @mousedown.left="activate(t.id)" @mousedown.middle.prevent="closeTab(t.id)">
+        <span class="truncate">{{ tabTitle(t) }}</span>
+        <span v-if="tabDirty(t)" class="w-1.5 h-1.5 rounded-full bg-pebble-accent shrink-0 group-hover:hidden" title="Not saved to a file" data-dirty-dot />
+        <button type="button" class="w-4 h-4 shrink-0 rounded grid place-items-center text-pebble-text-off hover:text-pebble-text hover:bg-pebble-hover"
+                :class="tabDirty(t) ? 'hidden group-hover:grid' : (t.id === tabs.active ? '' : 'invisible group-hover:visible')"
+                title="Close tab (⌘W)" data-close-tab @mousedown.stop @click.stop="closeTab(t.id)">
+          <StudioIcon name="x" :size="11" />
+        </button>
+      </div>
+      <IconBtn icon="plus" label="New tab (its own drawing and AI chat)" shortcut="⌘N" data-new-tab @click="newDocument" />
+    </div>
     <button type="button" class="pa-btn !h-7 !bg-pebble-accent !text-pebble-on-accent !border-transparent hover:!bg-pebble-accent-hover"
             title="Add to Pebble as a sticker, corner or frame (⇧⌘P)" data-add-to-pebble @click="openAddToPebble">
       <StudioIcon name="ai-pebble" :size="15" /> Add to Pebble

@@ -20,4 +20,4 @@ export function presetForTool(toolName: string): McpToolPresetDef | null;
 export function guessToolArgs(tool: McpToolInfo): { imageArg: string; promptArg: string; followUpArg: string };
 export function fitImage(image: Buffer, maxKB: number): Promise<{ buffer: Buffer; mime: string }>;
 export function coerceArgs(args: Record<string, unknown> | undefined, schemaProps: Record<string, unknown> | undefined): Record<string, unknown>;
-export function mcpGenerate(mcp: McpProviderSettings, server: McpServerEntry, req: { image: Buffer; prompt: string }, onStatus?: (msg: string) => void): Promise<{ buffer: Buffer; mime: string; note?: string }>;
+export function mcpGenerate(mcp: McpProviderSettings, server: McpServerEntry, req: { image: Buffer; images?: Buffer[]; prompt: string; followUpId?: string; noImage?: boolean }, onStatus?: (msg: string) => void): Promise<{ buffer: Buffer; mime: string; note?: string; followUpId?: string }>;

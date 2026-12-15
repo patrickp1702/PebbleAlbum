@@ -31,7 +31,11 @@ function withExt(name: string, ext: string): string {
 export async function openSvg(): Promise<OpenedSvg | null> {
   const r = await openDialog({ title: 'Open SVG', properties: ['openFile'], filters: [{ name: 'SVG', extensions: ['svg'] }] });
   if (r.canceled || !r.filePaths[0]) return null;
-  const file = r.filePaths[0];
+  return openSvgFile(r.filePaths[0]);
+}
+
+/** Read + sanitise an .svg the user picked in a dialog. */
+export async function openSvgFile(file: string): Promise<OpenedSvg> {
   rememberPath(file);
   const st = await fs.stat(file);
   if (st.size > MAX_SVG_BYTES) throw new Error('That SVG is larger than 50 MB.');

@@ -5,7 +5,8 @@
  *                 when an unfinished collage session exists).
  *   2. Tools    — the standalone tools (no project needed): Collage Creator,
  *                 Duplicate Finder, Duplicate Folders, Pixart, AI Enhance
- *                 (AI Enhance works on a saved project: it opens/creates one).
+ *                 (AI Enhance works on a saved project: it opens/creates one);
+ *                 under "Design tools": SVG Studio (a separate app, own window).
  *   3. Albums   — "Your albums": every SAVED project (read from the Pebble
  *                 projects folder), as compact cards showing the album's FIRST
  *                 page. A card opens its project; its trash button deletes it
@@ -44,6 +45,22 @@ const TOOLS: { to: string; icon: IconName; title: string; text: string }[] = [
   { to: '/folder-duplicates', icon: 'folders', title: 'Duplicate Folders', text: 'Find folders and files duplicated across drives.' },
   { to: '/enhance', icon: 'sparkles', title: 'AI Enhance', text: 'Re-imagine the scene and wardrobe with your AI agent — the real face stays.' },
 ];
+
+/** SVG Studio: a separate app in its own window (the main process builds it first when stale). */
+const studioBusy = ref(false);
+const offStudio = window.pebble.onSvgStudioStatus((s) => {
+  if (s.state === 'building' || s.state === 'opening') app.toast(s.message ?? '', 'info', 2500);
+  else if (s.state === 'error' && s.message) app.toast(s.message, 'error', 9000);
+});
+onBeforeUnmount(offStudio);
+async function openSvgStudio() {
+  if (studioBusy.value) return;
+  studioBusy.value = true;
+  try {
+    const r = await window.pebble.openSvgStudio();
+    if (!r.ok) app.toast(r.error ?? 'Could not open SVG Studio.', 'error', 9000);
+  } finally { studioBusy.value = false; }
+}
 
 async function refresh() {
   loading.value = true;
@@ -193,6 +210,24 @@ async function doDelete() {
                 <AppIcon name="chevron-right" :size="14" class="text-pebble-text-off group-hover:text-pebble-text" />
               </div>
               <div class="text-xs text-pebble-text-dim truncate">{{ t.text }}</div>
+            </div>
+          </button>
+        </div>
+        <!-- Design tools: separate apps, each in its own window -->
+        <h3 class="text-xs font-medium text-pebble-text-dim uppercase tracking-wide mt-4 mb-2">Design tools</h3>
+        <div class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">
+          <button type="button" :disabled="studioBusy" data-open-svg-studio
+                  class="group flex items-center gap-2.5 text-left rounded-lg bg-pebble-surface border border-pebble-border px-3 py-2.5 transition-colors hover:bg-pebble-hover hover:border-pebble-border-strong disabled:opacity-60"
+                  title="Draw or AI-generate vector stickers, icons, corners and frames — opens in its own window" @click="openSvgStudio">
+            <div class="h-8 w-8 shrink-0 rounded-md bg-pebble-surface-2 border border-pebble-border text-pebble-text grid place-items-center group-hover:text-pebble-accent-soft">
+              <AppIcon name="pencil" :size="18" />
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="text-sm font-medium flex items-center gap-1">
+                <span class="truncate">SVG Studio</span>
+                <AppIcon name="external" :size="13" class="text-pebble-text-off group-hover:text-pebble-text" />
+              </div>
+              <div class="text-xs text-pebble-text-dim truncate">Vector stickers, icons, corners, frames</div>
             </div>
           </button>
         </div>

@@ -30,6 +30,45 @@ export function nudge(dx: number, dy: number): void {
   doc.commit('Move');
 }
 
+/** Lock (not selectable on the canvas) / hide the selected elements; a mixed selection locks/hides all. */
+export function toggleLockSel(): void {
+  const doc = D();
+  const els = doc.selection.filter((e) => e !== doc.root);
+  if (!els.length) return;
+  const on = !els.every((e) => e.hasAttribute('data-studio-locked'));
+  for (const e of els) { if (on) e.setAttribute('data-studio-locked', '1'); else e.removeAttribute('data-studio-locked'); }
+  if (on) doc.clearSelection();
+  doc.commit(on ? 'Lock' : 'Unlock');
+}
+export function toggleHideSel(): void {
+  const doc = D();
+  const els = doc.selection.filter((e) => e !== doc.root);
+  if (!els.length) return;
+  for (const e of els) e.setAttribute('display', 'none');
+  doc.clearSelection();
+  doc.commit('Hide');
+}
+/** Unhide every hidden element and unlock everything. */
+export function showAll(): void {
+  const doc = D();
+  const hid = Array.from(doc.root.querySelectorAll('[display="none"],[data-studio-locked]'));
+  if (!hid.length) return;
+  for (const e of hid) { if (e.getAttribute('display') === 'none') e.removeAttribute('display'); e.removeAttribute('data-studio-locked'); }
+  doc.commit('Show all');
+}
+/** Select the next / previous sibling (Tab / ⇧Tab), wrapping around. */
+export function selectSibling(dir: 1 | -1): void {
+  const doc = D();
+  const cur = doc.selection[doc.selection.length - 1];
+  const parent = cur ? cur.parentElement : doc.focus ?? doc.root;
+  if (!parent) return;
+  const sibs = Array.from(parent.children).filter((e) => (isGraphic(e) || e.localName === 'g') && !doc.isLocked(e) && !doc.isHidden(e));
+  if (!sibs.length) return;
+  const i = cur ? sibs.indexOf(cur) : -1;
+  const n = sibs[i < 0 ? (dir > 0 ? 0 : sibs.length - 1) : (i + dir + sibs.length) % sibs.length];
+  doc.select(markRaw(n));
+}
+
 export function duplicate(offset = 10): void {
   const doc = D();
   const els = docOrder(doc.selection);

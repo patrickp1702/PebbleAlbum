@@ -84,6 +84,10 @@ const focusBox = computed(() => {
 
 const guides = computed(() => ed.guides.map((g) => (g.x !== undefined ? { x1: toScreen(g.x, 0).x, y1: 0, x2: toScreen(g.x, 0).x, y2: ed.vh } : { x1: 0, y1: toScreen(0, g.y!).y, x2: ed.vw, y2: toScreen(0, g.y!).y })));
 
+const userGuides = computed(() => ed.userGuides.map((g, i) => (g.x !== undefined
+  ? { i, ax: 'x' as const, x1: toScreen(g.x, 0).x, y1: 0, x2: toScreen(g.x, 0).x, y2: ed.vh }
+  : { i, ax: 'y' as const, x1: 0, y1: toScreen(0, g.y!).y, x2: ed.vw, y2: toScreen(0, g.y!).y })));
+
 const grid = computed(() => {
   const s = doc.snapping;
   if (!s.enabled || !s.grid) return null;
@@ -164,6 +168,13 @@ const crop = computed(() => {
 });
 
 const cut = computed(() => (ed.cutPoint && doc.tool === 'scissors' ? toScreen(ed.cutPoint.x, ed.cutPoint.y) : null));
+/** Lasso being drawn (screen px) and the region the node selection came from (user units → screen). */
+const lasso = computed(() => (ed.lasso ? ed.lasso.map((p) => `${p.x},${p.y}`).join(' ') : ''));
+const nodeRegion = computed(() => {
+  void view.value; void ed.tick;
+  if (doc.tool !== 'node' || !ed.node.region || !ed.node.sel.length) return '';
+  return ed.node.region.map((p) => { const q = toScreen(p.x, p.y); return `${q.x},${q.y}`; }).join(' ');
+});
 
 const CURSORS: Record<string, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
 const isGraphicSel = computed(() => { void doc.rev; return doc.selection.some((e) => isGraphic(e) || e.localName === 'g'); });
@@ -233,7 +244,14 @@ const isGraphicSel = computed(() => { void doc.rev; return doc.selection.some((e
     </template>
 
     <!-- guides, marquee, zoom rect, cut point -->
+    <g v-for="g in userGuides" :key="'ug' + g.i">
+      <line :x1="g.x1" :y1="g.y1" :x2="g.x2" :y2="g.y2" stroke="#06b6d4" stroke-width="1" />
+      <line :x1="g.x1" :y1="g.y1" :x2="g.x2" :y2="g.y2" stroke="transparent" stroke-width="8" :data-guide="g.i" :data-guide-axis="g.ax"
+            :style="{ pointerEvents: 'stroke', cursor: g.ax === 'x' ? 'col-resize' : 'row-resize' }" />
+    </g>
     <line v-for="(g, i) in guides" :key="'g' + i" :x1="g.x1" :y1="g.y1" :x2="g.x2" :y2="g.y2" stroke="#ec4899" stroke-width="1" />
+    <polygon v-if="lasso" :points="lasso" fill="rgba(59,130,246,0.08)" stroke="#3b82f6" stroke-width="1" stroke-dasharray="4 2" />
+    <polygon v-if="nodeRegion" :points="nodeRegion" fill="none" stroke="#f59e0b" stroke-width="1" stroke-dasharray="3 3" opacity="0.9" />
     <rect v-if="ed.marquee" :x="ed.marquee.x" :y="ed.marquee.y" :width="ed.marquee.w" :height="ed.marquee.h" fill="rgba(59,130,246,0.08)" stroke="#3b82f6" stroke-width="1" stroke-dasharray="4 2" />
     <rect v-if="ed.zoomRect" :x="ed.zoomRect.x" :y="ed.zoomRect.y" :width="ed.zoomRect.w" :height="ed.zoomRect.h" fill="none" stroke="#3b82f6" stroke-width="1" stroke-dasharray="4 2" />
     <g v-if="cut">

@@ -22,6 +22,7 @@ export function snapTargets(exclude: Element[] = []): SnapTargets {
     xs.push(vb.x, vb.x + vb.width / 2, vb.x + vb.width);
     ys.push(vb.y, vb.y + vb.height / 2, vb.y + vb.height);
   }
+  for (const g of ed.userGuides) { if (g.x !== undefined) xs.push(g.x); else if (g.y !== undefined) ys.push(g.y); }
   if (s.objects) {
     const sc = scope(doc);
     const els = Array.from(sc.children).filter((e) => !exclude.some((x) => x === e || x.contains(e) || e.contains(x)));

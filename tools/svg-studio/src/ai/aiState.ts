@@ -28,6 +28,8 @@ export const ai = reactive({
   entries: [] as ChatEntry[],
   status: '' as string,
   busy: false,
+  /** The AI chat the conversation continues (set from the last result; null = the next message starts a new chat). */
+  chatId: null as string | null,
   /** Last generated/traced kind → Add-to-Pebble default target. */
   lastKind: 'sticker' as ArtKind,
   /** Last prompt (a name suggestion for files). */
@@ -38,7 +40,8 @@ export const ai = reactive({
 });
 
 let seq = 0;
-export const nextId = (): number => ++seq;
+/** Unique across restarts too (chat cards come back from the session). */
+export const nextId = (): number => (seq = Math.max(seq + 1, Date.now()));
 
 export function targetForKind(kind: ArtKind): PebbleTarget {
   return kind === 'corner' ? 'corner' : kind === 'frame' ? 'frame' : 'sticker';

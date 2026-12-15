@@ -321,9 +321,11 @@ export function coerceArgs(args, schemaProps) {
  * Edit `req.image` with `req.prompt` through the configured MCP tool.
  * @param {object} mcp     the provider's mcp settings (tool, imageArg, promptArg, followUpArg, args, maxImageKB, timeoutSec, imageEncoding)
  * @param {object} server  the resolved server ({ name, command, args, env, cwd })
- * @param {{image:Buffer, images?:Buffer[], prompt:string}} req  `images` (2+) = merge: all in ONE call
+ * @param {{image:Buffer, images?:Buffer[], prompt:string, followUpId?:string, noImage?:boolean}} req
+ *   `images` (2+) = merge: all in ONE call. `followUpId` = continue that chat (sent as `mcp.followUpArg` on the first call);
+ *   `noImage` = omit the image argument (a follow-up edits the tool's own last image).
  * @param {(msg:string)=>void} [onStatus]
- * @returns {Promise<{buffer:Buffer, mime:string, note?:string}>}
+ * @returns {Promise<{buffer:Buffer, mime:string, note?:string, followUpId?:string}>}
  */
 export async function mcpGenerate(mcp, server, req, onStatus = () => {}) {
   if (!mcp?.tool) throw new Error('No MCP tool chosen.');
@@ -339,16 +341,18 @@ export async function mcpGenerate(mcp, server, req, onStatus = () => {}) {
     if (mcp.followUpArg) delete extra[mcp.followUpArg];
     const typeOf = (n) => (Array.isArray(props[n]?.type) ? props[n].type[0] : props[n]?.type);
     const encode = (f) => { const b = f.buffer.toString('base64'); return mcp.imageEncoding === 'base64' ? b : `data:${f.mime};base64,${b}`; };
-    const all = Array.isArray(req.images) && req.images.length > 1 ? req.images : [req.image];
+    const noImage = !!req.noImage;
+    const all = noImage ? [] : Array.isArray(req.images) && req.images.length > 1 ? req.images : [req.image];
     const fittedAll = [];
     // ONE budget for the whole call: bridges like TabBridge pass the request through Chrome
     // native messaging (≈1 MB per message) — 3 × 700 KB was silently dropped. Merges share it.
-    const perImageKB = Math.max(120, Math.floor((mcp.maxImageKB || 700) / all.length));
+    const perImageKB = Math.max(120, Math.floor((mcp.maxImageKB || 700) / Math.max(1, all.length)));
     for (const b of all) fittedAll.push(await fitImage(b, perImageKB)); // eslint-disable-line no-await-in-loop
     const fitted = fittedAll[0];
-    const imgVal = encode(fitted);
     const imgType = typeOf(mcp.imageArg);
-    const args = { ...extra, [mcp.promptArg]: req.prompt, [mcp.imageArg]: imgType === 'array' ? [imgVal] : imgVal };
+    const args = { ...extra, [mcp.promptArg]: req.prompt };
+    if (!noImage) { const imgVal = encode(fitted); args[mcp.imageArg] = imgType === 'array' ? [imgVal] : imgVal; }
+    if (req.followUpId && mcp.followUpArg) args[mcp.followUpArg] = String(req.followUpId);
     if (fittedAll.length > 1) {
       // Merge: every photo in the SAME call. The image argument itself may be a list (then all
       // go there); else photo 1 → the image argument and the rest → a list argument.
@@ -364,22 +368,30 @@ export async function mcpGenerate(mcp, server, req, onStatus = () => {}) {
         args[listArg] = vals.slice(1);
       }
     }
-    if (mcp.imageEncoding === 'base64' && props.mimeType && !args.mimeType) args.mimeType = fitted.mime;
+    if (!noImage && mcp.imageEncoding === 'base64' && props.mimeType && !args.mimeType) args.mimeType = fitted.mime;
     // Per-call wait: the tool's own timeout argument (if any) + slack; never past the deadline.
     const toolWait = Number(extra.timeoutSeconds ?? extra.timeout ?? 0) || 0;
     const callMs = () => Math.max(15_000, Math.min(deadline - Date.now(), (toolWait ? toolWait + 30 : 180) * 1000));
 
-    onStatus(fittedAll.length > 1
+    onStatus(noImage
+      ? `Continuing the chat with ${mcp.tool}…`
+      : fittedAll.length > 1
       ? `Sending ${fittedAll.length} photos (${Math.round(fittedAll.reduce((s, f) => s + f.buffer.length, 0) / 1024)} KB) to ${mcp.tool}…`
       : `Sending the photo (${Math.round(fitted.buffer.length / 1024)} KB) to ${mcp.tool}…`);
     let result = await c.callTool(mcp.tool, args, callMs());
     let polls = 0;
+    let lastId = null;
     for (;;) {
       if (result?.isError) throw new Error(`${mcp.tool}: ${c.scrub(textOf(result) || 'the tool reported an error')}`);
       const img = imageOf(result);
-      if (img) return { ...img, note: `via MCP ${server.name || ''} ${mcp.tool}${polls ? ` (after ${polls} follow-up${polls === 1 ? '' : 's'})` : ''}`.replace(/\s+/g, ' ').trim() };
       const summary = summaryOf(result);
       const id = followUpIdOf(summary, mcp.followUpArg);
+      if (id) lastId = id;
+      if (img) {
+        const out = { ...img, note: `via MCP ${server.name || ''} ${mcp.tool}${polls ? ` (after ${polls} follow-up${polls === 1 ? '' : 's'})` : ''}`.replace(/\s+/g, ' ').trim() };
+        if (lastId) out.followUpId = lastId;
+        return out;
+      }
       if (!(isPending(summary) && id && mcp.followUpArg)) {
         const said = c.scrub(summary?.text || textOf(result)).slice(0, 300);
         const st = summary?.status ? ` (status ${summary.status})` : '';

@@ -140,11 +140,11 @@ async function resolveMcpServer(cfg, home) {
 
 async function mcpProviderGenerate(cfg, req, opts) {
   const server = await resolveMcpServer(cfg, opts?.home);
-  const out = await mcpGenerate(cfg.mcp, server, { image: req.image, images: req.images, prompt: req.prompt }, opts?.onStatus);
+  const out = await mcpGenerate(cfg.mcp, server, { image: req.image, images: req.images, prompt: req.prompt, followUpId: req.followUpId, noImage: req.noImage }, opts?.onStatus);
   const buffer = out.buffer;
   const m = await sharp(buffer).metadata().catch(() => ({}));
   const mime = m.format ? `image/${m.format === 'jpeg' ? 'jpeg' : m.format}` : out.mime;
-  return { buffer, mime, width: m.width, height: m.height, model: `${server.name} · ${cfg.mcp.tool}`, note: [out.note, req.mask ? 'mask ignored (MCP tools take no mask)' : ''].filter(Boolean).join(' · ') || undefined };
+  return { buffer, mime, width: m.width, height: m.height, model: `${server.name} · ${cfg.mcp.tool}`, followUpId: out.followUpId, note: [out.note, req.mask ? 'mask ignored (MCP tools take no mask)' : ''].filter(Boolean).join(' · ') || undefined };
 }
 
 /** Connect + tools/list: the tool exists and has the chosen arguments. No image is sent. */

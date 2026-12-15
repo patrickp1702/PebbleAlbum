@@ -26,6 +26,8 @@ export interface NodeEditState {
   model: PathModel | null;
   /** Selected nodes as "subpath:index". */
   sel: string[];
+  /** The region (root user units) the current node selection was dragged out with, for "Separate". */
+  region: Pt[] | null;
 }
 
 export interface TextEditState {
@@ -41,7 +43,17 @@ export interface TextEditState {
   pathId?: string;
 }
 
+const LS = 'svgstudio.nudge';
+function loadNudge(): { small: number; big: number } {
+  try { const v = JSON.parse(localStorage.getItem(LS) || ''); if (v.small > 0 && v.big > 0) return { small: +v.small, big: +v.big }; } catch { /* default */ }
+  return { small: 1, big: 10 };
+}
+
 export const ed = reactive({
+  /** Arrow-key nudge distances (user units): plain / with Shift. Persisted. */
+  nudge: loadNudge(),
+  /** User guides dragged out of the rulers (user units); editor-session only, not saved in the SVG. */
+  userGuides: [] as Guide[],
   viewport: null as HTMLElement | null,
   /** Shadow root the document is mounted in (hit-testing must query it, not `document`). */
   shadow: null as ShadowRoot | null,
@@ -70,7 +82,10 @@ export const ed = reactive({
   freehand: null as Pt[] | null,
   /** Crop tool's live rectangle (user units), null = current viewBox. */
   crop: null as Rect | null,
-  node: { el: null, model: null, sel: [] } as NodeEditState,
+  node: { el: null, model: null, sel: [], region: null } as NodeEditState,
+  /** Node tool: lasso instead of rectangle selection; the lasso being drawn (screen px). */
+  nodeLasso: false,
+  lasso: null as Pt[] | null,
   text: null as TextEditState | null,
   /** A drag gesture is in progress (hides hover). */
   dragging: false,
@@ -136,10 +151,12 @@ export function fitView(rect?: Rect, pad = 40): void {
   d.panY = (ed.vh - r.h * z) / 2 - r.y * z;
 }
 
+export function saveNudge(): void { try { localStorage.setItem(LS, JSON.stringify(ed.nudge)); } catch { /* ignore */ } }
+
 /** Clear transient tool state (tool switch, undo, load). */
 export function resetTransient(): void {
-  ed.marquee = null; ed.zoomRect = null; ed.pen = null; ed.freehand = null; ed.crop = null;
+  ed.marquee = null; ed.lasso = null; ed.zoomRect = null; ed.pen = null; ed.freehand = null; ed.crop = null;
   ed.guides = []; ed.cutPoint = null; ed.dragging = false; ed.hover = null;
-  ed.node.el = null; ed.node.model = null; ed.node.sel = [];
+  ed.node.el = null; ed.node.model = null; ed.node.sel = []; ed.node.region = null;
   ed.tick++;
 }

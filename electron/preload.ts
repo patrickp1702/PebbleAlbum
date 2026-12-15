@@ -100,6 +100,12 @@ const api: PebbleApi = {
   editorFaceRelight: (req) => ipcRenderer.invoke('editor:faceRelight', req),
   editorPickFacePhotos: (folder) => ipcRenderer.invoke('editor:pickFacePhotos', folder),
   openBlendWindow: (req) => ipcRenderer.invoke('blend:openWindow', req),
+  openSvgStudio: () => ipcRenderer.invoke('svgStudio:open'),
+  onSvgStudioStatus: (cb) => {
+    const h = (_e: unknown, s: { state: 'building' | 'opening' | 'opened' | 'error'; message?: string }) => cb(s);
+    ipcRenderer.on('svgStudio:status', h);
+    return () => { ipcRenderer.removeListener('svgStudio:status', h); };
+  },
   blendSaved: (info) => ipcRenderer.invoke('blend:saved', info),
   focusMainWindow: () => ipcRenderer.invoke('blend:focusMain'),
   onBlendSaved: (cb) => {

@@ -12,6 +12,7 @@
 import { onMounted, onBeforeUnmount, watch } from 'vue';
 import { useDocStore } from '@studio/stores/doc';
 import { studio } from '@studio/lib/api';
+import { initTabs } from '@studio/stores/tabs';
 import AppHeader from '@studio/ai/AppHeader.vue';
 import ChatPanel from '@studio/ai/ChatPanel.vue';
 import TopToolbar from '@studio/editor/TopToolbar.vue';
@@ -28,6 +29,8 @@ let off: (() => void) | null = null;
 onMounted(() => {
   // The native menu's toggles that belong to the shell; everything else is handled by the owners.
   off = studio?.onMenu((cmd) => { if (cmd === 'toggleChat') doc.chatOpen = !doc.chatOpen; }) ?? null;
+  // Bring back the tabs of the last session (each with its drawing and AI chat).
+  void initTabs();
 });
 onBeforeUnmount(() => off?.());
 </script>

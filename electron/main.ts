@@ -21,6 +21,7 @@ import { registerFolderDupIpc } from './ipc/folderdup.ipc';
 import { registerEnhanceIpc } from './ipc/enhance.ipc';
 import { registerEnhanceJobIpc } from './ipc/enhanceJobs';
 import { registerBlendIpc } from './ipc/blend.ipc';
+import { registerSvgStudioIpc } from './ipc/svgStudio.ipc';
 
 const __dirnameLocal = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
@@ -165,6 +166,7 @@ app.whenReady().then(() => {
   registerEnhanceIpc();
   registerEnhanceJobIpc();
   registerBlendIpc();
+  registerSvgStudioIpc();
   createWindow();
 
   app.on('activate', () => {

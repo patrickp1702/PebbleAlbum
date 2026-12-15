@@ -204,6 +204,9 @@ export interface PebbleApi {
   editorPickFacePhotos: (sourceFolder: string) => Promise<string[]>;
   /** Blend Studio — the AI-version + original-faces editor in its own window (one per photo + version). */
   openBlendWindow: (req: BlendWindowRequest) => Promise<{ reused: boolean }>;
+  /** SVG Studio (tools/svg-studio) in its own window/process; builds it first when stale. Progress via onSvgStudioStatus. */
+  openSvgStudio: () => Promise<{ ok: boolean; error?: string }>;
+  onSvgStudioStatus: (cb: (s: { state: 'building' | 'opening' | 'opened' | 'error'; message?: string }) => void) => () => void;
   /** Blend Studio saved a result → every other window is told (onBlendSaved). */
   blendSaved: (info: BlendSavedInfo) => Promise<void>;
   onBlendSaved: (cb: (info: BlendSavedInfo) => void) => () => void;

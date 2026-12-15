@@ -7,6 +7,7 @@
 import { onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
 import { useDocStore } from '@studio/stores/doc';
 import { ed, fitView } from './state';
+import { beginGuideDrag } from './guides';
 
 const SIZE = 20;
 const doc = useDocStore();
@@ -98,6 +99,6 @@ onBeforeUnmount(() => stop?.());
 <template>
   <button type="button" class="absolute left-0 top-0 w-5 h-5 bg-pebble-surface border-r border-b border-pebble-border-strong hover:bg-pebble-hover"
           title="Fit artboard (⌘0)" aria-label="Fit artboard" @click="fitView()" />
-  <canvas ref="top" class="absolute top-0 pointer-events-none" style="left: 20px" />
-  <canvas ref="left" class="absolute left-0 pointer-events-none" style="top: 20px" />
+  <canvas ref="top" class="absolute top-0" style="left: 20px; cursor: row-resize" title="Drag down to add a guide" data-ruler="top" @pointerdown="beginGuideDrag('y', $event)" />
+  <canvas ref="left" class="absolute left-0" style="top: 20px; cursor: col-resize" title="Drag right to add a guide" data-ruler="left" @pointerdown="beginGuideDrag('x', $event)" />
 </template>

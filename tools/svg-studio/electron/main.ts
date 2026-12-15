@@ -7,12 +7,12 @@
  * Env (tests): HOME (→ ~/PebbleAlbum), PEBBLE_HOME (→ provider settings),
  * STUDIO_USER_DATA (→ the tool's own work/library folder), STUDIO_DEBUG_PORT (CDP).
  */
-import { app, BrowserWindow, dialog, shell } from 'electron';
+import { app, BrowserWindow, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerStudioIpc } from './ipc';
 import { buildMenu } from './menu';
-import { isDirty, setMainWindow } from './state';
+import { setMainWindow } from './state';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,14 +40,8 @@ function createWindow(): void {
   });
   setMainWindow(win);
   win.once('ready-to-show', () => win?.show());
-  win.on('close', (e) => {
-    if (!isDirty() || !win) return;
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'question', buttons: ['Close without saving', 'Cancel'], defaultId: 1, cancelId: 1,
-      message: 'Close SVG Studio without saving?', detail: 'The drawing has unsaved changes.',
-    });
-    if (choice !== 0) e.preventDefault();
-  });
+  // No "unsaved changes" prompt: every open tab is kept in the session (the renderer saves it
+  // synchronously while the window unloads) and comes back on the next start.
   win.on('closed', () => { win = null; setMainWindow(null); });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -58,6 +52,18 @@ function createWindow(): void {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
   if (devUrl) win.loadURL(devUrl);
   else win.loadFile(path.join(here, '../renderer/index.html'));
+}
+
+// One SVG Studio at a time: a second launch (e.g. another click in Pebble) focuses the open window.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
 }
 
 app.whenReady().then(() => {

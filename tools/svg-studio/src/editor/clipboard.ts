@@ -12,6 +12,7 @@ import { markRaw } from 'vue';
 import { useDocStore, parseSvg, isGraphic, SVG_NS } from '@studio/stores/doc';
 import { docOrder, localMatrix, parentToRoot, referencedIds, reId, setMatrix } from './geometry';
 import { insertFragment } from './ops';
+import { looksLikeSvgDocument, pasteSvgDocument } from './pasteSvg';
 
 let internal = '';
 /** Time of the last DOM clipboard event / menu fallback, to drop the duplicate when both fire. */
@@ -128,6 +129,8 @@ function onPaste(e: ClipboardEvent): void {
   lastAt.dom.paste = performance.now();
   if (recent(lastAt.menu.paste)) return;
   const svg = dt.getData('image/svg+xml') || dt.getData('text/plain');
+  // A whole SVG from another app: sanitised, fitted, as one group (or as the drawing when it is empty).
+  if (svg && svg.trim() !== internal.trim() && looksLikeSvgDocument(svg)) { void pasteSvgDocument(svg); return; }
   if (svg && pasteMarkup(svg)) return;
   const file = Array.from(dt.files).find((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
   if (file) { pasteImage(file); return; }
@@ -143,12 +146,13 @@ export async function menuCopy(cut: boolean): Promise<void> {
   copySelection(cut);
   try { await navigator.clipboard.writeText(xml); } catch { /* internal clipboard still works */ }
 }
-export async function menuPaste(): Promise<void> {
+export async function menuPaste(offset = 10): Promise<void> {
   if (recent(lastAt.dom.paste)) return;
   lastAt.menu.paste = performance.now();
   let text = '';
   try { text = await navigator.clipboard.readText(); } catch { /* fall back */ }
-  if (!(text && pasteMarkup(text)) && internal) pasteMarkup(internal);
+  if (text && text.trim() !== internal.trim() && looksLikeSvgDocument(text)) { await pasteSvgDocument(text); return; }
+  if (!(text && pasteMarkup(text, offset)) && internal) pasteMarkup(internal, offset);
 }
 
 export function installClipboard(): () => void {

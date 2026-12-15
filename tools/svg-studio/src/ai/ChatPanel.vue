@@ -5,17 +5,20 @@
  * preview), and the composer (kind + style chips, Generate ⌘Enter, Import image,
  * Try sample offline). Live status lines come from studio.onStatus.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { ArtKind, ArtStyle } from '@shared-studio/ipc';
 import { studio } from '@studio/lib/api';
 import StudioIcon from '@studio/ui/StudioIcon.vue';
 import IconBtn from '@studio/ui/IconBtn.vue';
 import TracePreview from './TracePreview.vue';
 import { ai, errText, nextId, type ChatResult } from './aiState';
+import { tabs, setTabChatId } from '@studio/stores/tabs';
 
 const prompt = ref('');
 const kind = ref<ArtKind>('sticker');
 const style = ref<ArtStyle>('gold');
+// A different kind or style is a different piece of art: the next message starts a new AI chat.
+watch([kind, style], () => { if (ai.chatId) { ai.chatId = null; ai.status = ''; } });
 const list = ref<HTMLElement | null>(null);
 
 const KINDS: { value: ArtKind; label: string; icon: string; title: string }[] = [
@@ -23,11 +26,13 @@ const KINDS: { value: ArtKind; label: string; icon: string; title: string }[] = 
   { value: 'corner', label: 'Corner', icon: 'ai-corner', title: 'A corner ornament (drawn for the top-left corner)' },
   { value: 'frame', label: 'Frame', icon: 'frame', title: 'A photo frame: one corner is generated and mirrored into all four' },
   { value: 'sketch', label: 'Sketch', icon: 'ai-sketch', title: 'A line-art sketch' },
+  { value: 'icon', label: 'Icon', icon: 'grid', title: 'A simple, bold app / UI-style icon (square; added to Pebble as a sticker)' },
 ];
 const STYLES: { value: ArtStyle; label: string; title: string }[] = [
   { value: 'gold', label: 'Gold foil', title: "Traced line art in Pebble's gold (follows the album's art colour)" },
-  { value: 'line', label: 'Line art', title: 'Dark ink line art' },
-  { value: 'flat', label: 'Flat colours', title: 'A few solid colours, traced as colour layers' },
+  { value: 'line', label: 'Line art', title: 'Dark ink outlines only' },
+  { value: 'filled', label: 'Filled', title: 'Solid filled silhouette in one colour' },
+  { value: 'flat', label: 'Flat', title: 'A few solid colours, traced as colour layers' },
 ];
 
 const providerTitle = computed(() => {
@@ -65,8 +70,13 @@ async function generate(mock = false): Promise<void> {
   ai.lastKind = kind.value; ai.lastPrompt = text;
   if (!mock) prompt.value = '';
   void scrollDown();
+  // The tab this conversation belongs to (the user may switch tabs while it runs).
+  const tabId = tabs.active;
   try {
-    card.source = await studio.generate({ prompt: text || 'sample', kind: kind.value, style: style.value, mock });
+    const prev = ai.entries.slice(0, -2).reverse().find((e) => e.role === 'user' && !e.mock);
+    const src = await studio.generate({ prompt: text || 'sample', kind: kind.value, style: style.value, mock, chatId: mock ? undefined : ai.chatId ?? undefined, previous: ai.chatId && prev?.role === 'user' ? prev.text : undefined });
+    card.source = src;
+    if (!mock && src.chatId) setTabChatId(tabId, src.chatId);
   } catch (e) {
     card.error = errText(e);
   } finally {
@@ -86,6 +96,10 @@ async function importImage(): Promise<void> {
     const card = pushResult('Imported image');
     card.error = errText(e); card.pending = false;
   }
+}
+
+function newChat(): void {
+  ai.chatId = null;
 }
 
 function removeEntry(id: number): void {
@@ -112,6 +126,10 @@ onBeforeUnmount(() => offStatus?.());
       <StudioIcon name="sparkles" :size="15" class="text-pebble-accent-soft" />
       <span class="text-xs text-pebble-text truncate flex-1" data-provider-label>{{ ai.provider?.label ?? '…' }}</span>
       <span v-if="isMock" class="pa-chip">mock</span>
+      <button v-if="ai.chatId" type="button" class="pa-chip hover:!text-pebble-text" data-new-chat
+              title="Continuing the same AI chat — click to start a fresh chat" @click="newChat">
+        <StudioIcon name="plus" :size="11" /> New chat
+      </button>
       <StudioIcon v-if="ai.provider" :name="ai.provider.configured ? 'check' : 'alert'" :size="14"
                   :class="ai.provider.configured ? 'text-pebble-success' : 'text-pebble-warning'" />
       <IconBtn icon="repeat" label="Re-read the AI settings" :size="14" class="!w-6 !h-6" @click="refreshProvider" />
@@ -121,7 +139,7 @@ onBeforeUnmount(() => offStatus?.());
     <div ref="list" class="flex-1 min-h-0 overflow-y-auto studio-scroll px-3 py-3 space-y-3" data-chat-list>
       <div v-if="!ai.entries.length" class="pt-6 text-center space-y-2">
         <StudioIcon name="ai-chat" :size="28" class="mx-auto text-pebble-text-off" />
-        <p class="pa-hint max-w-[240px] mx-auto">Describe a symbol, corner, frame or sketch. The image is traced into clean SVG you can edit and add to Pebble.</p>
+        <p class="pa-hint max-w-[240px] mx-auto">Describe a symbol, corner, frame, icon or sketch. The image is traced into clean SVG you can edit and add to Pebble.</p>
       </div>
       <template v-for="e in ai.entries" :key="e.id">
         <div v-if="e.role === 'user'" class="flex justify-end">
@@ -173,7 +191,7 @@ onBeforeUnmount(() => offStatus?.());
           {{ s.label }}
         </button>
       </div>
-      <textarea v-model="prompt" rows="3" placeholder="e.g. a rose with two buds and leaves" data-prompt
+      <textarea v-model="prompt" rows="3" :placeholder="ai.chatId ? 'Ask for a change, e.g. make the lines thinner' : 'e.g. a rose with two buds and leaves'" data-prompt
                 class="pa-input w-full resize-none !text-sm" @keydown="onKey" />
       <div class="flex items-center gap-1">
         <IconBtn icon="ai-import" label="Import an image to vectorise" @click="importImage" />

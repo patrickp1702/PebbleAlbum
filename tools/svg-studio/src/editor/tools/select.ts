@@ -6,7 +6,7 @@
 import { markRaw } from 'vue';
 import { useDocStore, isGraphic } from '@studio/stores/doc';
 import { ed, toScreen, type Rect } from '../state';
-import { hitTest, scope } from '../geometry';
+import { hitTest, scope, reId, docOrder } from '../geometry';
 import { snapMove, snapPoint, snapTargets, clearGuides, type SnapTargets } from '../snap';
 import { DRAG_PX, type PointerCtx, type Tool } from './types';
 import { SHAPE_TAGS, type Pt } from '../pathData';
@@ -50,6 +50,9 @@ const st = {
   box: null as Rect | null,
   additive: false,
   angle0: 0,
+  dup: false,
+  /** ⌥-drag: the originals the copies were made from (reselected on cancel). */
+  dupFrom: [] as Element[],
 };
 
 function restore(): void {
@@ -65,8 +68,20 @@ function pointInFrame(u: Pt, f: Frame): boolean {
   return p.x >= f.box.x && p.x <= f.box.x + f.box.w && p.y >= f.box.y && p.y <= f.box.y + f.box.h;
 }
 
-function beginMove(): void {
+function beginMove(dup = false): void {
   const doc = useDocStore();
+  st.dup = false;
+  if (dup) {
+    // ⌥-drag: leave the originals in place and drag fresh copies
+    const out: Element[] = [];
+    for (const el of docOrder(doc.selection)) {
+      const c = el.cloneNode(true) as Element;
+      reId([c], doc);
+      el.after(c);
+      out.push(markRaw(c));
+    }
+    if (out.length) { st.dupFrom = [...doc.selection]; doc.select(out); st.dup = true; }
+  }
   const els = doc.selection.filter((e) => isGraphic(e));
   if (!els.length) { st.mode = 'none'; return; }
   capture(els);
@@ -117,7 +132,7 @@ export const selectTool: Tool = {
   drag(c) {
     const doc = useDocStore();
     const far = Math.hypot(c.s.x - st.startS.x, c.s.y - st.startS.y) > DRAG_PX;
-    if (st.mode === 'pending' && far) beginMove();
+    if (st.mode === 'pending' && far) beginMove(c.e.altKey);
     if (st.mode === 'click-empty' && far) st.mode = 'marquee';
 
     if (st.mode === 'move' && st.box && st.targets) {
@@ -153,7 +168,7 @@ export const selectTool: Tool = {
     st.mode = 'none';
     ed.dragging = false;
     clearGuides();
-    if (mode === 'move') doc.commit('Move');
+    if (mode === 'move') doc.commit(st.dup ? 'Duplicate' : 'Move');
     else if (mode === 'resize') doc.commit('Resize');
     else if (mode === 'rotate') doc.commit('Rotate');
     else if (mode === 'marquee' && ed.marquee) {
@@ -208,14 +223,21 @@ export const selectTool: Tool = {
   key(e) {
     if (e.key !== 'Escape') return false;
     const doc = useDocStore();
-    if (st.mode !== 'none') { restore(); st.mode = 'none'; ed.dragging = false; ed.marquee = null; clearGuides(); doc.touch(); return true; }
+    if (st.mode !== 'none') { selectTool.cancel?.(); return true; }
     if (doc.selection.length) { doc.clearSelection(); return true; }
     if (doc.focus) { const f = doc.focus; doc.focus = null; doc.select(f); return true; }
     return false;
   },
 
   cancel() {
-    if (st.mode === 'move' || st.mode === 'resize' || st.mode === 'rotate') { restore(); useDocStore().touch(); }
+    const doc = useDocStore();
+    if (st.mode === 'move' && st.dup) {
+      // ⌥-drag cancelled: drop the copies, back to the originals
+      for (const c of st.els) c.remove();
+      doc.select(st.dupFrom.filter((e) => doc.root.contains(e)));
+      st.dup = false; st.dupFrom = [];
+      doc.touch();
+    } else if (st.mode === 'move' || st.mode === 'resize' || st.mode === 'rotate') { restore(); doc.touch(); }
     st.mode = 'none'; ed.dragging = false; ed.marquee = null; clearGuides();
   },
 };

@@ -9,9 +9,9 @@
 // ── AI generation ────────────────────────────────────────────────────────────
 
 /** What the user is making. Decides the prompt template, trace defaults and the Add-to-Pebble target. */
-export type ArtKind = 'sticker' | 'corner' | 'frame' | 'sketch';
+export type ArtKind = 'sticker' | 'corner' | 'frame' | 'sketch' | 'icon';
 /** Style hint for the prompt and the default recolour. */
-export type ArtStyle = 'gold' | 'line' | 'flat';
+export type ArtStyle = 'gold' | 'line' | 'filled' | 'flat';
 
 /** Key-free summary of the AI Enhance provider setup (never contains a key). */
 export interface StudioProviderInfo {
@@ -36,6 +36,10 @@ export interface GenerateArtRequest {
   style: ArtStyle;
   /** Force the offline mock (bundled sample PNG through the mock provider). */
   mock?: boolean;
+  /** Continue this chat (MCP provider only; returned as SourceImage.chatId by the previous generation). Absent = start a new chat. */
+  chatId?: string;
+  /** The earlier request of this chat (used when the chat cannot be continued, so the change has context). */
+  previous?: string;
 }
 
 /** A raster source image held by the main process (generated, imported, or a sample). */
@@ -54,6 +58,8 @@ export interface SourceImage {
   note?: string;
   kind?: ArtKind;
   style?: ArtStyle;
+  /** The AI chat this image came from (MCP provider only); pass back in GenerateArtRequest.chatId to refine it. */
+  chatId?: string;
 }
 
 // ── Vectorising ──────────────────────────────────────────────────────────────
@@ -84,6 +90,11 @@ export interface TraceOptions {
   frameWindow: number;
   /** Frames, frameSource 'quarter': rebuild all four corners by mirroring the top-left quarter. */
   mirrorCorners: boolean;
+  /**
+   * One <path> per shape (outline + its holes) instead of one compound path per colour.
+   * Default true; false = one compound path per layer. Absent = true.
+   */
+  separateShapes?: boolean;
   /** Trace dark-on-light (false) or light-on-dark (true) in line mode. */
   invert: boolean;
   /** Long side in px used for tracing (source resolution capped here). 512..4096. */
@@ -162,6 +173,43 @@ export interface OpenedSvg {
   note?: string;
 }
 
+// ── Tabs, session, projects ──────────────────────────────────────────────────
+
+/** One undo/redo step as stored in a session (document XML + selected index paths). */
+export interface HistoryStep { label: string; xml: string; selection: number[][] }
+
+/**
+ * Everything one editor tab holds: the drawing (+ its history in a session), the view,
+ * the reference layer and the tab's own AI chat. Chat entries are the renderer's
+ * ChatEntry objects with the source images' preview data stripped (re-read by id).
+ */
+export interface TabSnapshot {
+  id: string;
+  xml: string;
+  fileName: string;
+  /** The .svg this tab was opened from (null = none). */
+  filePath: string | null;
+  /** The .svgstudio project this tab is saved as (null = not saved as a project). */
+  projectPath: string | null;
+  dirty: boolean;
+  history?: { undo: HistoryStep[]; redo: HistoryStep[]; base: HistoryStep } | null;
+  view?: { zoom: number; panX: number; panY: number } | null;
+  reference?: { dataUrl: string; x: number; y: number; width: number; height: number; visible: boolean; opacity: number } | null;
+  chat: { entries: unknown[]; chatId: string | null; lastKind: ArtKind; lastPrompt: string };
+}
+
+/** The open tabs, restored on the next start (<userData>/svg-studio/session.json). */
+export interface StudioSession {
+  version: 1; active: string | null; tabs: TabSnapshot[];
+  /** Set by sessionLoad when the previous file could not be read (it is kept aside, not overwritten). */
+  note?: string;
+}
+
+/** Result of File › Open: an SVG, or a saved project (.svgstudio). */
+export type OpenedFile =
+  | ({ kind: 'svg' } & OpenedSvg)
+  | { kind: 'project'; path: string; name: string; tab: TabSnapshot; note?: string };
+
 export interface ExportRasterRequest {
   svg: string;
   format: 'png' | 'jpeg';
@@ -177,7 +225,7 @@ export interface LibraryItem { id: string; name: string; svg: string; savedAt: s
 
 /** Commands sent from the native menu to the renderer (`studio:menu`). */
 export type MenuCommand =
-  | 'new' | 'open' | 'save' | 'saveAs' | 'exportSvg' | 'exportPng' | 'exportJpeg' | 'addToPebble'
+  | 'new' | 'open' | 'save' | 'saveAs' | 'closeTab' | 'reopenTab' | 'nextTab' | 'prevTab' | 'exportSvg' | 'exportPng' | 'exportJpeg' | 'addToPebble'
   | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'selectAll'
   | 'group' | 'ungroup' | 'zoomIn' | 'zoomOut' | 'zoomFit' | 'zoom100' | 'toggleXml' | 'toggleChat';
 
@@ -195,6 +243,16 @@ export interface StudioApi {
   // Files
   sanitize(svg: string): Promise<string>;
   openSvg(): Promise<OpenedSvg | null>;
+  /** Open dialog for an .svg or a project (.svgstudio). */
+  openFile(): Promise<OpenedFile | null>;
+  /** Save a tab as a project (.svgstudio, the drawing + its chat + source images). Overwrites only a dialog-approved path. */
+  saveProject(tab: TabSnapshot, suggestedName: string, path?: string | null): Promise<SavedFile | null>;
+  /** Preview data URL of a work image (chat cards restored from a session/project), or null if it is gone. */
+  sourcePreview(id: string): Promise<string | null>;
+  sessionLoad(): Promise<StudioSession | null>;
+  sessionSave(session: StudioSession): Promise<void>;
+  /** Synchronous save (window closing). */
+  sessionSaveSync(session: StudioSession): void;
   saveSvg(svg: string, suggestedName: string, path?: string | null): Promise<SavedFile | null>;
   exportRaster(req: ExportRasterRequest): Promise<SavedFile | null>;
   // Pebble
@@ -220,6 +278,12 @@ export const CH = {
   trace: 'studio:trace',
   sanitize: 'studio:sanitize',
   openSvg: 'studio:openSvg',
+  openFile: 'studio:openFile',
+  saveProject: 'studio:saveProject',
+  sourcePreview: 'studio:sourcePreview',
+  sessionLoad: 'studio:sessionLoad',
+  sessionSave: 'studio:sessionSave',
+  sessionSaveSync: 'studio:sessionSaveSync',
   saveSvg: 'studio:saveSvg',
   exportRaster: 'studio:exportRaster',
   addToPebble: 'studio:addToPebble',
@@ -234,17 +298,19 @@ export const CH = {
 
 /** Defaults per kind (the renderer starts from these; the user tunes with sliders). */
 export function defaultTraceOptions(kind: ArtKind, style: ArtStyle): TraceOptions {
-  const colorMode = style === 'flat' && kind !== 'sketch';
+  const colorMode = style === 'flat' && kind !== 'sketch' && kind !== 'icon';
+  const filled = style === 'filled';
   return {
     mode: colorMode ? 'color' : 'line',
     threshold: -1,
     turdSize: kind === 'sketch' ? 4 : 8,
-    smoothing: 1.0,
-    simplify: 0.2,
+    smoothing: kind === 'icon' ? 0.8 : 1.0,
+    simplify: kind === 'icon' ? 0.3 : 0.2,
     colors: 6,
     background: 'auto',
-    recolor: style === 'gold' ? 'gold' : 'none',
+    recolor: style === 'gold' ? 'gold' : filled ? 'solid' : 'none',
     solidColor: '#2b2b2b',
+    separateShapes: true,
     frameWindow: 0,
     mirrorCorners: kind === 'frame',
     invert: false,

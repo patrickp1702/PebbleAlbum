@@ -145,11 +145,20 @@ const KIND_TEXT: Record<ArtKind, string> = {
   // We assemble the frame ourselves (vectorize: frameSource 'corner'): ask for ONE corner piece.
   frame: 'ONE ornamental corner piece for the TOP-LEFT corner of a photo frame, designed to be mirrored into the four corners of the frame: the ornament hugs the top edge and the left edge and grows out of the top-left corner, sweeping right along the top and down along the left side, with ends that taper off gracefully so a thin border line can continue from them; the rest of the canvas (centre, right and bottom) stays completely empty',
   sketch: 'a hand-drawn line-art sketch illustration, centred',
+  icon: 'a single simple, bold, centred app / UI-style icon on a square canvas: clean geometric shapes, very few details, no text, one clear idea that reads at small sizes',
 };
 const STYLE_TEXT: Record<ArtStyle, string> = {
   gold: 'single-colour dark ink line art on pure white, elegant fine lines of even weight, no shading, no fills, no gradients, no text (it will be turned into gold foil later)',
   line: 'clean single-colour black line art on pure white, smooth confident strokes of even weight, no shading, no hatching, no text',
+  filled: 'a solid filled silhouette in ONE solid colour (black) on pure white: bold filled shapes only, no outlines-only drawing, no gradients, no shading, no texture, no text',
   flat: 'flat vector illustration, a few solid colours, no gradients, no shadows, no texture, clean outlines, pure white background',
+};
+
+const STYLE_SHORT: Record<ArtStyle, string> = {
+  gold: 'single-colour fine line art',
+  line: 'single-colour line art',
+  filled: 'solid filled single-colour shapes',
+  flat: 'flat colours',
 };
 
 export function buildPrompt(userPrompt: string, kind: ArtKind, style: ArtStyle): string {
@@ -159,12 +168,22 @@ export function buildPrompt(userPrompt: string, kind: ArtKind, style: ArtStyle):
     subject ? `Subject: ${subject}.` : '',
     `Style: ${STYLE_TEXT[style]}.`,
     'Requirements: pure white background (#FFFFFF) everywhere outside the art, no text, no letters, no watermark, no signature, no border unless asked,',
+    kind === 'icon' ? 'Plain white background, square composition, bold crisp shapes,' : '',
     `${kind === 'corner' || kind === 'frame' ? 'anchored in the top-left corner' : 'centred'} with a generous empty margin, crisp sharp edges, high contrast, suitable for vector tracing.`,
   ].filter(Boolean).join(' ');
 }
 
+/** A follow-up message in an existing chat: the model still has its last image, so just refine it. */
+export function buildFollowUpPrompt(userPrompt: string, kind: ArtKind, style: ArtStyle): string {
+  const change = String(userPrompt || '').trim().slice(0, 1500);
+  return [
+    `Edit your previous image: ${change}.`,
+    `Keep it ${kind === 'corner' || kind === 'frame' ? 'anchored in the top-left corner' : 'centred'} on a pure white background, ${STYLE_SHORT[style]}, no text, crisp edges.`,
+  ].join(' ');
+}
+
 // ── Work images ──────────────────────────────────────────────────────────────
-const ID_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/i;
+export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/i;
 function newId(prefix: string): string {
   return `${prefix}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -174,7 +193,7 @@ export function sourcePathOf(id: string): string {
   return path.join(workDir(), `${id}.png`);
 }
 
-async function preview(buf: Buffer): Promise<string> {
+export async function preview(buf: Buffer): Promise<string> {
   const png = await sharp(buf).resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
   return `data:image/png;base64,${png.toString('base64')}`;
 }
@@ -197,9 +216,11 @@ async function blank(): Promise<Buffer> {
 const MOCK_CFG = { provider: 'mock', apiKey: '', model: 'mock' } as AiProviderConfig;
 
 export async function generate(req: GenerateArtRequest): Promise<SourceImage> {
-  const kind: ArtKind = (['sticker', 'corner', 'frame', 'sketch'] as const).includes(req.kind) ? req.kind : 'sticker';
-  const style: ArtStyle = (['gold', 'line', 'flat'] as const).includes(req.style) ? req.style : 'line';
+  const kind: ArtKind = (['sticker', 'corner', 'frame', 'sketch', 'icon'] as const).includes(req.kind) ? req.kind : 'sticker';
+  const style: ArtStyle = (['gold', 'line', 'filled', 'flat'] as const).includes(req.style) ? req.style : 'line';
   const prompt = buildPrompt(req.prompt, kind, style);
+  const followPrompt = buildFollowUpPrompt(req.prompt, kind, style);
+  const chatId = typeof req.chatId === 'string' && /^[\w.:-]{1,200}$/.test(req.chatId) ? req.chatId : undefined;
   const home = pebbleHome();
   let cfg: AiProviderConfig | null = null;
   if (!req.mock) {
@@ -209,9 +230,9 @@ export async function generate(req: GenerateArtRequest): Promise<SourceImage> {
   if (useMock) {
     const sample = resourcePath(style === 'flat' && kind !== 'sketch' ? 'sample-color.png' : 'sample-line.png');
     sendStatus('Mock provider (offline): using the bundled sample image…');
-    const r = await generateImage(MOCK_CFG, { image: await fs.readFile(sample), mime: 'image/png', prompt }, { home });
+    const r = await generateImage(MOCK_CFG, { image: await fs.readFile(sample), mime: 'image/png', prompt: chatId ? followPrompt : prompt }, { home });
     sendStatus('Done (mock).');
-    return storeWorkImage(r.buffer, newId('mock'), { model: 'mock', prompt, note: r.note, kind, style });
+    return storeWorkImage(r.buffer, newId('mock'), { model: 'mock', prompt: chatId ? followPrompt : prompt, note: r.note, kind, style, chatId: chatId || `mock-chat-${Math.random().toString(36).slice(2, 8)}` });
   }
   if (!cfg) throw new Error('No AI provider is set up. In Pebble open AI Enhance → Image API (or use "Try sample").');
 
@@ -219,21 +240,33 @@ export async function generate(req: GenerateArtRequest): Promise<SourceImage> {
   if (!chain.length) throw new Error('The AI settings are incomplete. In Pebble open AI Enhance → Image API (or use "Try sample").');
   const errors: string[] = [];
   const image = await blank();
+  // A follow-up that cannot continue its chat (expired chat, an API fallback without chats)
+  // is sent as a fresh request that carries the earlier request too, never "make it thinner" alone.
+  const previous = typeof req.previous === 'string' ? req.previous.trim().slice(0, 1500) : '';
+  const freshPrompt = chatId && previous ? buildPrompt(`${previous}. Then this change: ${req.prompt}`, kind, style) : prompt;
   for (let i = 0; i < chain.length; i++) {
     const c = chain[i];
     const label = labelOf(c);
-    sendStatus(i === 0 ? `Generating with ${label}…` : `Trying the fallback: ${label}…`);
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      const r = await generateImage(c, { image, mime: 'image/png', prompt }, { home, onStatus: (m) => sendStatus(scrub(m)) });
-      sendStatus('Done.');
-      const note = [r.note, i > 0 ? `fallback after: ${errors.join(' | ')}` : ''].filter(Boolean).join(' · ') || undefined;
-      // eslint-disable-next-line no-await-in-loop
-      return await storeWorkImage(r.buffer, newId('gen'), { model: label, prompt, note: note ? scrub(note) : undefined, kind, style });
-    } catch (e) {
-      const msg = scrub(e);
-      errors.push(`${label}: ${msg}`);
-      sendStatus(`${label} failed: ${msg}`);
+    const isMcp = c.provider === 'mcp';
+    // Only the MCP tool keeps a chat: continue it first, then (once) start a new one.
+    const attempts: { prompt: string; followUpId?: string; noImage?: boolean }[] = isMcp && chatId
+      ? [{ prompt: followPrompt, followUpId: chatId, noImage: true }, { prompt: freshPrompt }]
+      : [{ prompt: freshPrompt }];
+    for (let k = 0; k < attempts.length; k++) {
+      const a = attempts[k];
+      sendStatus(k > 0 ? `${label}: could not continue the chat — starting a new one…` : i === 0 ? `Generating with ${label}…` : `Trying the fallback: ${label}…`);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const r = await generateImage(c, { image, mime: 'image/png', ...a }, { home, onStatus: (m) => sendStatus(scrub(m)) });
+        sendStatus('Done.');
+        const note = [r.note, k > 0 ? 'started a new chat (the previous one could not be continued)' : '', i > 0 ? `fallback after: ${errors.join(' | ')}` : ''].filter(Boolean).join(' · ') || undefined;
+        // eslint-disable-next-line no-await-in-loop
+        return await storeWorkImage(r.buffer, newId('gen'), { model: label, prompt: a.prompt, note: note ? scrub(note) : undefined, kind, style, chatId: isMcp && r.followUpId ? String(r.followUpId) : undefined });
+      } catch (e) {
+        const msg = scrub(e);
+        errors.push(`${label}: ${msg}`);
+        sendStatus(`${label} failed: ${msg}`);
+      }
     }
   }
   throw new Error(errors.join('\n'));

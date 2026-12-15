@@ -60,7 +60,13 @@ export const EDITOR_ICONS: Record<string, string> = {
   'ed-node-smooth': `M3 18c4-9 14-9 18 0M5 8h14${rect(10.5, 6.5, 3, 3)}`,
   'ed-node-corner': `M3 19l9-12 9 12${rect(10.5, 4.5, 3, 3)}`,
   'ed-node-delete': `${rect(9, 9, 6, 6)}M3 12h6M15 12h6M5 5l14 14`,
+  'ed-separate': 'M3 14l4-9 6 3-2 7zM15 12l6-2-1 8-6 1zM12 4l1.5-2M17 7l2-2',
+  'ed-break-apart': `${rect(3, 3, 8, 8, 1.5)}${rect(13, 13, 8, 8, 1.5)}M15 3h6v6M3 15v6h6`,
+  'ed-lasso': 'M5 15c-2-3 0-8 7-9s10 2 9 5-6 5-11 4M10 15c-2 1-2 3 0 4s1 2-1 3',
+  'ed-duplicate': `${rect(8, 8, 13, 13, 2)}M4 16V5a2 2 0 0 1 2-2h11`,
+  'ed-select-all': `M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2${rect(8, 8, 8, 8, 1)}`,
   'ed-fit': 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3M8 8h8v8H8z',
+  'ed-fit-sel': `M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3${circle(12, 12, 3.5)}`,
   // ── docks ──
   'ed-dock': `${rect(3, 4, 18, 16, 2)}M3 14h18`,
   'ed-stop': rect(6, 6, 12, 12, 1.5),

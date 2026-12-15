@@ -9,14 +9,15 @@ import { useDocStore, isGraphic } from '@studio/stores/doc';
 import IconBtn from '@studio/ui/IconBtn.vue';
 import StudioIcon from '@studio/ui/StudioIcon.vue';
 import Flyout from './Flyout.vue';
-import { ed, zoomAt, fitView, setZoom } from './state';
+import { ed, zoomAt, fitView, setZoom, saveNudge } from './state';
 import { run } from './shortcuts';
 import {
   canGroup, canUngroup, flip, rotate90, convertToPath, canConvertToPath, flattenTransform, resetTransform,
-  align, distribute, arrange, cloneLinked, unlink, canUnlink, type AlignKind,
+  align, distribute, arrange, cloneLinked, unlink, canUnlink, duplicate, type AlignKind,
 } from './ops';
 import { booleanOp, canBoolean, type BoolOp } from './boolean';
-import { setNodeType, deleteNodes } from './tools/node';
+import { setNodeType, deleteNodes, selectAllNodes } from './tools/node';
+import { canSeparate, canBreakApart, separateSelection, breakApart } from './separate';
 
 const doc = useDocStore();
 
@@ -26,12 +27,13 @@ const multi = computed(() => sel.value.filter((e) => isGraphic(e)).length >= 2);
 const st = computed(() => {
   void doc.rev; void doc.selection;
   return {
+    separate: canSeparate(doc), breakApart: canBreakApart(doc),
     group: canGroup(doc), ungroup: canUngroup(doc), toPath: canConvertToPath(doc), bool: canBoolean(), unlink: canUnlink(doc),
     hasTransform: sel.value.some((e) => e.hasAttribute('transform')),
     distribute: sel.value.filter((e) => isGraphic(e)).length >= 3,
   };
 });
-const nodeSel = computed(() => doc.tool === 'node' && ed.node.sel.length > 0);
+const nodeSel = computed(() => { void ed.tick; return doc.tool === 'node' && ed.node.sel.length > 0; });
 const zoomPct = computed(() => `${Math.round(doc.zoom * 100)}%`);
 
 const ALIGN: { k: AlignKind; icon: string; label: string }[] = [
@@ -50,6 +52,7 @@ const BOOL: { k: BoolOp; icon: string; label: string }[] = [
   { k: 'divide', icon: 'ed-divide', label: 'Divide into pieces' },
 ];
 const alignHint = computed(() => (multi.value ? 'to the selection' : 'to the artboard'));
+const setNudge = (k: 'small' | 'big', e: Event) => { const v = parseFloat((e.target as HTMLInputElement).value); if (v > 0) { ed.nudge[k] = v; saveNudge(); } };
 const gridSize = (e: Event) => { const v = parseFloat((e.target as HTMLInputElement).value); if (v > 0) doc.snapping.gridSize = v; };
 </script>
 
@@ -73,6 +76,13 @@ const gridSize = (e: Event) => { const v = parseFloat((e.target as HTMLInputElem
           <label class="flex items-center gap-2"><input v-model="doc.snapping.guides" type="checkbox" /> Artboard edges and centre</label>
           <label class="flex items-center gap-2"><input v-model="doc.snapping.pixel" type="checkbox" /> Round to whole units</label>
           <div class="text-2xs text-pebble-text-off pt-1">Applies to move, resize, drawing and node drags.</div>
+          <div class="font-medium pt-1.5">Arrow keys move by</div>
+          <label class="flex items-center gap-2">Arrow <input type="number" min="0.01" step="0.5" class="ml-auto w-16 h-6 px-1 rounded bg-pebble-bg border border-pebble-border" :value="ed.nudge.small" data-nudge-small @change="setNudge('small', $event)" /></label>
+          <label class="flex items-center gap-2">⇧ Arrow <input type="number" min="0.01" step="1" class="ml-auto w-16 h-6 px-1 rounded bg-pebble-bg border border-pebble-border" :value="ed.nudge.big" data-nudge-big @change="setNudge('big', $event)" /></label>
+          <div class="flex items-center gap-2 pt-1.5">
+            <span class="font-medium">Guides</span><span class="text-2xs text-pebble-text-off">drag from a ruler</span>
+            <button type="button" class="ml-auto h-6 px-2 rounded border border-pebble-border text-pebble-text-dim hover:bg-pebble-hover disabled:opacity-40" :disabled="!ed.userGuides.length" data-clear-guides @click="ed.userGuides = []">Clear {{ ed.userGuides.length || '' }}</button>
+          </div>
         </div>
       </Flyout>
     </div>
@@ -123,11 +133,16 @@ const gridSize = (e: Event) => { const v = parseFloat((e.target as HTMLInputElem
     </div>
     <!-- link -->
     <div class="tb-group">
+      <IconBtn icon="ed-duplicate" label="Duplicate" shortcut="⌘D" :disabled="!hasGraphic" data-cmd="duplicate" @click="duplicate()" />
       <IconBtn icon="ed-link" label="Clone (linked <use>)" :disabled="!hasGraphic" data-cmd="clone" @click="cloneLinked()" />
+      <IconBtn icon="ed-break-apart" label="Break apart (each shape of the path becomes its own element)" shortcut="⇧⌘E" :disabled="!st.breakApart" data-cmd="breakApart" @click="breakApart()" />
       <IconBtn icon="ed-unlink" label="Unlink (expand <use>)" :disabled="!st.unlink" data-cmd="unlink" @click="unlink()" />
     </div>
     <!-- node tool -->
     <div v-if="doc.tool === 'node'" class="tb-group">
+      <IconBtn icon="ed-lasso" label="Lasso selection (or hold ⌥ while dragging)" :active="ed.nodeLasso" data-cmd="nodeLasso" @click="ed.nodeLasso = !ed.nodeLasso" />
+      <IconBtn icon="ed-select-all" label="Select all points" shortcut="⌘A" :disabled="!ed.node.el" data-cmd="nodeSelectAll" @click="selectAllNodes()" />
+      <IconBtn icon="ed-separate" label="Make the selected points a separate element" shortcut="⇧⌘E" :disabled="!nodeSel" data-cmd="separate" @click="separateSelection()" />
       <IconBtn icon="ed-node-smooth" label="Make node smooth" :disabled="!nodeSel" data-cmd="nodeSmooth" @click="setNodeType(true)" />
       <IconBtn icon="ed-node-corner" label="Make node corner" :disabled="!nodeSel" data-cmd="nodeCorner" @click="setNodeType(false)" />
       <IconBtn icon="ed-node-delete" label="Delete node" shortcut="⌫" :disabled="!nodeSel" data-cmd="nodeDelete" @click="deleteNodes()" />
@@ -139,6 +154,7 @@ const gridSize = (e: Event) => { const v = parseFloat((e.target as HTMLInputElem
       <button type="button" class="h-8 px-1.5 rounded-md text-2xs tabular-nums text-pebble-text-dim hover:bg-pebble-hover min-w-[44px]" title="Actual size (⌘1)" data-cmd="zoom100" @click="setZoom(1)">{{ zoomPct }}</button>
       <IconBtn icon="zoom-in" label="Zoom in" shortcut="⌘=" data-cmd="zoomIn" @click="zoomAt(1.25)" />
       <IconBtn icon="ed-fit" label="Fit artboard" shortcut="⌘0" data-cmd="zoomFit" @click="fitView()" />
+      <IconBtn icon="ed-fit-sel" label="Zoom to selection" shortcut="⇧2" :disabled="!sel.length" data-cmd="zoomSel" @click="run('zoomSel')" />
       <IconBtn icon="ed-dock" label="Elements / Animations dock" :active="!!doc.bottomTab" data-cmd="dock" @click="doc.bottomTab = doc.bottomTab ? null : 'elements'" />
       <IconBtn icon="ed-code" label="XML source" :active="doc.xmlOpen" data-cmd="toggleXml" @click="run('toggleXml')" />
     </div>
