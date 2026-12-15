@@ -3,14 +3,15 @@
  * WelcomeView.vue — Launch screen, ordered by what the user came to do:
  *   1. Start    — the ONE primary action, "New album" (+ the Resume-collage row
  *                 when an unfinished collage session exists).
- *   2. Continue — "Your albums": every SAVED project (read from the Pebble
- *                 projects folder). A card opens its project; its trash button
- *                 deletes it (after a confirm dialog). Empty state says what to do.
- *   3. Tools    — the standalone tools (no project needed): Collage Creator,
+ *   2. Tools    — the standalone tools (no project needed): Collage Creator,
  *                 Duplicate Finder, Duplicate Folders, Pixart, AI Enhance
  *                 (AI Enhance works on a saved project: it opens/creates one).
+ *   3. Albums   — "Your albums": every SAVED project (read from the Pebble
+ *                 projects folder), as compact cards showing the album's FIRST
+ *                 page. A card opens its project; its trash button deletes it
+ *                 (after a confirm dialog). Empty state says what to do.
  */
-import { ref, onMounted } from 'vue';
+import { ref, reactive, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAppStore } from '@/stores/appStore';
 import { useProjectStore } from '@/stores/projectStore';
@@ -21,6 +22,8 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import type { IconName } from '@/components/ui/icons';
+import { renderPageStatic } from '@/engine/pageRenderer';
+import { resolveTheme } from '@/engine/themeEngine';
 
 const router = useRouter();
 const app = useAppStore();
@@ -50,6 +53,47 @@ async function refresh() {
   } catch { saved.value = []; }
   await refreshCollage();
   loading.value = false;
+  void drawMissingThumbs();
+}
+
+/* --- First-page thumbnails ----------------------------------------------------
+ * project:list returns the cached thumbnail when the album has not changed
+ * since it was drawn. Albums without one are drawn here, one at a time (the
+ * same page renderer as the editor's page strip, at low resolution), and the
+ * result is handed back to main to cache. */
+const thumbs = reactive<Record<string, string>>({});
+const drawing = ref<string | null>(null);
+let alive = true;
+let drawRun = 0;
+onBeforeUnmount(() => { alive = false; });
+
+/** Load a photo for the thumbnail by ABSOLUTE path (the shared image cache is
+ *  keyed by filename only, and two albums may share a filename). */
+async function photoUrl(folder: string, filename: string): Promise<string> {
+  const abs = `${folder}/${filename}`;
+  try { return await window.pebble.readImageBase64(await window.pebble.generateThumbnail(abs, 400)); } catch { return window.pebble.readImageBase64(abs); }
+}
+
+async function drawMissingThumbs() {
+  const run = ++drawRun;
+  for (const r of saved.value) {
+    if (!alive || run !== drawRun) return;
+    if (r.coverThumbnail || thumbs[r.path]) continue;
+    drawing.value = r.path;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const p = await window.pebble.loadProject(r.path);
+      const page = p.pages?.[0];
+      if (!page || !p.meta) continue;
+      const scale = Math.min(1, 480 / Math.max(1, p.meta.albumWidth));
+      // eslint-disable-next-line no-await-in-loop
+      const url = await renderPageStatic(page, p.meta, resolveTheme(p.meta), (f) => photoUrl(p.meta.sourceFolder, f), scale);
+      if (!alive || run !== drawRun) return;
+      thumbs[r.path] = url;
+      void window.pebble.setAlbumThumbnail(r.path, r.lastOpened, url);
+    } catch { /* leave the placeholder */ }
+  }
+  if (run === drawRun) drawing.value = null;
 }
 
 /** Detect a resumable collage session (the single hidden temp file). */
@@ -72,6 +116,8 @@ async function discardCollage() {
   app.toast('Collage session discarded.', 'info', 1500);
 }
 onMounted(refresh);
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const thumbOf = (r: RecentProject) => r.coverThumbnail || thumbs[r.path] || '';
 
 async function open(path: string) {
   try {
@@ -131,8 +177,29 @@ async function doDelete() {
         </div>
       </section>
 
-      <!-- 2. CONTINUE: saved albums -->
+      <!-- 2. TOOLS (standalone, no project) -->
       <section class="mb-8">
+        <h2 class="text-base font-semibold mb-3">Tools</h2>
+        <div class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">
+          <button v-for="t in TOOLS" :key="t.to" type="button"
+                  class="group flex items-center gap-2.5 text-left rounded-lg bg-pebble-surface border border-pebble-border px-3 py-2.5 transition-colors hover:bg-pebble-hover hover:border-pebble-border-strong"
+                  :title="t.text" @click="router.push(t.to)">
+            <div class="h-8 w-8 shrink-0 rounded-md bg-pebble-surface-2 border border-pebble-border text-pebble-text grid place-items-center group-hover:text-pebble-accent-soft">
+              <AppIcon :name="t.icon" :size="18" />
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="text-sm font-medium flex items-center gap-1">
+                <span class="truncate">{{ t.title }}</span>
+                <AppIcon name="chevron-right" :size="14" class="text-pebble-text-off group-hover:text-pebble-text" />
+              </div>
+              <div class="text-xs text-pebble-text-dim truncate">{{ t.text }}</div>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <!-- 3. ALBUMS: saved projects (compact cards, first page as thumbnail) -->
+      <section>
         <div class="flex items-center gap-2 mb-3">
           <h2 class="text-base font-semibold">Your albums</h2>
           <span v-if="saved.length" class="text-xs text-pebble-text-dim tabular-nums">{{ saved.length }}</span>
@@ -143,23 +210,23 @@ async function doDelete() {
 
         <div v-if="loading" class="rounded-lg border border-pebble-border bg-pebble-surface py-10 text-center text-sm text-pebble-text-dim">Loading albums…</div>
 
-        <div v-else-if="saved.length" class="grid grid-cols-4 gap-4">
+        <div v-else-if="saved.length" class="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(150px,1fr))]">
           <div v-for="r in saved" :key="r.path" role="button" tabindex="0"
                class="group relative rounded-lg bg-pebble-surface border border-pebble-border cursor-pointer overflow-hidden transition-colors hover:bg-pebble-hover hover:border-pebble-border-strong"
                :title="`Open ${r.name}`"
                @click="open(r.path)" @keydown.enter.self="open(r.path)">
-            <div class="aspect-video bg-pebble-hover flex items-center justify-center text-pebble-text-off overflow-hidden">
-              <img v-if="r.coverThumbnail" :src="r.coverThumbnail" class="object-cover w-full h-full" alt="" />
-              <AppIcon v-else name="image" :size="28" :stroke="1.5" />
+            <div class="aspect-[4/3] bg-pebble-hover flex items-center justify-center text-pebble-text-off overflow-hidden p-1.5">
+              <img v-if="thumbOf(r)" :src="thumbOf(r)" class="max-w-full max-h-full object-contain shadow-sm" alt="" />
+              <AppIcon v-else name="image" :size="22" :stroke="1.5" :class="{ 'animate-pulse': drawing === r.path }" />
             </div>
-            <div class="px-3 py-2.5">
-              <div class="text-sm font-medium truncate" :title="r.name">{{ r.name }}</div>
-              <div class="text-xs text-pebble-text-dim truncate mt-0.5">{{ r.pageCount }} pages · {{ r.imageCount }} photos · {{ new Date(r.lastOpened).toLocaleDateString() }}</div>
+            <div class="px-2.5 py-1.5">
+              <div class="text-xs font-medium truncate" :title="r.name">{{ r.name }}</div>
+              <div class="text-[11px] text-pebble-text-dim truncate" :title="`${r.pageCount} pages · ${r.imageCount} photos · saved ${new Date(r.lastOpened).toLocaleString()}`">{{ r.pageCount }} page{{ r.pageCount === 1 ? '' : 's' }} · {{ shortDate(r.lastOpened) }}</div>
             </div>
             <button type="button"
-                    class="absolute top-2 right-2 h-7 w-7 rounded-md grid place-items-center bg-black/60 text-white/85 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-pebble-danger-fill hover:text-white"
+                    class="absolute top-1.5 right-1.5 h-6 w-6 rounded-md grid place-items-center bg-black/60 text-white/85 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-pebble-danger-fill hover:text-white"
                     title="Delete album…" aria-label="Delete album" @click.stop="confirmDelete = r">
-              <AppIcon name="trash" :size="14" />
+              <AppIcon name="trash" :size="13" />
             </button>
           </div>
         </div>
@@ -170,27 +237,6 @@ async function doDelete() {
                          class="!py-7">
             <AppButton variant="secondary" icon="plus" @click="router.push('/setup')">New album</AppButton>
           </AppEmptyState>
-        </div>
-      </section>
-
-      <!-- 3. TOOLS (standalone, no project) -->
-      <section>
-        <h2 class="text-base font-semibold mb-3">Tools</h2>
-        <div class="grid grid-cols-2 xl:grid-cols-4 gap-3">
-          <button v-for="t in TOOLS" :key="t.to" type="button"
-                  class="group flex items-start gap-3 text-left rounded-lg bg-pebble-surface border border-pebble-border p-3.5 transition-colors hover:bg-pebble-hover hover:border-pebble-border-strong"
-                  @click="router.push(t.to)">
-            <div class="h-9 w-9 shrink-0 rounded-md bg-pebble-surface-2 border border-pebble-border text-pebble-text grid place-items-center group-hover:text-pebble-accent-soft">
-              <AppIcon :name="t.icon" :size="18" />
-            </div>
-            <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium flex items-center gap-1">
-                <span class="truncate">{{ t.title }}</span>
-                <AppIcon name="chevron-right" :size="14" class="text-pebble-text-off group-hover:text-pebble-text" />
-              </div>
-              <div class="text-xs text-pebble-text-dim mt-0.5">{{ t.text }}</div>
-            </div>
-          </button>
         </div>
       </section>
     </div>

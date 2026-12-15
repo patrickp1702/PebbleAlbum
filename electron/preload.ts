@@ -40,6 +40,7 @@ const api: PebbleApi = {
   autosave: (project) => ipcRenderer.invoke('project:autosave', project),
   listSavedProjects: () => ipcRenderer.invoke('project:list'),
   deleteProject: (path) => ipcRenderer.invoke('project:delete', path),
+  setAlbumThumbnail: (path, lastOpened, dataUrl) => ipcRenderer.invoke('project:thumbSet', path, lastOpened, dataUrl),
 
   // Thumbnails
   generateThumbnail: (imagePath, size) => ipcRenderer.invoke('thumb:generate', imagePath, size),

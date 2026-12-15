@@ -123,6 +123,8 @@ export interface PebbleApi {
   autosave: (project: PebbleProject) => Promise<void>;
   /** List every saved .pebble project in the projects folder, with metadata. */
   listSavedProjects: () => Promise<RecentProject[]>;
+  /** Cache the Welcome-screen thumbnail (first page) of a saved album; `lastOpened` is the mtime from listSavedProjects. */
+  setAlbumThumbnail: (path: string, lastOpened: string, dataUrl: string) => Promise<boolean>;
   /** Delete a saved project file (+ backup) and drop it from recents. */
   deleteProject: (path: string) => Promise<void>;
 

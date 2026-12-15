@@ -8,6 +8,8 @@
 import { ipcMain, dialog, app } from 'electron';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 import type { PebbleProject } from '../../src/types/pebble.types';
 import type { RecentProject } from '../../src/types/editor.types';
 
@@ -83,6 +85,34 @@ async function writeRecents(list: RecentProject[]): Promise<void> {
   await fs.writeFile(recentsFile(), JSON.stringify(list, null, 2), 'utf-8');
 }
 
+
+/* ---------------------------------------------------------------------------
+ * Album thumbnails for the Welcome screen: a small JPEG of each album's FIRST
+ * page, cached in <pebbleRoot>/.thumbs and keyed by the .pebble file's mtime,
+ * so an album saved again (in the app or by the MCP server) gets a fresh one.
+ * The page is drawn by the renderer (it owns the page renderer); main only stores it.
+ */
+function thumbsDir(): string { return path.join(pebbleRoot(), '.thumbs'); }
+function thumbStem(p: string): string { return createHash('sha1').update(path.resolve(p)).digest('hex').slice(0, 16); }
+function thumbFile(p: string, mtimeMs: number): string {
+  return path.join(thumbsDir(), `${thumbStem(p)}-${Math.floor(mtimeMs)}.jpg`);
+}
+/** Only .pebble files directly inside the albums folder may get a thumbnail. */
+function isAlbumPath(p: unknown): p is string {
+  return typeof p === 'string' && p.endsWith('.pebble')
+    && path.dirname(path.resolve(p)) === path.resolve(pebbleRoot());
+}
+async function readThumb(p: string, mtimeMs: number): Promise<string | undefined> {
+  try { return `data:image/jpeg;base64,${(await fs.readFile(thumbFile(p, mtimeMs))).toString('base64')}`; } catch { return undefined; }
+}
+/** Remove a project's cached thumbnails (all mtimes). */
+async function dropThumbs(p: string): Promise<void> {
+  const stem = `${thumbStem(p)}-`;
+  let names: string[] = [];
+  try { names = await fs.readdir(thumbsDir()); } catch { return; }
+  await Promise.all(names.filter((n) => n.startsWith(stem)).map((n) => fs.rm(path.join(thumbsDir(), n), { force: true })));
+}
+
 export function registerProjectIpc(): void {
   ipcMain.handle('project:save', (_e, project: PebbleProject, savePath?: string) => saveProject(project, savePath));
   ipcMain.handle('project:load', (_e, filePath: string) => loadProject(filePath));
@@ -134,6 +164,7 @@ export function registerProjectIpc(): void {
           lastOpened: stat.mtime.toISOString(),
           imageCount: proj.imageRegistry?.length ?? 0,
           pageCount: proj.pages?.length ?? 0,
+          coverThumbnail: await readThumb(full, stat.mtime.getTime()),
         });
       } catch { /* skip unreadable/corrupt file */ }
     }
@@ -141,10 +172,30 @@ export function registerProjectIpc(): void {
     return out;
   });
 
+  // Store the first-page thumbnail the Welcome screen drew for an album.
+  // `lastOpened` is the mtime project:list reported, so a save in between
+  // never pins an old picture to the new file.
+  ipcMain.handle('project:thumbSet', async (_e, p: unknown, lastOpened: unknown, dataUrl: unknown) => {
+    if (!isAlbumPath(p) || typeof lastOpened !== 'string' || typeof dataUrl !== 'string') return false;
+    const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    const mtimeMs = Date.parse(lastOpened);
+    if (!m || !Number.isFinite(mtimeMs) || m[2].length > 20_000_000) return false;
+    try {
+      const jpg = await sharp(Buffer.from(m[2], 'base64'))
+        .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
+        .flatten({ background: '#ffffff' }).jpeg({ quality: 82 }).toBuffer();
+      await fs.mkdir(thumbsDir(), { recursive: true });
+      await dropThumbs(p);
+      await fs.writeFile(thumbFile(p, mtimeMs), jpg);
+      return true;
+    } catch { return false; }
+  });
+
   // Delete a saved project file (+ its .bak) and drop it from recents.
   ipcMain.handle('project:delete', async (_e, p: string) => {
     await fs.rm(p, { force: true });
     await fs.rm(`${p}.bak`, { force: true });
+    if (isAlbumPath(p)) await dropThumbs(p);
     await writeRecents((await readRecents()).filter((r) => r.path !== p));
   });
 }
