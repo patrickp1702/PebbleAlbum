@@ -2,6 +2,8 @@
 
 > Use when: designing or redesigning a page, a spread or the whole album.
 
+**On questions of style this document decides**, if another skill says otherwise.
+
 Aim for an album a professional studio would deliver. The most common failure is a
 book of equal square boxes on plain pages: correct, but it looks like a collage app.
 
@@ -60,7 +62,7 @@ idea on two spreads in a row.
 1. `get_page` and `render_page`; view the photos you don't know.
 2. Choose the idea in one sentence: "hero of the child, two small photos bottom right".
 3. Build it: `fill_page` for a layout, `layout_diagonal` for strips, or
-   `clear_page` → `place_images {framed:true}` for a custom page. Never clear a page
+   `clear_page` → `place_images` (each item with `framed:true`) for a custom page. Never clear a page
    before you have noted every photo on it.
 4. Background, then frames, then text, then (maybe) one decoration.
 5. `render_page` and go through the checklist.

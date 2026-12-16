@@ -7,8 +7,8 @@ Follow this loop to produce a polished album the user will love.
 ## 1. Orient
 1. Read `pebble-design` (how it should look), then **`pebble-gotchas`** (saves the most
    calls) and `pebble-catalogs`.
-2. `list_projects` → find the project the user created. If they named it, use
-   that name; otherwise pick the most recent.
+2. If you already have an open album (the in-app agent does), use that one. Otherwise
+   `list_projects` → the project the user named, else the most recent.
 3. `get_project` → read the meta (theme, dimensions, cover title, source folder)
    and the page summaries (note any `notPlaced` photos).
 4. `list_images` → see every photo, its aspect ratio, and parsed filename labels.
@@ -35,19 +35,14 @@ Follow this loop to produce a polished album the user will love.
 - **Match orientation:** portrait photo → portrait slot, landscape → landscape slot
   (use the `orientation` from `list_catalog … project`). This is what keeps faces
   intact.
-### Design-richness checklist (DON'T under-decorate — a bare album looks unfinished)
-Aim to use most of these across the album (tasteful, not cluttered):
-- **A decorative frame** (`set_image_border` / `set_page_image_style` preset
-  `scallop_frame`, or `list_catalog borderFrames`: scallop_fan, washi_tape,
-  film_strip, polaroid…) on the cover hero and 2–3 feature photos. Plain line
-  borders or a **gradient border** elsewhere.
-- **A background per spread** — a tasteful `add_pattern`, or a page
-  `backgroundGradient` / `backgroundPattern` (`update_page`). Vary it; don't leave
-  every page flat white.
-- **Stickers** on the cover + celebratory pages (`add_sticker`). For a birthday use
-  the birthday pack (number badges, `cake`, `balloon_cluster`, `confetti_burst`,
-  `happy_birthday`, `party_hat`); otherwise butterflies/stars/hearts/leaves. 1–3 per
-  decorated page, in corners/gaps — never on faces.
+### Finish checklist (style itself: `pebble-design` decides)
+- **One frame family** for hero and feature photos, thin and quiet. Decorative frames
+  (`list_catalog borderFrames`) on a few pages only.
+- **Backgrounds related to the photos**: plain, a soft `backgroundGradient`, a pale
+  `add_pattern` at low opacity, or a photo full-bleed. A calm plain page is fine.
+- **Stickers only where they add something**, at most two small ones, never on faces.
+  A child's birthday can take more (number badges, `cake`, `balloon_cluster`) than a
+  wedding or a communion.
 - **Focal crop faces**: `update_image { focusX, focusY, zoom }` so no one is
   decapitated (especially portraits in landscape slots).
 - **Legible captions/proverbs**: when text sits over a photo, add a `background`
@@ -55,8 +50,7 @@ Aim to use most of these across the album (tasteful, not cluttered):
 - Pick an **occasion theme** that fits (`set_theme`; e.g. `first_birthday`,
   `kids_primary`, `wedding_ivory`, `travel_adventure`).
 
-Balance: ~1 pattern/background + at most a couple of stickers per page; reuse one
-accent. Rich, not noisy.
+Balance: one idea per spread, one accent colour. When in doubt, leave it out.
 
 ### Work in BULK (keep tool calls low)
 - **Compose a page in ONE call** with `fill_page { page, layoutId, photos:[{filename,
@@ -85,8 +79,8 @@ For each page:
    `matte_white`, `polaroid`, `scallop_frame`). Fine-tune with `update_image`.
    For a custom cover hero that needs free positioning, `update_image { detach:true,
    x, y, width, height }`.
-4. `add_pattern` for a tasteful background motif (behind photos); dial it in with
-   `opacity` / `color` / `scale` / `positions` (or `update_decoration` later).
+4. Optional: `add_pattern` behind the photos; dial it in with `opacity` / `color` /
+   `scale` / `positions` (or `update_decoration` later).
 5. `add_sticker` sparingly for accents (SVG or emoji; corners read best).
 6. `add_proverb` / `add_text` for captions/quotes. **For text over a photo pass
    `captionSafe:true`** (white text + dark plate + outline + shadow = always
@@ -130,14 +124,11 @@ set_theme { project:"frame", themeId:"festive_gold" }
 update_page { project:"frame", page:0, layoutId:"cover_full_bleed" }
 add_text   { project:"frame", page:0, content:"Shawn — Happy 3rd Birthday", type:"title", ... }
 add_sticker{ project:"frame", page:0, emoji:"🎉" }       // or an SVG sticker
-# Interior — vary layouts, match orientation
-update_page { project:"frame", page:1, layoutId:"grid_4_hero_left" }
-update_page { project:"frame", page:2, layoutId:"magazine_spread" }
-update_page { project:"frame", page:3, layoutId:"polaroid_scatter" }
+# Interior — one idea per spread, different from its neighbours
+layout_diagonal { project:"frame", page:1, filenames:["a.jpg","b.jpg","c.jpg"], angle:12 }
+fill_page { project:"frame", page:2, layoutId:"magazine_spread", photos:[...], stylePreset:"thin_gold" }
+place_across_spread { project:"frame", leftPage:3, filename:"group.jpg", x:0, y:0, width:7200 }
 ...
-# Style every photo in ONE call, then add a pattern per page
-set_page_image_style { project:"frame", allPages:true, preset:"matte_white" }
-add_pattern { project:"frame", page:1, patternId:"confetti" }
 # Verify the whole book at once, fix outliers, re-verify
 render_album { project:"frame" }
 render_page  { project:"frame", page:3, maxWidth:520 }   // only the one that looked off

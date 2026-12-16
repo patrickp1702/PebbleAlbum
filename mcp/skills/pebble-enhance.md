@@ -12,13 +12,14 @@ changes in the album until you accept it with `enhance_decide`.
 - **Not** for brightness, contrast, warmth or black-and-white: use `update_image`
   effects. They are instant, free and keep full resolution.
 - **Not** to "sharpen" a small photo for print. It does not add real detail.
-- Each picture takes 1–3 minutes and counts towards a limit per run. Choose the one
+- Each picture usually takes 1–3 minutes and counts towards a limit per run. Choose the one
   or two photos that matter most; don't enhance a whole album unless told to.
 
 ## Steps
 1. `view_image`: who is in it, where they look, what must stay.
 2. `enhance_photo {filename, prompt}`.
-3. **Look at the preview and the face sheet.** Read the numbers too.
+3. **Look at the preview and the face sheet**, and read the numbers. They arrive with the
+   result, so decide in your NEXT reply; accepting in the same reply is refused.
 4. Decide:
    - good → `enhance_decide {filename, version, decision:"accept"}`, then
      `render_page` to see it in place;
@@ -48,8 +49,9 @@ Say what changes, then what must not:
   well and the AI version would not, tell the user before using it large.
 
 ## Good to know
-- The original is never changed. `decision:"original"` goes back to it, and the user can
-  switch Original / AI per photo in the app.
-- If the user chose a version by hand, don't replace it without asking.
+- The original is never changed. `decision:"original"` goes back to it (no version needed),
+  and the user can switch Original / AI per photo in the app.
+- If the user chose a version by hand, the tool refuses. Ask first; use `force:true` only
+  after they say yes.
 - If it says no image provider is set up, tell the user: AI settings → Image generation.
 - If it times out, don't repeat it at once; carry on with other work and report it.

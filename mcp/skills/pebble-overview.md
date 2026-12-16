@@ -36,9 +36,8 @@ so the desktop app reflects your edits when the user opens/reloads the project.
    to slot orientation** (`list_catalog layouts` with `project`) so faces aren't cropped.
 3. **Use valid ids.** Call `list_catalog` for layouts, themes, patterns,
    stickers, borderFrames, filters, fonts before using those values.
-4. **Vary it & decorate it.** Don't repeat one layout >~twice; give most pages a
-   tasteful pattern and the occasional frame/sticker. A bare, repetitive book looks
-   auto-generated.
+4. **Vary it.** Don't repeat one layout more than about twice. Decorate with restraint:
+   `pebble-design` describes the look to aim for.
 5. **Batch, don't loop.** Style many photos with `set_page_image_style` (presets!)
    instead of per-image border/shadow calls.
 6. **Verify with `render_album`** (whole book in one call), then `render_page` only
