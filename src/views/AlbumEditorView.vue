@@ -9,6 +9,10 @@
  *               Fabric canvas; album-wide tray below (Images / Themes)
  *   right       context panel: the selection's properties, else the page panel
  *   overlay     fullscreen slideshow preview (Three.js)
+ *   AI chat     optional right dock (agent/AgentChatPanel). While the agent runs it
+ *               edits the FILE, so the canvas + side panel are locked (overlay,
+ *               keys, top-bar edits) and the album reloads from disk as it changes;
+ *               page navigation stays usable (stores/agentStore.ts).
  * Implements the core keyboard shortcuts and the save/export actions.
  */
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
@@ -47,12 +51,31 @@ import { usePageImageActions } from '@/composables/usePageImageActions';
 import { movePayloadFromDrop, isPageImageDrag } from '@/engine/dragMove';
 import { runImagesTransaction } from '@/engine/pageImageMoves';
 import { MOD, isTextEntry, isRangeInput } from '@/composables/keyboard';
+import { useAgentStore } from '@/stores/agentStore';
+import AgentChatPanel from '@/components/agent/AgentChatPanel.vue';
+import AiSettingsModal from '@/components/ai/AiSettingsModal.vue';
 
 const router = useRouter();
 const project = useProjectStore();
 const editor = useEditorStore();
 const history = useHistoryStore();
 const app = useAppStore();
+const agent = useAgentStore();
+
+// --- AI chat (album agent) ----------------------------------------------------
+const showAiSettings = ref(false);
+/** The agent is editing THIS album's file: no edits here until it finishes. */
+const locked = computed(() => agent.locked);
+const LOCK_HINT = 'The AI agent is editing this album — wait for it or press Stop';
+// Show (and, if a run is going, lock) the chat of the album that is open. Also
+// after the first save, when an unsaved album gets its path.
+watch(() => project.savePath, (p) => { void agent.attach(p); }, { immediate: true });
+/** Page strip while locked: navigation only (no reorder, drop, context menu, Add page). */
+function guardStrip(e: Event) {
+  if (!locked.value) return;
+  if (e.type === 'click' && !(e.target as HTMLElement | null)?.closest('button')) return; // a page thumbnail
+  e.preventDefault(); e.stopPropagation();
+}
 
 const previewMode = ref(false);
 const showShortcuts = ref(false);
@@ -81,7 +104,7 @@ let slideTimer: ReturnType<typeof setTimeout> | null = null;
 /** Album-wide default seconds per page (each page can override). Persisted. */
 const intervalSec = computed({
   get: () => project.meta?.slideshowInterval ?? 4,
-  set: (v: number) => { if (project.meta) { project.meta.slideshowInterval = Math.max(1, v); project.markDirty(); } },
+  set: (v: number) => { if (project.meta && !locked.value) { project.meta.slideshowInterval = Math.max(1, v); project.markDirty(); } },
 });
 /** The active page's dwell time in the show (per-page override or default). */
 const currentPageSec = () => pageDuration(project.pages[editor.activePageIndex], project.meta);
@@ -95,7 +118,7 @@ const TURN_STYLES = [
 ] as const;
 const turnStyle = computed({
   get: () => project.meta?.pageTurnStyle ?? 'curl',
-  set: (v) => { if (project.meta) { project.meta.pageTurnStyle = v; project.markDirty(); } },
+  set: (v) => { if (project.meta && !locked.value) { project.meta.pageTurnStyle = v; project.markDirty(); } },
 });
 
 // Music: the selected playlist lives in meta.slideshowMusic; it plays during
@@ -108,7 +131,7 @@ async function loadMusicList() {
   try { musicTracks.value = await window.pebble.listMusic(); } catch { musicTracks.value = []; }
 }
 function toggleTrack(p: string) {
-  if (!project.meta) return;
+  if (!project.meta || locked.value) return;
   const cur = [...(project.meta.slideshowMusic ?? [])];
   const i = cur.indexOf(p);
   if (i >= 0) cur.splice(i, 1); else cur.push(p);
@@ -393,6 +416,12 @@ function onKey(e: KeyboardEvent) {
   // still work after dragging a slider), but a focused slider keeps its arrows.
   if (isTextEntry(e.target) && !(e.key === 'Escape' || (meta && e.key === 's'))) return;
   if (isRangeInput(e.target) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
+  // AI agent editing the file: only viewing keys (pages, zoom, Esc, ?) — no edit, undo or save.
+  if (locked.value && ((meta && ['z', 'y', 's'].includes(e.key.toLowerCase())) || e.key === 'Delete' || e.key === 'Backspace')) {
+    e.preventDefault();
+    if (meta && e.key.toLowerCase() === 's') app.toast('The AI agent is editing this album — it saves as it goes.', 'info', 2500);
+    return;
+  }
   if (e.key === 'Escape') { if (previewMode.value) previewMode.value = false; else if (editor.cropImageId) { editor.cropImageId = null; editor.requestRender(); } else editor.selectObject(null); }
   else if (meta && e.key === 'z') { e.preventDefault(); e.shiftKey ? history.redo() : history.undo(); }
   else if (meta && e.key === 'y') { e.preventDefault(); history.redo(); }
@@ -463,8 +492,8 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
 
       <div class="w-px h-5 bg-pebble-border mx-1.5" />
       <div class="flex items-center">
-        <AppIconButton icon="undo" :label="history.undoLabel || 'Undo'" :shortcut="`${MOD}Z`" :disabled="!history.canUndo" disabled-hint="Nothing to undo" @click="history.undo()" />
-        <AppIconButton icon="redo" :label="history.redoLabel || 'Redo'" :shortcut="`${MOD}Shift+Z`" :disabled="!history.canRedo" disabled-hint="Nothing to redo" @click="history.redo()" />
+        <AppIconButton icon="undo" :label="history.undoLabel || 'Undo'" :shortcut="`${MOD}Z`" :disabled="!history.canUndo || locked" :disabled-hint="locked ? LOCK_HINT : 'Nothing to undo'" @click="history.undo()" />
+        <AppIconButton icon="redo" :label="history.redoLabel || 'Redo'" :shortcut="`${MOD}Shift+Z`" :disabled="!history.canRedo || locked" :disabled-hint="locked ? LOCK_HINT : 'Nothing to redo'" @click="history.redo()" />
       </div>
 
       <div class="w-px h-5 bg-pebble-border mx-1.5" />
@@ -487,32 +516,40 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
       <AppIconButton icon="chart" label="Album statistics" @click="showStats = true" />
       <AppIconButton icon="keyboard" label="Keyboard shortcuts" shortcut="?" @click="showShortcuts = true" />
       <div class="w-px h-5 bg-pebble-border mx-1.5" />
-      <AppButton size="md" variant="ghost" icon="images" title="Choose which photos from the folder are used in the album" @click="showSelect = true"><span class="hidden xl:inline">Select images</span></AppButton>
+      <AppButton size="md" variant="ghost" icon="images" :disabled="locked" :title="locked ? LOCK_HINT : 'Choose which photos from the folder are used in the album'" @click="showSelect = true"><span class="hidden xl:inline">Select images</span></AppButton>
       <AppButton size="md" variant="ghost" icon="bot" title="Let an AI agent edit this album through the built-in MCP server" @click="showAi = true"><span class="hidden xl:inline">Connect AI</span></AppButton>
-      <AppButton size="md" variant="ghost" icon="sparkles" :title="enhanceTitle" @click="openEnhance"><span class="hidden xl:inline">Enhance</span></AppButton>
+      <AppButton size="md" variant="ghost" icon="message" :aria-pressed="agent.panelOpen" data-agent-toggle
+                 :class="agent.panelOpen || agent.running ? '!text-pebble-accent-soft !bg-pebble-accent/15' : ''"
+                 :title="agent.panelOpen ? 'Hide the AI chat' : 'AI chat — ask for a change, the agent edits this album while you watch'"
+                 @click="agent.panelOpen = !agent.panelOpen"><span class="hidden xl:inline">AI chat</span></AppButton>
+      <AppButton size="md" variant="ghost" icon="sparkles" :disabled="locked" :title="locked ? LOCK_HINT : enhanceTitle" @click="openEnhance"><span class="hidden xl:inline">Enhance</span></AppButton>
       <AppButton size="md" variant="secondary" icon="play" title="Fullscreen slideshow preview" @click="previewMode = !previewMode">{{ previewMode ? 'Edit' : 'Preview' }}</AppButton>
-      <AppButton size="md" variant="secondary" icon="save" :title="`Save (${MOD}S)`" @click="saveAndAnnounce">Save</AppButton>
+      <AppButton size="md" variant="secondary" icon="save" :disabled="locked" :title="locked ? 'The AI agent saves as it goes' : `Save (${MOD}S)`" @click="saveAndAnnounce">Save</AppButton>
       <AppButton size="md" icon="upload" title="Export the album as PDF or images" @click="router.push('/export')">Export</AppButton>
     </header>
 
     <!-- Body -->
     <div class="flex-1 flex min-h-0">
-      <PageStrip />
+      <!-- (capture guards: while the agent edits, the strip only navigates) -->
+      <div class="flex shrink-0 min-h-0" @click.capture="guardStrip" @contextmenu.capture="guardStrip"
+           @dragstart.capture="guardStrip" @dragover.capture="guardStrip" @drop.capture="guardStrip">
+        <PageStrip />
+      </div>
 
       <!-- Center -->
       <section class="flex-1 flex flex-col min-w-0 relative">
         <!-- Insert bar: everything you can ADD to the page, plus the page stepper -->
         <div class="h-10 shrink-0 flex items-center gap-1.5 px-2 bg-pebble-surface border-b border-pebble-border">
           <span class="pa-section mr-1 hidden lg:inline">Add</span>
-          <button type="button" class="pa-btn !h-7" :disabled="adding || !!activePage?.locked"
-                  :title="activePage?.locked ? 'Page is locked — unlock it (right-click the page) to add photos' : 'Add photos from your computer on top of this page'"
+          <button type="button" class="pa-btn !h-7" :disabled="adding || !!activePage?.locked || locked"
+                  :title="locked ? LOCK_HINT : activePage?.locked ? 'Page is locked — unlock it (right-click the page) to add photos' : 'Add photos from your computer on top of this page'"
                   @click="addPhotos">
             <AppIcon name="image-plus" :size="15" />{{ adding ? 'Adding…' : 'Photo' }}
           </button>
-          <button type="button" class="pa-btn !h-7" title="Add text or a proverb — opens the Text tab" @click="openPageTab('proverb')">
+          <button type="button" class="pa-btn !h-7" :disabled="locked" title="Add text or a proverb — opens the Text tab" @click="openPageTab('proverb')">
             <AppIcon name="type" :size="15" />Text
           </button>
-          <button type="button" class="pa-btn !h-7" title="Add a sticker or pattern — opens the Design tab" @click="openPageTab('design')">
+          <button type="button" class="pa-btn !h-7" :disabled="locked" title="Add a sticker or pattern — opens the Design tab" @click="openPageTab('design')">
             <AppIcon name="sticker" :size="15" />Sticker
           </button>
           <div class="flex-1" />
@@ -521,12 +558,12 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
           <AppIconButton size="sm" icon="chevron-right" label="Next page" shortcut="→" :disabled="editor.activePageIndex >= project.pages.length - 1" @click="stepPage(1)" />
         </div>
 
-        <AlbumCanvas />
+        <AlbumCanvas :inert="locked" />
 
         <!-- Album-wide tray. The WHOLE tray (incl. its header bar, so also when
              collapsed or on Themes) is a drop zone for page photos → Unused;
              hovering it while collapsed expands it after a short dwell. -->
-        <div :class="['relative shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48',
+        <div :inert="locked" :class="['relative shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48',
                       trayDropActive && !stripTrayVisible ? 'ring-2 ring-inset ring-pebble-accent bg-pebble-accent/10' : '']"
              data-tray-drop
              @dragover="onTrayBarDragOver" @dragleave="onTrayBarDragLeave" @drop="onTrayBarDrop">
@@ -549,15 +586,32 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
             <ThemePanel v-else-if="editor.bottomPanel === 'themes'" />
           </div>
         </div>
+
+        <!-- Edit lock: the AI agent is writing the album file (below the insert bar,
+             so the page stepper keeps working). -->
+        <div v-if="locked" class="absolute inset-x-0 bottom-0 top-10 z-30 bg-pebble-bg/45 cursor-not-allowed flex justify-center items-start pt-6"
+             data-agent-lock @pointerdown.stop.prevent @dragover.stop.prevent @drop.stop.prevent @contextmenu.stop.prevent>
+          <div class="cursor-default flex items-center gap-2.5 rounded-lg bg-pebble-surface/95 border border-pebble-border-strong/60 shadow-pop pl-3 pr-1.5 h-10 text-sm" role="status">
+            <AppIcon name="rotate-cw" :size="15" class="animate-spin text-pebble-accent-soft shrink-0" />
+            <span class="font-medium">AI agent is editing…</span>
+            <span v-if="agent.statusText" class="text-xs text-pebble-text-dim truncate max-w-[18rem]">{{ agent.statusText }}</span>
+            <AppButton size="sm" variant="secondary" icon="stop" :disabled="agent.runState === 'stopping'" @pointerdown.stop @click="agent.stop()">Stop</AppButton>
+          </div>
+        </div>
       </section>
 
       <!-- Right panel: the selection's properties, else the page -->
-      <aside class="relative shrink-0 bg-pebble-surface border-l border-pebble-border" :style="{ width: rightPanel.width.value + 'px' }">
+      <aside class="relative shrink-0 bg-pebble-surface border-l border-pebble-border" :style="{ width: rightPanel.width.value + 'px' }" :inert="locked">
         <PanelResizeHandle :panel="rightPanel" />
         <TextPropertiesPanel v-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'text'" />
         <PropertiesPanel v-else-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'image'" />
         <PagePanel v-else v-model:tab="pageTab" />
+        <div v-if="locked" class="absolute inset-0 z-30 bg-pebble-bg/45 cursor-not-allowed" :title="LOCK_HINT"
+             @pointerdown.stop.prevent @contextmenu.stop.prevent />
       </aside>
+
+      <!-- AI chat (album agent) -->
+      <AgentChatPanel v-if="agent.panelOpen" @settings="showAiSettings = true" @close="agent.panelOpen = false" />
     </div>
 
     <!-- Fullscreen preview (slideshow): only the page is shown, all chrome hidden -->
@@ -579,18 +633,18 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
         <div class="w-px h-5 bg-pebble-border" />
         <label class="flex items-center gap-1.5 text-pebble-text-dim">
           <span>Every</span>
-          <select v-model.number="intervalSec" class="pa-input h-7 !py-0 !px-1.5 text-xs" title="Default seconds per page (pages can override in Page settings)">
+          <select v-model.number="intervalSec" :disabled="locked" class="pa-input h-7 !py-0 !px-1.5 text-xs" title="Default seconds per page (pages can override in Page settings)">
             <option :value="2">2s</option><option :value="3">3s</option><option :value="4">4s</option><option :value="6">6s</option><option :value="8">8s</option>
           </select>
         </label>
         <label class="flex items-center gap-1.5 text-pebble-text-dim">
           <span>Turn</span>
-          <select v-model="turnStyle" class="pa-input h-7 !py-0 !px-1.5 text-xs" title="Page transition style">
+          <select v-model="turnStyle" :disabled="locked" class="pa-input h-7 !py-0 !px-1.5 text-xs" title="Page transition style">
             <option v-for="s in TURN_STYLES" :key="s.id" :value="s.id">{{ s.label }}</option>
           </select>
         </label>
         <button type="button" class="pa-btn !h-7" :class="selectedMusic.length ? '!border-pebble-accent !text-pebble-accent-soft' : ''"
-                title="Slideshow music" @click="showMusic = true; loadMusicList()">
+                :disabled="locked" :title="locked ? LOCK_HINT : 'Slideshow music'" @click="showMusic = true; loadMusicList()">
           <AppIcon name="music" :size="14" />Music{{ selectedMusic.length ? ` (${selectedMusic.length})` : '' }}
         </button>
         <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="loopShow" /> Loop</label>
@@ -654,6 +708,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
                   :image-id="editor.cutoutRequest.imageId" :mode="editor.cutoutRequest.mode" @close="editor.closeCutout()" />
 
     <AiConnectModal v-model:open="showAi" />
+    <AiSettingsModal v-model:open="showAiSettings" tab="agent" />
     <PhotoSelectionView v-if="project.meta" :open="showSelect" :folder="project.meta.sourceFolder" :records="project.images"
                         :preselect-skipped="currentSkipped" @update:open="showSelect = $event" @apply="applySelection" />
 

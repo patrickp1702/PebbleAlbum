@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import type { PebbleProject } from '../../src/types/pebble.types';
 import type { RecentProject } from '../../src/types/editor.types';
+import { isAgentRunning } from '../../mcp/agent/runner';
 
 /**
  * Projects live in the user's Documents folder: ~/Documents/Pebble.
@@ -113,10 +114,27 @@ async function dropThumbs(p: string): Promise<void> {
   await Promise.all(names.filter((n) => n.startsWith(stem)).map((n) => fs.rm(path.join(thumbsDir(), n), { force: true })));
 }
 
+/**
+ * While the Album agent edits an album (electron/ipc/agent.ipc.ts), its tool server is the
+ * only writer: a save / autosave / delete from the renderer would overwrite or remove its
+ * edits. Only the IPC handlers are guarded (main-process callers of saveProject are not).
+ */
+function refuseWhileAgentRuns(target: string): void {
+  if (isAgentRunning(target)) throw new Error('The AI agent is editing this album — stop it first.');
+}
+const saveTarget = (project: PebbleProject, savePath?: string): string =>
+  savePath ?? path.join(pebbleRoot(), `${sanitize(project.meta.name)}.pebble`);
+
 export function registerProjectIpc(): void {
-  ipcMain.handle('project:save', (_e, project: PebbleProject, savePath?: string) => saveProject(project, savePath));
+  ipcMain.handle('project:save', (_e, project: PebbleProject, savePath?: string) => {
+    refuseWhileAgentRuns(saveTarget(project, savePath));
+    return saveProject(project, savePath);
+  });
   ipcMain.handle('project:load', (_e, filePath: string) => loadProject(filePath));
-  ipcMain.handle('project:autosave', (_e, project: PebbleProject) => saveProject(project));
+  ipcMain.handle('project:autosave', (_e, project: PebbleProject) => {
+    refuseWhileAgentRuns(saveTarget(project));
+    return saveProject(project);
+  });
 
   ipcMain.handle('project:openDialog', async () => {
     const res = await dialog.showOpenDialog({
@@ -131,6 +149,7 @@ export function registerProjectIpc(): void {
       filters: [{ name: 'PebbleAlbum', extensions: ['pebble'] }],
     });
     if (res.canceled || !res.filePath) return null;
+    refuseWhileAgentRuns(res.filePath);
     await saveProject(project, res.filePath);
     return res.filePath;
   });
@@ -193,6 +212,7 @@ export function registerProjectIpc(): void {
 
   // Delete a saved project file (+ its .bak) and drop it from recents.
   ipcMain.handle('project:delete', async (_e, p: string) => {
+    refuseWhileAgentRuns(p);
     await fs.rm(p, { force: true });
     await fs.rm(`${p}.bak`, { force: true });
     if (isAlbumPath(p)) await dropThumbs(p);

@@ -5,6 +5,7 @@
  */
 import type { ImageRecord, PebbleProject, ExifData, DuplicateGroup, Orientation } from './pebble.types';
 import type { RecentProject } from './editor.types';
+import type { AgentApi } from './agent.types';
 
 /** Persisted "resume" state for the standalone Collage Creator (single temp file). */
 export interface CollageSession {
@@ -90,7 +91,8 @@ export interface McpConnectInfo {
 }
 
 /** The full API surface exposed to the renderer via contextBridge. */
-export interface PebbleApi {
+/** AgentApi (src/types/agent.types.ts) = the in-app Album agent chat. */
+export interface PebbleApi extends AgentApi {
   // Folder & images
   openFolderDialog: () => Promise<string | null>;
   listImages: (folderPath: string) => Promise<ImageRecord[]>;

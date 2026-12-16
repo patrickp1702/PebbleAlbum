@@ -93,6 +93,15 @@ watch(
     });
   },
 );
+// The album was replaced from disk (the AI agent wrote it — projectStore.reloadFromDisk):
+// re-thumbnail only the pages whose content changed (the old thumb stays until then).
+watch(() => project.project, (now, before) => {
+  if (!now || !before || now === before) return;
+  const metaSig = (m: typeof now.meta) => JSON.stringify({ ...m, updatedAt: '' });
+  const all = metaSig(now.meta) !== metaSig(before.meta); // album-wide look (theme, background…)
+  const old = new Map(before.pages.map((p) => [p.id, JSON.stringify(p)]));
+  now.pages.forEach((p, i) => { if (all || old.get(p.id) !== JSON.stringify(p) || !thumbs[p.id]) enqueue(i); });
+});
 // A theme change recolours every page (backgrounds + un-overridden decoration art).
 watch(() => project.meta?.theme, (n, o) => { if (o !== undefined && n !== o) project.pages.forEach((_, i) => enqueue(i)); });
 // Decoration art colour on ANY page (e.g. "Whole album", or its undo while

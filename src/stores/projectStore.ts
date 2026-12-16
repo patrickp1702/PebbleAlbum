@@ -17,6 +17,7 @@ import { generateAlbum, type GeneratorConfig } from '@/engine/albumGenerator';
 import { facingPageIndex } from '@/engine/spreads';
 import { syncAiVersions, versionsByPhoto, isResultPath, isMergedFile } from '@/engine/aiVersions';
 import type { EnhanceResultFile } from '@shared/ipc.types';
+import { useAppStore } from '@/stores/appStore';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -41,6 +42,21 @@ export const useProjectStore = defineStore('project', () => {
   const saveState = ref<SaveState>('idle');
 
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Album agent (stores/agentStore.ts): while a run edits an album's .pebble file on
+   * disk, the in-memory copy of THAT album is stale — it must never be written back.
+   * Paths listed here neither autosave nor save(); the agent reloads them from disk.
+   */
+  const autosavePausedFor = ref<string[]>([]);
+  const autosaveSuspended = computed(() => !!savePath.value && autosavePausedFor.value.includes(savePath.value));
+  function suspendAutosave(path: string): void {
+    if (!autosavePausedFor.value.includes(path)) autosavePausedFor.value = [...autosavePausedFor.value, path];
+    if (savePath.value === path && autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+  }
+  function resumeAutosave(path: string): void {
+    autosavePausedFor.value = autosavePausedFor.value.filter((x) => x !== path);
+  }
 
   const meta = computed(() => project.value?.meta ?? null);
   const pages = computed(() => project.value?.pages ?? []);
@@ -143,10 +159,23 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function scheduleAutosave(): void {
-    if (!project.value?.meta.autoSave) return;
+    if (!project.value?.meta.autoSave || autosaveSuspended.value) return;
     if (autosaveTimer) clearTimeout(autosaveTimer);
-    // Re-check at fire time: the in-memory tools (autoSave:false) must never save.
-    autosaveTimer = setTimeout(() => { autosaveTimer = null; if (project.value?.meta.autoSave) void save(); }, 2000);
+    // Re-check at fire time: the in-memory tools (autoSave:false) must never save,
+    // nor an album the AI agent is editing on disk.
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      if (project.value?.meta.autoSave && !autosaveSuspended.value) save().catch(onAutosaveError);
+    }, 2000);
+  }
+  /** A failed AUTOsave (e.g. main refuses: the AI agent is editing the file) → one quiet
+   *  toast per few seconds; the album stays "Unsaved" and the next edit/save retries. */
+  let lastAutosaveToast = 0;
+  function onAutosaveError(e: unknown): void {
+    if (Date.now() - lastAutosaveToast < 8000) return;
+    lastAutosaveToast = Date.now();
+    const msg = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+    useAppStore().toast(`Autosave skipped: ${msg}`, 'info', 4000);
   }
 
   /** Last saved-to path, surfaced to the UI so the user knows where it went. */
@@ -160,6 +189,7 @@ export const useProjectStore = defineStore('project', () => {
    */
   async function save(): Promise<string | null> {
     if (!project.value) return null;
+    if (autosaveSuspended.value) throw new Error('The AI agent is editing this album — saving resumes when it finishes.');
     saveState.value = 'saving';
     try {
       syncUsage(project.value);
@@ -186,6 +216,27 @@ export const useProjectStore = defineStore('project', () => {
       saveState.value = 'error';
       throw e;
     }
+  }
+
+  /**
+   * Replace the open album with its file on disk (the AI agent wrote it), keeping the
+   * save path and NOT marking it dirty. Overlapping calls: the newest one wins.
+   * @returns false when nothing was replaced (no path, another album opened meanwhile).
+   */
+  let reloadSeq = 0;
+  async function reloadFromDisk(): Promise<boolean> {
+    const path = savePath.value;
+    if (!path || !project.value) return false;
+    const seq = ++reloadSeq;
+    const p = await window.pebble.loadProject(path);
+    if (seq !== reloadSeq || savePath.value !== path || !project.value) return false;
+    if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+    syncUsage(p);
+    project.value = p;
+    dirty.value = false;
+    saveState.value = 'idle';
+    if (p.meta) injectThemeVars(resolveTheme(p.meta));
+    return true;
   }
 
   /**
@@ -291,5 +342,6 @@ export const useProjectStore = defineStore('project', () => {
     setProject, initProject, syncUsage, markDirty, save, regenerate,
     getPage, findImage, mirrorSpan, addPage, deletePage, duplicatePage, reorderPage,
     aiResults, aiVersionsBy, applyAiResults, refreshAiVersions,
+    autosaveSuspended, suspendAutosave, resumeAutosave, reloadFromDisk,
   };
 });

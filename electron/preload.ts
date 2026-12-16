@@ -139,6 +139,24 @@ const api: PebbleApi = {
     ipcRenderer.removeAllListeners('folderdup:progress');
     ipcRenderer.on('folderdup:progress', (_e, p) => cb(p));
   },
+
+  // Album agent (AgentApi — src/types/agent.types.ts, electron/ipc/agent.ipc.ts)
+  agentSettingsGet: () => ipcRenderer.invoke('agent:settingsGet'),
+  agentSettingsSave: (s) => ipcRenderer.invoke('agent:settingsSave', s),
+  agentSettingsTest: (s) => ipcRenderer.invoke('agent:settingsTest', s),
+  agentPresets: () => ipcRenderer.invoke('agent:presets'),
+  agentHistory: (projectPath) => ipcRenderer.invoke('agent:history', projectPath),
+  agentSend: (projectPath, text, ctx) => ipcRenderer.invoke('agent:send', projectPath, text, ctx),
+  agentStop: (projectPath) => ipcRenderer.invoke('agent:stop', projectPath),
+  agentNewChat: (projectPath) => ipcRenderer.invoke('agent:newChat', projectPath),
+  agentClearHistory: (projectPath) => ipcRenderer.invoke('agent:clearHistory', projectPath),
+  agentUndoLastRun: (projectPath) => ipcRenderer.invoke('agent:undoLastRun', projectPath),
+  agentBusy: () => ipcRenderer.invoke('agent:busy'),
+  onAgentEvent: (cb) => {
+    const h = (_e: unknown, ev: Parameters<typeof cb>[0]) => cb(ev);
+    ipcRenderer.on('agent:event', h);
+    return () => { ipcRenderer.removeListener('agent:event', h); };
+  },
 };
 
 contextBridge.exposeInMainWorld('pebble', api);

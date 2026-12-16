@@ -25,6 +25,8 @@ import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import type { IconName } from '@/components/ui/icons';
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { resolveTheme } from '@/engine/themeEngine';
+import AiSettingsModal from '@/components/ai/AiSettingsModal.vue';
+import { useAgentStore } from '@/stores/agentStore';
 
 const router = useRouter();
 const app = useAppStore();
@@ -34,6 +36,8 @@ const saved = ref<RecentProject[]>([]);
 const loading = ref(true);
 const confirmDelete = ref<RecentProject | null>(null);
 const collageResume = ref<{ photos: number; editing: boolean } | null>(null);
+/** AI settings (connections, image generation, album agent) — header gear. */
+const showAiSettings = ref(false);
 
 const folder = ref('');
 
@@ -149,11 +153,25 @@ async function open(path: string) {
 
 function revealFolder() { if (folder.value) void window.pebble.revealInExplorer(folder.value); }
 
+/** The AI agent (editor chat) may be writing an album right now: never delete it then. */
+const agent = useAgentStore();
+async function refuseIfAgentRuns(r: RecentProject): Promise<boolean> {
+  if (!(await agent.isAlbumRunning(r.path))) return false;
+  app.toast(`The AI agent is editing “${r.name}” — delete it after the run has finished.`, 'info', 4500);
+  return true;
+}
+async function askDelete(r: RecentProject) {
+  if (!(await refuseIfAgentRuns(r))) confirmDelete.value = r;
+}
+
 async function doDelete() {
   if (!confirmDelete.value) return;
-  const p = confirmDelete.value.path;
+  const r = confirmDelete.value;
+  const p = r.path;
   confirmDelete.value = null;
-  try { await window.pebble.deleteProject(p); app.toast('Project deleted.', 'info', 1500); } catch { app.toast('Could not delete project.', 'error'); }
+  if (await refuseIfAgentRuns(r)) return;
+  try { await window.pebble.deleteProject(p); app.toast('Project deleted.', 'info', 1500); }
+  catch (e) { app.toast(`Could not delete project: ${String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '')}`, 'error', 5000); }
   await refresh();
 }
 </script>
@@ -171,6 +189,7 @@ async function doDelete() {
           <p class="text-xs text-pebble-text-dim">Photo album studio</p>
         </div>
         <span class="ml-auto text-xs text-pebble-text-dim tabular-nums">v{{ app.appVersion }}</span>
+        <AppIconButton icon="settings" label="AI settings" data-ai-settings @click="showAiSettings = true" />
       </header>
 
       <!-- 1. START -->
@@ -260,7 +279,7 @@ async function doDelete() {
             </div>
             <button type="button"
                     class="absolute top-1.5 right-1.5 h-6 w-6 rounded-md grid place-items-center bg-black/60 text-white/85 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-pebble-danger-fill hover:text-white"
-                    title="Delete album…" aria-label="Delete album" @click.stop="confirmDelete = r">
+                    title="Delete album…" aria-label="Delete album" @click.stop="askDelete(r)">
               <AppIcon name="trash" :size="13" />
             </button>
           </div>
@@ -276,6 +295,7 @@ async function doDelete() {
       </section>
     </div>
 
+    <AiSettingsModal v-model:open="showAiSettings" tab="connections" />
     <AppModal :open="!!confirmDelete" title="Delete album?" width="420px" @update:open="(v) => { if (!v) confirmDelete = null; }">
       <p class="text-sm">Delete <b>{{ confirmDelete?.name }}</b> permanently? This removes the .pebble file. Your source photos are not affected.</p>
       <template #footer>

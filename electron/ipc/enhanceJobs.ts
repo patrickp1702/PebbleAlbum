@@ -27,12 +27,20 @@ import { pebbleRoot } from './project.ipc';
 import { buildImageRecord } from './folder.ipc';
 import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { generateImage } from '../../mcp/enhance/providers';
+import { runOnServer } from '../../mcp/agent/runner';
 import { GEN_DIR, EDIT_DIR, stemOf, mergeStem, isMergedName, parseResultName, readSidecar, reserveName, updateSidecar, listResults, writeResultFile } from '../../mcp/enhance/aiFiles';
 import type { AiProviderConfig, EnhanceJobRequest, EnhanceJobState, EnhanceResultFile, ImageRecordLite } from '../../src/types/ipc.types';
 import type { ImageRecord } from '../../src/types/pebble.types';
 
 const SEND_MAX = 2048;
 let job: EnhanceJobState | null = null;
+/** MCP server the running job generates through (null = an HTTP API or no job). */
+let jobMcpServer: string | null = null;
+
+/** The MCP server an active Enhance job is using (one browser tab: the Album agent refuses it meanwhile). */
+export function activeEnhanceMcpServer(): string | null {
+  return job && (job.state === 'running' || job.state === 'paused' || job.state === 'stopping') ? jobMcpServer : null;
+}
 /** The album the running job's versions are for (sidecar `album`). */
 let jobAlbum: string | undefined;
 const control = { pause: false, stop: false };
@@ -97,6 +105,13 @@ async function run(): Promise<void> {
     broadcast(); return;
   }
   j.provider = providerLabel(cfg);
+  // The Album agent drives the same browser tab through this MCP server: never both at once.
+  const agentRun = cfg.provider === 'mcp' && cfg.mcp?.server ? runOnServer(cfg.mcp.server)?.albumName : null;
+  if (agentRun) {
+    j.state = 'failed'; j.error = `The AI agent is working on ${agentRun} through the same MCP server — wait for it or stop it, then start again.`; j.endedAt = new Date().toISOString();
+    broadcast(); return;
+  }
+  jobMcpServer = cfg.provider === 'mcp' ? cfg.mcp?.server ?? null : null;
   broadcast();
   for (const t of j.tasks) {
     if (control.stop) break;

@@ -22,6 +22,7 @@ import { registerEnhanceIpc } from './ipc/enhance.ipc';
 import { registerEnhanceJobIpc } from './ipc/enhanceJobs';
 import { registerBlendIpc } from './ipc/blend.ipc';
 import { registerSvgStudioIpc } from './ipc/svgStudio.ipc';
+import { registerAgentIpc } from './ipc/agent.ipc';
 
 const __dirnameLocal = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
@@ -167,6 +168,7 @@ app.whenReady().then(() => {
   registerEnhanceJobIpc();
   registerBlendIpc();
   registerSvgStudioIpc();
+  registerAgentIpc();
   createWindow();
 
   app.on('activate', () => {
