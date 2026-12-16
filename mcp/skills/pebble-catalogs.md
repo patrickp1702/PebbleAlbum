@@ -1,5 +1,7 @@
 # Catalogs — Valid ids for layouts, themes, patterns, borders, stickers
 
+> Use when: choosing layouts, themes, patterns, borders or stickers.
+
 Always fetch the live list with `list_catalog { kind }` before using a value —
 this doc explains what each catalog is for. The app ships with these (your
 install may have more).

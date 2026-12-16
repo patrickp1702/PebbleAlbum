@@ -62,8 +62,11 @@ model can *see* its work without large token cost.
 
 ## Skills
 
-`skills/*.md` teach the agent the app's purpose, workflow, the filename-label
-system, and the catalogs. The agent fetches them via `read_skill`.
+`skills/*.md` teach the agent the app's purpose, workflow, design style, the
+filename-label system, and the catalogs. `pebble-root.md` is the **root skill**:
+`pebble_guide` returns it, and it says which skill to read for which request. Each
+document starts with a `> Use when: …` line, which `list_skills` shows. `read_skill
+{name, section?}` serves long documents by section.
 
 ## AI Enhance
 
@@ -77,8 +80,9 @@ generateContent, OpenAI-compatible, offline `mock`).
   app's Enhance studio via `enhance/providerConfig.mjs`. The API key lives ONLY
   there: it is never put in the MCP config JSON, never written to a `.pebble`, and
   never returned or logged by a tool (`enhance_provider_status` shows a key hint).
-- **Writes:** only `<sourceFolder>/enhanced/<stem>/attempt-<n>.png` and `final.jpg`
-  (the final is registered in `imageRegistry`).
+- **Writes:** only `<sourceFolder>/ai-generated/<stem>__aiNN.png` and
+  `<sourceFolder>/ai-edited/<stem>__editNN.jpg`. Both are versions of their photo,
+  never album photos of their own.
 - **Offline test:** `node mcp/enhance/smoke.mjs <photo-with-a-face.jpg> [--keep]`
   drives the whole loop over stdio with the `mock` provider in a temp folder.
 

@@ -1,11 +1,13 @@
 # Tool Cheat-Sheet
 
+> Use when: looking up a tool's arguments. It is long: ask for one `section`.
+
 All tools take `project` (the project name or .pebble path). Page tools take
 `page` (zero-based index). Ids (image/text/decoration) come from `get_page`.
 
 ## Discovery
-- `pebble_guide` — start here.
-- `list_skills` / `read_skill {name}` — these docs.
+- `pebble_guide` — start here: the root skill, which says what to read for which task.
+- `list_skills` / `read_skill {name, section?}` — these docs (a long one comes as its sections).
 - `list_projects` — saved albums.
 - `get_project {project}` — meta + page summaries.
 - `get_page {project, page}` — full page detail incl. all ids.
@@ -227,21 +229,14 @@ All tools take `project` (the project name or .pebble path). Page tools take
 - `set_theme {project, themeId}`
 - `update_album {project, name?, coverTitle?, coverSubtitle?, coverDate?, pageBackgroundColor?}`
 
-## AI Enhance (identity-safe re-imagining — read `pebble-enhance` first)
-New scene / wardrobe / lighting via the user's own image API, then the ORIGINAL
-face is composited back. Full-res goes only to the provider + disk; you get ≤ 640 px
-previews. Outputs: `<album>/enhanced/<stem>/attempt-<n>.png`, `final.jpg` (registered).
-- `enhance_provider_status {}` — configured?, provider, model, keyHint (never the key), supportsMask.
-- `enhance_get_queue {project}` — scenePrompt, identityText, keepFace, maxAttempts, provider, items (status, attempts + metrics, resultPath), counts.
-- `enhance_set_settings {project, scenePrompt?, identityText?, keepFace?, maxAttempts?}`
-- `enhance_set_queue {project, add?: [relativePath], remove?: [relativePath]}`
-- `enhance_set_status {project, filename, status, note?}` — pending/generating/review/compositing/done/failed/skipped.
-- `enhance_generate {project, filename, prompt, keepFace?, size?, quality?}` → attempt n, metrics
-  (yawDiff/pitchDiff/rollDiff °, similarity), verdictHint + preview. Pass: yaw/pitch ≤ 8°, roll ≤ 6°. Enforces maxAttempts.
-- `enhance_compare_faces {project, filename, variant?}` — source | variant face crops (variant = n or "final").
-- `enhance_composite {project, filename, variant?, feather?=0.12, toneMatch?=0.85, expand?=1.05, maskTop?=0.35}`
-  → final.jpg + metrics (alignmentResidualPx, scale, rotationDeg, maskPx) + preview + blend crop.
-- `enhance_view {project, filename, which: source|attempt|final, attempt?, maxWidth?}`
+## AI Enhance (read `pebble-enhance` first)
+- `enhance_photo {project, filename, prompt, restoreFaces?=true, refine?}` — one call: makes the
+  picture in a separate AI chat, puts the real faces back, returns a preview, a face sheet and
+  print DPI. Not shown in the album yet.
+- `enhance_decide {project, filename, version, decision: accept|reject|original, force?}` — show it, drop it, or go back.
+- `enhance_view`, `enhance_compare_faces`, `enhance_provider_status` — look closer / is a provider set up.
+- The studio queue tools (`enhance_get_queue`, `enhance_set_settings`, `enhance_set_queue`, `enhance_set_status`,
+  `enhance_generate`, `enhance_composite`) are in `pebble-enhance-studio`.
 
 ## Utilities (not tied to a project)
 - `find_duplicate_folders {roots[], threshold?=0.7, matchBy?='name_date', skipSystemDirs?=true, maxResults?=100}`

@@ -1,5 +1,7 @@
 # Filename Label System
 
+> Use when: photo filenames carry hints such as `_lg_warm`.
+
 PebbleAlbum parses photo **filenames** for design intent. Labels are appended to
 the descriptive name, separated by underscores, and are case-insensitive and
 order-independent. Example:

@@ -1,97 +1,55 @@
-# AI Enhance — identity-safe re-imagining
+# AI Enhance — improving a photo with `enhance_photo`
 
-Change a photo's **scene, wardrobe and lighting** with the user's own image API,
-while every person keeps their **real face**: after you pick a good variant, the
-app pastes the ORIGINAL face back onto it (5-point alignment, feathered mask,
-skin-tone match). Your job is to get a variant whose **pose, head angle and
-framing match the original** — the composite takes care of the face.
+> Use when: the user wants a photo's background, light, clothing or mood changed, or cleaned up, with AI.
 
-The user sets everything up in the app's **AI Enhance** studio: the queue (ticked
-photos), the scene wish, the identity paragraph, and the image provider (OpenAI,
-Gemini, an OpenAI-compatible host, `mock` for offline tests, or `mcp` — an image
-tool of an MCP server they added, e.g. the TabBridge Gemini connector's
-`Gemini__image`). The API key stays in `ai-provider.json` on their machine — you
-never see it.
+`enhance_photo` works like any other tool: you give it a photo and a prompt, another
+AI makes the picture, Pebble puts the real faces back and returns a preview. Nothing
+changes in the album until you accept it with `enhance_decide`.
 
-## Privacy & cost (why previews are small)
-- `enhance_generate` sends the photo (upright, long side ≤ 2048 px) **only** to the
-  configured provider. Outputs go only to disk: variants to `<album>/ai-generated/<stem>__aiNN.png`, finals to `<album>/ai-edited/<stem>__editNN.jpg` (the same folders the studio's in-app Generate and Image Editor use).
-- You only ever get **≤ 640 px JPEG previews** and ≤ 320 px face crops. Do not ask
-  for full-size images; judge from the preview + metrics.
-- Every `enhance_generate` is a paid API call. Respect `maxAttempts`.
+## When to use it
+- The user asks for it, or the problem can't be solved otherwise: a distracting
+  background, ugly light, an unsuitable setting.
+- **Not** for brightness, contrast, warmth or black-and-white: use `update_image`
+  effects. They are instant, free and keep full resolution.
+- **Not** to "sharpen" a small photo for print. It does not add real detail.
+- Each picture takes 1–3 minutes and counts towards a limit per run. Choose the one
+  or two photos that matter most; don't enhance a whole album unless told to.
 
-## The loop (per queued photo)
-1. `enhance_get_queue {project}` — settings, provider status, items. Skip `done`.
-   If `provider.configured` is false → stop and tell the user to configure one.
-2. Optional: `enhance_view {which:"source"}` to see people count, pose, crop.
-3. `enhance_generate {project, filename, prompt}` — the prompt = the scene adapted
-   to THIS photo + the identity rules. Be concrete about **head direction, gaze,
-   crop and how many people** ("three-quarter view facing left, eyes to camera,
-   head-and-shoulders crop, one child"). The server appends the identity paragraph
-   when the provider can't keep the face with a mask (or keepFace is false) and
-   always appends a pose-lock line.
-4. Judge the returned metrics + preview:
+## Steps
+1. `view_image`: who is in it, where they look, what must stay.
+2. `enhance_photo {filename, prompt}`.
+3. **Look at the preview and the face sheet.** Read the numbers too.
+4. Decide:
+   - good → `enhance_decide {filename, version, decision:"accept"}`, then
+     `render_page` to see it in place;
+   - nearly → `enhance_photo` again with `refine: <version>` and ONE correction;
+   - wrong after two tries → `decision:"reject"`, keep the original, tell the user why.
+5. In your summary, name each photo you enhanced and the page it is on.
 
-   | metric | pass |
-   |---|---|
-   | `yawDiff` (left/right turn) | ≤ 8° |
-   | `pitchDiff` (up/down tilt) | ≤ 8° |
-   | `rollDiff` (head tilt) | ≤ 6° |
-   | `generated.detected` | true (face visible) |
-   | `generated.faces` | same as `source.faces` for group photos |
-   | scene | as requested, framing similar |
+## Writing the prompt
+Say what changes, then what must not:
+> Replace the cluttered hall behind them with a softly blurred church interior, warm
+> window light from the left. Keep all five people, their faces, hair, clothes, poses
+> and positions exactly as they are. Same framing and crop. Realistic photo.
 
-   `similarity` (0..1, face-embedding) is informational: the composite restores
-   the face anyway. Below ~0.4 usually means a different person or a heavily
-   restyled face — fine if the pose matches. `verdictHint` summarises this.
-   Unsure? `enhance_compare_faces {variant}` shows source | variant face crops.
-5. Fail → refine the prompt (name the exact head direction / crop / people count
-   that was wrong) and generate again. After `maxAttempts`: if one attempt is within
-   the thresholds composite it; otherwise `enhance_set_status {status:"failed",
-   note:"why"}` and move on (the user's prompt says the same). A photo stuck in
-   `generating` (interrupted agent) counts as `pending`. If `enhance_generate` times
-   out in your client, call `enhance_get_queue` before retrying — the attempt
-   usually landed and still counts toward `maxAttempts`.
-6. Pass → `enhance_composite {project, filename, variant}`. Check the **blend crop**
-   (2nd image):
-   - visible seam / halo / hard jaw line → re-run with `feather` 0.18–0.25;
-   - face too orange / grey vs the scene → change `toneMatch` (0 = keep original
-     colours, 1 = fully match the variant's lighting; default 0.85);
-   - forehead edge shows → `maskTop` 0.45–0.6; cheeks cut → `expand` 1.1–1.2;
-   - face misplaced / doubled features → the pose differs too much: generate again.
-   Re-running composite overwrites `final.jpg` (no new generation cost).
-7. Finish: `enhance_get_queue` and report done / failed (+ reasons). Tell the user
-   to reload the project — each final (`ai-edited/`) now shows IN PLACE of its original
-   photo wherever the album uses it (the user can switch Original ⇄ AI per photo).
-   Versions are never album photos of their own: don't place files from `ai-generated/`
-   or `ai-edited/` with place_image — a page image's `version` field shows them.
+- Count the people and describe the pose ("three-quarter view to the left").
+- One change per prompt. Background and light together is fine; new clothes as well is not.
+- Match the album: same mood, light direction and colour as the photos beside it.
+- Never ask for a different age, body, skin tone or face. Never add or remove a
+  person unless the user asked for exactly that.
 
-## Tools
-- `enhance_provider_status {}` — configured?, provider, model, keyHint, supportsMask.
-- `enhance_get_queue {project}` — settings + items + counts.
-- `enhance_set_settings {project, scenePrompt?, identityText?, keepFace?, maxAttempts?}`
-- `enhance_set_queue {project, add?: [relativePath], remove?: [relativePath]}`
-- `enhance_set_status {project, filename, status, note?}` — pending / generating /
-  review / compositing / done / failed / skipped.
-- `enhance_generate {project, filename, prompt, keepFace?, size?, quality?}`
-- `enhance_compare_faces {project, filename, variant?}` — `variant` = attempt n or `"final"`.
-- `enhance_composite {project, filename, variant?, feather?, toneMatch?, expand?, maskTop?}`
-- `enhance_view {project, filename, which: source|attempt|final, attempt?, maxWidth?}`
+## Accept only if
+- the same number of people, all recognisable, with natural hands;
+- pose, head direction and framing match the original (the tool gives a hint);
+- no seam, halo or colour step around the faces on the face sheet;
+- no invented text, logos or religious details that are wrong for the occasion;
+- **print DPI is at least 150** where the photo is used. AI pictures are usually
+  2048 px or less, so they suit small and medium frames. If the original would print
+  well and the AI version would not, tell the user before using it large.
 
-## Gotchas
-- `filename` is the registry `relativePath` (as in `list_images` / the queue). A
-  photo must be queued (`enhance_set_queue add`) before `enhance_generate`.
-- Pose angles are **geometric estimates** from 68 landmarks — reliable for the
-  DIFFERENCE between source and variant, not as absolute angles.
-- Masked providers (OpenAI / compatible, keepFace on) keep the face pixels during
-  generation, so the head pose usually matches; Gemini has no mask, so pose drift
-  is more common — be extra explicit about head direction there.
-- The final has the **variant's** resolution (whatever the provider returned).
-- Attempts (`attempt-<n>.png`) are not album photos; view them with `enhance_view`.
-  Only `final.jpg` is registered; place it with `place_image` only if the user asks.
-- No face in the source → composite is impossible; mark it `skipped` or ask.
-- `mock` provider = offline test: returns a re-tinted, slightly zoomed copy.
-- `mcp` provider: no mask (identity text is appended); one `enhance_generate` can
-  take 1–3 minutes because Pebble re-asks the tool while it answers "pending". With
-  the Gemini connector every generation also adds a chat to the user's Gemini history,
-  so keep retries to what the thresholds require.
+## Good to know
+- The original is never changed. `decision:"original"` goes back to it, and the user can
+  switch Original / AI per photo in the app.
+- If the user chose a version by hand, don't replace it without asking.
+- If it says no image provider is set up, tell the user: AI settings → Image generation.
+- If it times out, don't repeat it at once; carry on with other work and report it.

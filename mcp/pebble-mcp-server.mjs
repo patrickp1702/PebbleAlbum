@@ -1263,23 +1263,58 @@ const TOOLS = [];
 function tool(name, description, inputSchema, handler) { TOOLS.push({ name, description, inputSchema, handler }); }
 
 // ---- Discovery / skills -------------------------------------------------
-tool('pebble_guide', 'START HERE. Returns an overview of PebbleAlbum, what it does, and the recommended workflow for building a beautiful album with these tools. Always call this first.',
+// pebble-root is the ROOT SKILL: a map from the kind of request to the skill(s) to read.
+tool('pebble_guide', 'START HERE — the ROOT SKILL. Tells you which skill document to read for which kind of request (design a page, redesign the album, improve a photo with AI, check for problems…), the working loop and the rules that always apply. Call it first, and again when the kind of task changes.',
   schema({}), async () => {
     let guide = '';
-    try { guide = await fs.readFile(path.join(SKILLS_DIR, 'pebble-overview.md'), 'utf-8'); } catch { guide = 'PebbleAlbum MCP server.'; }
-    const skills = await listSkillNames();
-    return [txt(`${guide}\n\nAvailable skills (read with read_skill): ${skills.join(', ')}\nProjects folder: ${PEBBLE_HOME}`)];
+    try { guide = await readSkillFile('pebble-root'); } catch { guide = 'PebbleAlbum MCP server.'; }
+    const skills = await listSkills();
+    return [txt(`${guide}\n\n## All skills (read_skill {name})\n${skills.map((k) => `- ${k.name}: ${k.useWhen || k.title}`).join('\n')}\n\nProjects folder: ${PEBBLE_HOME}`)];
   });
 
+/** A skill longer than this is served as its first part + a list of sections. */
+const SKILL_PAGE_CHARS = 9000;
+const readSkillFile = (name) => fs.readFile(path.join(SKILLS_DIR, `${name}.md`), 'utf-8');
 async function listSkillNames() {
-  try { return (await fs.readdir(SKILLS_DIR)).filter((f) => f.endsWith('.md')).map((f) => f.replace(/\.md$/, '')); } catch { return []; }
+  try { return (await fs.readdir(SKILLS_DIR)).filter((f) => f.endsWith('.md')).map((f) => f.replace(/\.md$/, '')).sort((x, y) => (y === 'pebble-root') - (x === 'pebble-root') || x.localeCompare(y)); } catch { return []; }
 }
-tool('list_skills', 'List the available skill documents that explain how to use PebbleAlbum.', schema({}), async () => [txt(await listSkillNames())]);
-tool('read_skill', 'Read a named skill document (markdown). Use list_skills to see names.', schema({ name: S.str }, ['name']),
-  async ({ name }) => {
-    const safe = String(name).replace(/[^a-z0-9_\-]/gi, '');
-    try { return [txt(await fs.readFile(path.join(SKILLS_DIR, `${safe}.md`), 'utf-8'))]; }
+/** [{ name, title, useWhen }] from each document's "# Title" and "> Use when: …" lines. */
+async function listSkills() {
+  return Promise.all((await listSkillNames()).map(async (name) => {
+    const s = await readSkillFile(name).catch(() => '');
+    return { name, title: (/^#\s+(.+)$/m.exec(s)?.[1] || name).trim(), useWhen: (/^>\s*Use when:\s*(.+)$/m.exec(s)?.[1] || '').trim() };
+  }));
+}
+/** Split a document at its "## " headings (code fences respected): [{ heading, text }], [0] = the intro. */
+function skillSections(md) {
+  const out = [{ heading: '', text: '' }]; let fence = false;
+  for (const line of md.split('\n')) {
+    if (/^\s*```/.test(line)) fence = !fence;
+    const h = !fence && /^##\s+(.+)$/.exec(line);
+    if (h) out.push({ heading: h[1].trim(), text: '' });
+    out[out.length - 1].text += `${line}\n`;
+  }
+  return out;
+}
+tool('list_skills', 'List the skill documents with when to use each one. pebble_guide (the root skill) says which to read for a given task.', schema({}), async () => [txt(await listSkills())]);
+tool('read_skill', 'Read a skill document (markdown) by name — see pebble_guide / list_skills. A long document returns its beginning plus the list of its sections; pass `section` (a heading, or part of one) to read one of them.', schema({ name: S.str, section: { ...S.str, description: 'Optional heading (or part of it) to read only that section.' } }, ['name']),
+  async ({ name, section }) => {
+    const safe = String(name).replace(/\.md$/i, '').replace(/[^a-z0-9_\-]/gi, '');
+    let md;
+    try { md = await readSkillFile(safe); }
     catch { throw new Error(`Skill "${name}" not found. Available: ${(await listSkillNames()).join(', ')}`); }
+    const parts = skillSections(md);
+    const heads = parts.slice(1).map((x) => x.heading);
+    const want = String(section || '').replace(/^#+\s*/, '').trim().toLowerCase();
+    if (want) {
+      const hit = parts.slice(1).filter((x) => x.heading.toLowerCase().includes(want));
+      if (!hit.length) throw new Error(`"${safe}" has no section "${section}". Sections: ${heads.join(' | ')}`);
+      return [txt(hit.map((x) => x.text.trim()).join('\n\n'))];
+    }
+    if (md.length <= SKILL_PAGE_CHARS) return [txt(md)];
+    let head = parts[0].text; const rest = parts.slice(1);
+    while (rest.length && head.length + rest[0].text.length <= SKILL_PAGE_CHARS) head += rest.shift().text;
+    return [txt(`${head.trim()}\n\n---\nThis document is long. Read the rest with read_skill { name: "${safe}", section: "<heading>" }:\n${rest.map((x) => `- ${x.heading}`).join('\n')}`)];
   });
 
 tool('list_projects', 'List all saved PebbleAlbum projects (name, pages, images, path).', schema({}), async () => {

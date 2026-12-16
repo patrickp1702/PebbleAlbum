@@ -1,5 +1,7 @@
 # PebbleAlbum — Overview & Golden Rules
 
+> Use when: you need the basics: what Pebble can do, golden rules, coordinates.
+
 **PebbleAlbum** is a professional desktop studio for designing **print-ready photo
 albums**: multi-photo collage pages, decorative patterns, stickers, themed
 typography, proverbs/quotes, and beautiful covers. Think Fundy Designer /
@@ -24,11 +26,11 @@ so the desktop app reflects your edits when the user opens/reloads the project.
 - Text: `add_text`, `add_proverb`, `update_text` — movable, rotatable, any font.
 - Album: `set_theme`, `update_album`.
 - **AI Enhance** a photo — new scene/wardrobe/lighting via the user's image API,
-  the ORIGINAL face composited back (`enhance_*` tools; read `pebble-enhance`).
+  the real faces put back (`enhance_photo`; read `pebble-enhance`).
 
 ## Golden rules
-1. **Always `pebble_guide` → read `pebble-gotchas` + a skill or two → then
-   `get_project`.** Know the album (and the state-behaviour gotchas) before editing.
+1. **`pebble_guide` first → read the skill it recommends for this task → then
+   `get_project`.** Know the album before editing.
 2. **Photos are never stretched.** Use `fit` (cover/contain/auto) and frames; do
    not force non-uniform width/height to distort a photo. **Match photo orientation
    to slot orientation** (`list_catalog layouts` with `project`) so faces aren't cropped.

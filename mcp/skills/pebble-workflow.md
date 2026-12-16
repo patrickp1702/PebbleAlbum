@@ -1,10 +1,12 @@
 # Recommended Workflow — Designing an Album as an Agent
 
+> Use when: building or rebuilding a whole album from its photos.
+
 Follow this loop to produce a polished album the user will love.
 
 ## 1. Orient
-1. `pebble_guide`, then `read_skill` for **`pebble-gotchas`** (saves the most calls)
-   and `pebble-catalogs`.
+1. Read `pebble-design` (how it should look), then **`pebble-gotchas`** (saves the most
+   calls) and `pebble-catalogs`.
 2. `list_projects` → find the project the user created. If they named it, use
    that name; otherwise pick the most recent.
 3. `get_project` → read the meta (theme, dimensions, cover title, source folder)

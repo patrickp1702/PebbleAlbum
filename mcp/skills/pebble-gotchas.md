@@ -1,5 +1,7 @@
 # Gotchas & State Behaviour (read this — it saves many calls)
 
+> Use when: building pages yourself, or when a result is not what you expected.
+
 Operational realities that aren't obvious from the tool names. Knowing these
 prevents wasted calls and wrong-but-plausible results.
 
