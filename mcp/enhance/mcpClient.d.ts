@@ -5,10 +5,11 @@ export class StdioMcpClient {
   constructor(server: Pick<McpServerEntry, 'command' | 'args' | 'env' | 'cwd'> & { name?: string });
   start(): Promise<unknown>;
   listTools(): Promise<McpToolInfo[]>;
-  callTool(name: string, args: Record<string, unknown>, timeoutMs: number): Promise<McpCallResult>;
+  callTool(name: string, args: Record<string, unknown>, timeoutMs: number, onProgress?: (progress: number, message: string) => void): Promise<McpCallResult>;
   scrub(msg: unknown): string;
   close(): void;
 }
+export function closeAllMcpClients(ms?: number): Promise<void>;
 export function withMcpClient<T>(server: Pick<McpServerEntry, 'command' | 'args' | 'env' | 'cwd'> & { name?: string }, fn: (c: StdioMcpClient) => Promise<T>): Promise<T>;
 export function listMcpTools(server: Pick<McpServerEntry, 'command' | 'args' | 'env' | 'cwd'> & { name?: string }): Promise<McpToolInfo[]>;
 export interface McpToolPresetDef {

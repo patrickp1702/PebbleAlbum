@@ -49,7 +49,12 @@ In the app: **open a project → top bar → 🤖 Connect AI**. That panel gives
 - **Decorations:** `add_pattern`, `add_sticker`, `update_decoration`, `remove_decoration`.
 - **Text/proverbs:** `add_text`, `add_proverb`, `update_text`, `remove_text`.
 - **Album:** `set_theme`, `update_album`.
-- **AI Enhance (identity-safe re-imagining):** `enhance_provider_status`,
+- **AI Enhance in one step:** `enhance_photo` (photo + prompt → picture with the
+  original faces put back, saved as a candidate) and `enhance_decide` (accept / reject /
+  original) — `enhance/enhancePhoto.mjs`. A candidate never shows in the album until it
+  is accepted (sidecar `state`, see `enhance/aiFiles.mjs`).
+  Test: `node mcp/enhance/enhancePhoto.test.mjs <album-with-a-group-photo.pebble>`.
+- **AI Enhance queue loop (studio's external agent):** `enhance_provider_status`,
   `enhance_get_queue`, `enhance_set_settings`, `enhance_set_queue`,
   `enhance_set_status`, `enhance_generate`, `enhance_compare_faces`,
   `enhance_composite`, `enhance_view` — code in `enhance/` (see "AI Enhance" below).

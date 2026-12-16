@@ -10,7 +10,8 @@
  *
  * Default (unpinned): a photo shows its newest edit, else its newest AI version, and
  * follows new versions as they appear. A version (or the original) the user picks is
- * pinned and kept. Folder names / stem rules = mcp/enhance/aiFiles.mjs.
+ * pinned and kept. Versions the album agent made but nobody accepted yet (`state`
+ * 'candidate') and rejected ones are listed, never shown by themselves. Folder names / stem rules = mcp/enhance/aiFiles.mjs.
  *
  * MERGED pictures (`merged-<photo1>+<photo2>…__aiNN` / `__editNN`, AI Enhance → Merge) are
  * the exception: the album treats each as a photo of its OWN (Unused until placed), never
@@ -66,18 +67,29 @@ export function sortVersions(list: readonly EnhanceResultFile[]): EnhanceResultF
   return [...list].sort((a, b) => (a.kind === b.kind ? a.n - b.n || timeOf(a) - timeOf(b) : a.kind === 'ai' ? -1 : 1));
 }
 
-/** Versions an album shows AUTOMATICALLY: those made for it (sidecar `album` = meta.name)
- *  or for no album in particular. Versions made for another album using the same photo
- *  folder are only listed (pick them by hand) — so albums never change each other. */
+// autoFor / preferredVersion = the same functions in mcp/enhance/aiFiles.mjs — keep both in step
+// (mcp/enhance/enhancePhoto.test.mjs compares them).
+const undecided = (f: EnhanceResultFile) => f.state === 'candidate' || f.state === 'rejected';
+const decidedTime = (f: EnhanceResultFile) => Date.parse(f.decidedAt ?? '') || timeOf(f);
+
+/** Versions an album shows AUTOMATICALLY: those made for it (sidecar `album` = meta.name),
+ *  for no album in particular, or accepted for it — not the candidates / rejected ones.
+ *  Versions made for another album using the same photo folder are only listed (pick them
+ *  by hand), and a state set for another album does not count — so albums never change each other. */
 export function autoFor(list: readonly EnhanceResultFile[] | undefined, album: string | undefined): EnhanceResultFile[] {
-  return (list ?? []).filter((f) => !f.album || f.album === album);
+  return (list ?? [])
+    .map((f) => (f.state && f.stateAlbum && f.stateAlbum !== album ? { ...f, state: undefined } : f))
+    .filter((f) => !undecided(f) && (!f.album || f.album === album || f.state === 'accepted'));
 }
 
-/** What an unpinned photo shows: the newest edit, else the newest AI version. */
+/** What an unpinned photo shows: the version accepted last — until a newer one appears;
+ *  without any, the newest edit, else the newest AI version. */
 export function preferredVersion(list: readonly EnhanceResultFile[] | undefined): EnhanceResultFile | null {
-  if (!list?.length) return null;
-  const pick = (k: 'ai' | 'edit') => list.filter((f) => f.kind === k).sort((a, b) => timeOf(b) - timeOf(a) || b.n - a.n)[0];
-  return pick('edit') ?? pick('ai') ?? null;
+  const ok = (list ?? []).filter((f) => !undecided(f));
+  const accepted = ok.filter((f) => f.state === 'accepted').sort((a, b) => decidedTime(b) - decidedTime(a) || b.n - a.n)[0];
+  const rest = ok.filter((f) => f.state !== 'accepted' && (!accepted || timeOf(f) > decidedTime(accepted)));
+  const pick = (k: 'ai' | 'edit') => rest.filter((f) => f.kind === k).sort((a, b) => timeOf(b) - timeOf(a) || b.n - a.n)[0];
+  return pick('edit') ?? pick('ai') ?? accepted ?? null;
 }
 
 /** "AI 02" / "Edit 01". */

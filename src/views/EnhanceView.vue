@@ -7,7 +7,7 @@
  * AI agent (connected to the pebble-album MCP server). The AGENT does the work out
  * of process — generate a variant → judge pose from a low-res preview + face
  * metrics → retry → composite the ORIGINAL face back with skin-tone matching —
- * through the `enhance_*` MCP tools (see mcp/enhance/, mcp/skills/pebble-enhance.md).
+ * through the `enhance_*` MCP tools (see mcp/enhance/, mcp/skills/pebble-enhance-studio.md).
  * This view only edits the queue/settings and shows the results. Two phases:
  *   1. start  — no usable project: "Open a folder…" (reuses the folder's saved
  *               .pebble, or creates + SAVES a real one so the MCP server can find

@@ -32,6 +32,8 @@ import {
   buildFirstMessage, buildFollowUpMessage, buildResultsMessage, buildCorrectionMessage, parseAgentReply, summariseArgs,
 } from './protocol.mjs';
 import { AGENT_DEFAULTS, transportKey } from './settings.mjs';
+import { readProviderConfig } from '../enhance/providerConfig.mjs';
+import { readVersionStates, restoreVersionStates } from '../enhance/aiFiles.mjs';
 
 export const HISTORY_DIR = '.agent';
 const MAX_ENTRIES = 300;
@@ -41,6 +43,11 @@ const IMAGE_ENTRIES = 30;
 const MAX_API_MESSAGES = 42;
 const MAX_BAD_REPLIES = 3;
 const TOOL_TIMEOUT_MS = 180_000;
+/** enhance_photo = the image provider's own limit + this, for finding and restoring the faces
+ *  (a group photo takes about a minute on the CPU). */
+const ENHANCE_EXTRA_MS = 180_000;
+/** The HTTP image providers' limit (GEN_TIMEOUT_MS in mcp/enhance/providers.mjs). */
+const API_PICTURE_SEC = 180;
 /** Connector limits: ≤ 10 images per message, each well under ~700 KB of base64. */
 const MAX_IMAGES_PER_MESSAGE = 10;
 const MAX_IMAGE_B64 = 650 * 1024;
@@ -54,6 +61,14 @@ export function historyFile(home, projectPath) {
 /** The album as it was just before the last run started (ONE per album, overwritten per run). */
 export function undoFile(home, projectPath) {
   return path.join(path.resolve(home), HISTORY_DIR, `${albumKey(projectPath)}-undo.pebble`);
+}
+
+/**
+ * The AI-picture decisions (sidecar states) as they were at that moment. The .pebble copy alone
+ * is not enough: an accepted version would show again on the next load (aiFiles.mjs syncVersions).
+ */
+export function undoStatesFile(home, projectPath) {
+  return path.join(path.resolve(home), HISTORY_DIR, `${albumKey(projectPath)}-undo-ai.json`);
 }
 
 export function emptyHistory(projectPath) {
@@ -137,9 +152,9 @@ export function runUsing(tk) {
   for (const run of active.values()) if (run.transportKey === tk) return { projectPath: run.projectPath, transportKey: run.transportKey, albumName: run.albumName };
   return null;
 }
-/** The run chatting through this MCP server (any of its tools), for the Enhance job guard. */
+/** The run using this MCP server — for its chat or for its pictures (Enhance job guard). */
 export function runOnServer(server) {
-  for (const run of active.values()) if (run.transportKey.startsWith(`mcp:${server}:`)) return { projectPath: run.projectPath, transportKey: run.transportKey, albumName: run.albumName };
+  for (const run of active.values()) if (run.transportKey.startsWith(`mcp:${server}:`) || run.pictureServer === server) return { projectPath: run.projectPath, transportKey: run.transportKey, albumName: run.albumName };
   return null;
 }
 /** AgentApi.agentBusy: the run on `preferKey` if any, else any active run. */
@@ -186,7 +201,8 @@ async function writeAtomic(target, data) {
 
 /**
  * AgentApi.agentUndoLastRun: put back the album copy taken just before the last run
- * (album + its .bak crash-recovery copy, both atomically). Refused while a run is active.
+ * (album + its .bak crash-recovery copy, both atomically), and the accept / reject decisions
+ * about AI pictures made since then. Picture files stay. Refused while a run is active.
  */
 export async function undoLastRun(home, projectPath) {
   const h = await readHistory(home, projectPath);
@@ -198,14 +214,30 @@ export async function undoLastRun(home, projectPath) {
     if (h.undoAvailable) { h.undoAvailable = false; await writeHistory(home, h); }
     return { ok: false, message: 'There is no AI run to undo for this album.', history: h };
   }
-  try { JSON.parse(data.toString('utf-8')); } catch { return { ok: false, message: 'The saved copy from before the last AI run is damaged; nothing was changed.', history: h }; }
+  let was;
+  try { was = JSON.parse(data.toString('utf-8')); } catch { return { ok: false, message: 'The saved copy from before the last AI run is damaged; nothing was changed.', history: h }; }
+  // Decisions first: once the album is back, a load must not bring an accepted picture back.
+  let message = 'Restored the album to before the last AI run.';
+  const statesFile = undoStatesFile(home, projectPath);
+  let snap = null;
+  try { snap = JSON.parse(await fs.readFile(statesFile, 'utf-8')); } catch { /* a run of an older build */ }
+  if (snap?.folder) {
+    try {
+      // The run may have renamed the album: decisions after that carry the new name.
+      let now = null; try { now = JSON.parse(await fs.readFile(projectPath, 'utf-8')); } catch { /* unreadable: the old name only */ }
+      await restoreVersionStates(snap.folder, snap.states || {}, snap.at, [was.meta?.name, now?.meta?.name]);
+    } catch (e) {
+      message += ` The AI pictures it accepted could not be undone (${e?.message || e}) — they may still show.`;
+    }
+  }
   await writeAtomic(projectPath, data);
   await writeAtomic(`${projectPath}.bak`, data);
   await fs.rm(file, { force: true });
+  await fs.rm(statesFile, { force: true });
   h.undoAvailable = false;
-  h.entries.push(makeEntry('info', 'Restored the album to before the last AI run.'));
+  h.entries.push(makeEntry('info', message));
   await writeHistory(home, h);
-  return { ok: true, message: 'Restored the album to before the last AI run.', history: h };
+  return { ok: true, message, history: h };
 }
 
 /** Stop button. Resolves at once; the run finishes with outcome 'stopped' shortly after. */
@@ -298,7 +330,7 @@ export async function startRun(opts) {
   if (busy) throw new Error(`The AI agent is already working on ${busy.albumName} — wait or stop it.`);
   if (!opts.transport) throw new Error('No chat model transport.');
   const run = new Run({ ...opts, text, emit });
-  active.set(key, run);
+  active.set(key, run); // (before the first await: two sends can't both get in)
   try {
     await run.init();
   } catch (e) {
@@ -322,6 +354,10 @@ class Run {
     this.maxRounds = settings_(o.settings).maxRounds;
     this.maxCalls = settings_(o.settings).maxCallsPerRound;
     this.maxImagesB64 = (o.settings.transport === 'mcp' ? o.settings.mcp?.maxImagesKB || AGENT_DEFAULTS.maxImagesKB : 4000) * 1024;
+    this.maxPictures = Number.isFinite(Number(o.settings.maxEnhancePerRun ?? undefined)) ? Number(o.settings.maxEnhancePerRun) : AGENT_DEFAULTS.maxEnhancePerRun;
+    this.pictures = 0;
+    this.imageCfg = null; // the Image generation provider (ai-provider.json), read at the start of the run
+    this.pictureServer = null; // …its MCP server, when it is one (the same browser tab as an Enhance job)
     this.transportKey = transportKey(o.settings);
     this.albumName = path.basename(o.projectPath, '.pebble');
     this.stopped = false;
@@ -377,6 +413,10 @@ class Run {
     const undo = undoFile(this.home, this.projectPath);
     await fs.mkdir(path.dirname(undo), { recursive: true });
     await writeAtomic(undo, await fs.readFile(this.projectPath));
+    const at = new Date().toISOString(); const folder = this.album.sourceFolder;
+    await writeAtomic(undoStatesFile(this.home, this.projectPath), JSON.stringify({ folder, at, states: folder ? await readVersionStates(folder) : {} }));
+    try { this.imageCfg = await readProviderConfig(this.home); } catch (e) { this.imageCfgError = e.message; }
+    if (this.maxPictures > 0 && this.imageCfg?.provider === 'mcp') this.pictureServer = this.imageCfg.mcp?.server || null;
     h.undoAvailable = true;
     h.running = true; h.runId = this.runId;
     this.h = h;
@@ -425,7 +465,7 @@ class Run {
     const known = new Set([...this.tools.map((t) => t.name), DESCRIBE_TOOLS.name]);
 
     let message = this.newChat
-      ? buildFirstMessage({ album: this.album, catalogue: compactCatalogue(this.tools), text: this.o.text, maxCalls: this.maxCalls, isAnswer: this.isAnswer })
+      ? buildFirstMessage({ album: this.album, catalogue: compactCatalogue(this.tools, this.picturesOff() ? ['enhance_photo'] : []), maxPictures: this.picturesOff() ? 0 : this.maxPictures, text: this.o.text, maxCalls: this.maxCalls, isAnswer: this.isAnswer })
       : buildFollowUpMessage({ album: this.album, text: this.o.text, maxCalls: this.maxCalls, isAnswer: this.isAnswer, interrupted: this.interrupted });
     let images = [];
     let bad = 0;
@@ -479,7 +519,7 @@ class Run {
         if (this.stopped) break;
         this.add('tool_call', summariseArgs(call.tool, call.args), { tool: call.tool, callId: call.id, round });
         this.state('running_tool', round, call.tool);
-        const res = await this.execTool(call);
+        const res = await this.execTool(call, (detail) => { if (!this.stopped) this.state('running_tool', round, `${call.tool} — ${detail}`); });
         let panel;
         if (res.images.length) {
           panel = [];
@@ -513,8 +553,15 @@ class Run {
     }
   }
 
-  /** Run ONE call → { ok, text, images: Buffer[] }. Never throws. */
-  async execTool(call) {
+  /** Why enhance_photo cannot be used in this run ('' = it can). */
+  picturesOff() {
+    if (this.maxPictures <= 0) return 'AI pictures are turned off for the album agent (AI settings → Album agent → Max AI pictures). Tell the user if they asked for one.';
+    if (!this.imageCfg) return `No image provider is set up${this.imageCfgError ? ` (${this.imageCfgError})` : ''}. Tell the user: AI settings → Image generation.`;
+    return '';
+  }
+
+  /** Run ONE call → { ok, text, images: Buffer[] }. Never throws. `onDetail` = progress text for the panel. */
+  async execTool(call, onDetail = () => {}) {
     const { tool, args } = call;
     if (tool === DESCRIBE_TOOLS.name) {
       const r = describeTools(this.tools, args?.names);
@@ -523,12 +570,30 @@ class Run {
     if (isDeniedTool(tool)) return { ok: false, text: `Error: ${tool} is not available to the album agent.`, images: [] };
     const def = this.toolByName.get(tool);
     if (!def) return { ok: false, text: `Error: unknown tool "${tool}".`, images: [] };
+    let timeout = TOOL_TIMEOUT_MS;
+    const picture = tool === 'enhance_photo';
+    if (picture) {
+      const off = this.picturesOff();
+      if (off) return { ok: false, text: `Error: ${off}`, images: [] };
+      if (this.pictures >= this.maxPictures) {
+        return { ok: false, text: `Error: the limit of ${this.maxPictures} AI picture${this.maxPictures === 1 ? '' : 's'} per request is reached. Finish with what you have: decide on the versions you made (enhance_decide), then reply done and tell the user what is left.`, images: [] };
+      }
+      timeout = (this.imageCfg.provider === 'mcp' ? Number(this.imageCfg.mcp?.timeoutSec) || 300 : API_PICTURE_SEC) * 1000 + ENHANCE_EXTRA_MS;
+    }
+    // A picture counts once the provider was asked for it (stage 1) — a wrong file name does not.
+    let counted = false;
+    const onProgress = picture ? (stage, message) => {
+      if (stage >= 1 && !counted) { counted = true; this.pictures += 1; }
+      if (message) onDetail(message);
+    } : undefined;
     try {
       const pebble = await this.ensurePebble();
       this.inTool = { started: Date.now() };
-      const result = await pebble.callTool(tool, forceProjectArg(def, args, this.projectPath), TOOL_TIMEOUT_MS);
+      const result = await pebble.callTool(tool, forceProjectArg(def, args, this.projectPath), timeout, onProgress);
       return { ok: !result?.isError, text: hidePaths(textOf(result), this.pathsToHide), images: imagesOf(result) };
     } catch (e) {
+      // No answer (time-out, crash): end that server, so a late finish can't save over later calls.
+      if (!this.killedTool) { this.pebble?.close(); this.pebble = null; }
       if (this.killedTool) return { ok: false, text: 'Error: cancelled by Stop (the tool did not finish).', images: [] };
       return { ok: false, text: hidePaths(`Error: ${e?.message || String(e)}`, this.pathsToHide), images: [] };
     } finally { this.inTool = null; }

@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import * as RF from './render-fidelity.mjs';
 import sharp from 'sharp';
 import { registerEnhanceTools } from './enhance/tools.mjs';
+import { closeAllMcpClients } from './enhance/mcpClient.mjs';
 import { listResults, syncVersions } from './enhance/aiFiles.mjs';
 import * as UO from './user-overlays.mjs';
 
@@ -3194,7 +3195,14 @@ async function handleMessage(msg) {
       const t = TOOL_MAP.get(params?.name);
       if (!t) { replyError(id, -32602, `Unknown tool: ${params?.name}`); return; }
       try {
-        const content = await t.handler(params.arguments || {});
+        // Progress only for a client that asked for it (a progressToken).
+        const progressToken = params._meta?.progressToken;
+        let last = -1; // the spec wants an ever-growing number: repeats of a stage count up in 0.001 steps
+        const progress = progressToken === undefined ? () => {} : (stage, message) => {
+          last = Math.max(stage, last + 0.001);
+          send({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress: last, message } });
+        };
+        const content = await t.handler(params.arguments || {}, { progress });
         reply(id, { content, isError: false });
       } catch (err) {
         log(`tool ${params?.name} error:`, err?.message);
@@ -3219,6 +3227,11 @@ function main() {
     try { msg = JSON.parse(s); } catch { log('bad JSON line ignored'); return; }
     if (Array.isArray(msg)) msg.forEach((m) => handleMessage(m)); else handleMessage(msg);
   });
-  rl.on('close', () => process.exit(0));
+  // Stopped (stdin closed / SIGTERM): an image provider's MCP connector may be running — end it too.
+  let ending = false;
+  const shutdown = () => { if (ending) return; ending = true; closeAllMcpClients().finally(() => process.exit(0)); };
+  rl.on('close', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 main();

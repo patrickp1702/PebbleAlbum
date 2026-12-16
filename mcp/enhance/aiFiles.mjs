@@ -17,6 +17,15 @@
  * the app (or the agent) stops halfway. A small sidecar `.pebble-ai.json` in each
  * directory remembers the source photo, prompt and provider per file.
  *
+ * REVIEW STATE (sidecar, per file; absent = shown automatically like any studio result):
+ *   state: 'candidate'   made by `enhance_photo`, not decided yet → listed, never shown by itself
+ *          'accepted'    chosen with `enhance_decide` → shown until something newer appears
+ *          'rejected'    listed, never shown by itself
+ *   stateAlbum           the album (meta.name) the decision is for; other albums on the same
+ *                        photo folder ignore it
+ *   decidedAt            ISO time of the decision (candidate: when it was made)
+ * The user can still pick any listed version by hand (that pins it).
+ *
  * Shared by the desktop app (electron/ipc/enhanceJobs.ts) and the MCP server
  * (mcp/enhance/tools.mjs) so both write the same names.
  */
@@ -30,6 +39,7 @@ export const MERGE_DIR = 'ai-merged';
 /** Name prefix of a picture made from several photos (in ai-generated / ai-edited). */
 export const MERGE_PREFIX = 'merged-';
 export const SIDECAR = '.pebble-ai.json';
+const STATES = ['candidate', 'accepted', 'rejected'];
 const IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 const NAME_RE = /^(.*)__(ai|edit)(\d+)\.(png|jpe?g|webp)$/i;
 
@@ -68,17 +78,38 @@ export async function readSidecar(dirAbs) {
   try { const j = JSON.parse(await fs.readFile(path.join(dirAbs, SIDECAR), 'utf-8')); return j && typeof j === 'object' && j.files ? j : { files: {} }; } catch { return { files: {} }; }
 }
 
-/** Serialised per directory so parallel writers never lose an entry. */
+/**
+ * Lock file against ANOTHER process (the app and the MCP server both write the sidecar):
+ * a lost update could drop a `candidate` mark and show an undecided picture in the album.
+ * A lock older than 10 s was left by a killed process and is taken over.
+ */
+async function withFileLock(dirAbs, fn) {
+  const lock = path.join(dirAbs, `${SIDECAR}.lock`);
+  for (let i = 0; ; i += 1) {
+    /* eslint-disable no-await-in-loop */
+    try { await (await fs.open(lock, 'wx')).close(); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const st = await fs.stat(lock).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 10_000) { await fs.unlink(lock).catch(() => {}); continue; }
+      if (i > 600) throw new Error(`${SIDECAR} is locked by another process.`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    /* eslint-enable no-await-in-loop */
+  }
+  try { return await fn(); } finally { await fs.unlink(lock).catch(() => {}); }
+}
+
+/** Serialised per directory (and across processes) so parallel writers never lose an entry. */
 const locks = new Map();
 export async function updateSidecar(dirAbs, fn) {
   const prev = locks.get(dirAbs) || Promise.resolve();
-  const next = prev.then(async () => {
+  const next = prev.then(() => withFileLock(dirAbs, async () => {
     const j = await readSidecar(dirAbs);
     fn(j.files);
-    const tmp = path.join(dirAbs, `${SIDECAR}.tmp`);
+    const tmp = path.join(dirAbs, `${SIDECAR}.${process.pid}.tmp`);
     await fs.writeFile(tmp, JSON.stringify(j, null, 1), 'utf-8');
     await fs.rename(tmp, path.join(dirAbs, SIDECAR));
-  });
+  }));
   locks.set(dirAbs, next.catch(() => {}));
   return next;
 }
@@ -138,6 +169,7 @@ export async function listResults(folder) {
         kind: p?.kind === 'edit' || kind === 'edit' ? 'edit' : 'ai', file: f, relativePath: `${dir}/${f}`, absolutePath: abs,
         stem: p?.stem ?? f.replace(IMAGE_RE, ''), n: p?.n ?? 0,
         source: meta.source, ...(Array.isArray(meta.merged) ? { merged: meta.merged.map(String) } : {}), prompt: meta.prompt, provider: meta.provider, from: meta.from, album: typeof meta.album === 'string' ? meta.album : undefined, createdAt: meta.createdAt, mtimeMs: st.mtimeMs,
+        ...(STATES.includes(meta.state) ? { state: meta.state, ...(typeof meta.stateAlbum === 'string' ? { stateAlbum: meta.stateAlbum } : {}), decidedAt: meta.decidedAt } : {}),
         width, height,
       });
     }
@@ -171,26 +203,89 @@ const RESULT_AT_ANY_DEPTH = /(^|[\\/])(ai-generated|ai-edited)[\\/]/;
 /** A version of ONE photo (merged pictures are album photos of their own). */
 const isVersionRel = (rel) => RESULT_AT_ANY_DEPTH.test(rel) && !isMergedName(rel);
 const timeOf = (f) => (f.createdAt ? Date.parse(f.createdAt) || f.mtimeMs : f.mtimeMs);
-/** Versions an album shows AUTOMATICALLY: made for it, or for no album in particular. */
+const undecided = (f) => f.state === 'candidate' || f.state === 'rejected';
+const decidedTime = (f) => Date.parse(f.decidedAt || '') || timeOf(f);
+/**
+ * Versions an album shows AUTOMATICALLY: made for it, for no album in particular, or
+ * accepted for it. Not the candidates / rejected ones. A state set for ANOTHER album
+ * (`stateAlbum`) does not count here: the file is then treated as if it had none.
+ */
 export function autoFor(list, album) {
-  return (list || []).filter((f) => !f.album || f.album === album);
-}
-/** The newest edit, else the newest AI version (null when none). */
-export function preferredVersion(list) {
-  if (!list || !list.length) return null;
-  const pick = (k) => list.filter((f) => f.kind === k).sort((a, b) => timeOf(b) - timeOf(a) || b.n - a.n)[0];
-  return pick('edit') || pick('ai') || null;
+  return (list || [])
+    .map((f) => (f.state && f.stateAlbum && f.stateAlbum !== album ? { ...f, state: undefined } : f))
+    .filter((f) => !undecided(f) && (!f.album || f.album === album || f.state === 'accepted'));
 }
 /**
- * Bring a project in line with the result folders (mutates; returns the number of changes):
- * placed result files become their original showing that version (pinned); unplaced
- * result records leave the registry; unpinned photos follow their preferred version.
+ * The version accepted last — until a newer one appears; without any, the newest edit,
+ * else the newest AI version (null when none). Candidates / rejected never count.
  */
-export function syncVersions(proj, results) {
-  let changed = 0;
-  const album = proj?.meta?.name;
-  const reg = proj.imageRegistry || [];
-  const originals = reg.map((r) => r.relativePath).filter((r) => !isVersionRel(r));
+export function preferredVersion(list) {
+  const ok = (list || []).filter((f) => !undecided(f));
+  const accepted = ok.filter((f) => f.state === 'accepted').sort((a, b) => decidedTime(b) - decidedTime(a) || b.n - a.n)[0];
+  const rest = ok.filter((f) => f.state !== 'accepted' && (!accepted || timeOf(f) > decidedTime(accepted)));
+  const pick = (k) => rest.filter((f) => f.kind === k).sort((a, b) => timeOf(b) - timeOf(a) || b.n - a.n)[0];
+  return pick('edit') || pick('ai') || accepted || null;
+}
+
+/** Set the review state of result files (relative paths) for one album. */
+export async function setVersionStates(folder, rels, state, album) {
+  if (!STATES.includes(state)) throw new Error(`Unknown version state "${state}".`);
+  const at = new Date().toISOString();
+  for (const dir of [GEN_DIR, EDIT_DIR]) {
+    const mine = rels.filter((r) => r.split('/')[0] === dir).map((r) => path.basename(r));
+    if (!mine.length) continue;
+    // eslint-disable-next-line no-await-in-loop
+    await updateSidecar(path.join(folder, dir), (files) => {
+      for (const f of mine) files[f] = { ...(files[f] || {}), state, stateAlbum: album, decidedAt: at };
+    });
+  }
+}
+
+/** Every file's review state now: { 'ai-edited/x__edit01.jpg': { state?, stateAlbum?, decidedAt? } } (for undo). */
+export async function readVersionStates(folder) {
+  const out = {};
+  for (const dir of [GEN_DIR, EDIT_DIR]) {
+    const dirAbs = path.join(folder, dir);
+    // Also files without a sidecar entry: they existed, so undo must not turn them into candidates.
+    for (const f of await fs.readdir(dirAbs).catch(() => [])) if (IMAGE_RE.test(f)) out[`${dir}/${f}`] = {}; // eslint-disable-line no-await-in-loop
+    const { files } = await readSidecar(dirAbs); // eslint-disable-line no-await-in-loop
+    for (const [f, m] of Object.entries(files)) out[`${dir}/${f}`] = { state: m.state, stateAlbum: m.stateAlbum, decidedAt: m.decidedAt };
+  }
+  return out;
+}
+
+/**
+ * Undo: put back the states of `before` for every decision made for `albums` since
+ * `since` (ISO). A picture made after `before` was read goes back to 'candidate'
+ * (listed, not shown). Picture files are never touched. → number of states put back.
+ */
+export async function restoreVersionStates(folder, before, since, albums) {
+  let n = 0;
+  for (const dir of [GEN_DIR, EDIT_DIR]) {
+    const dirAbs = path.join(folder, dir);
+    const changed = (m) => (m.state === 'accepted' || m.state === 'rejected') && albums.includes(m.stateAlbum) && Date.parse(m.decidedAt || '') >= Date.parse(since);
+    const side = await readSidecar(dirAbs); // eslint-disable-line no-await-in-loop
+    if (!Object.values(side.files).some(changed)) continue;
+    // eslint-disable-next-line no-await-in-loop
+    await updateSidecar(dirAbs, (files) => {
+      for (const [f, m] of Object.entries(files)) {
+        if (!changed(m)) continue;
+        const old = before[`${dir}/${f}`];
+        if (!old) m.state = 'candidate';
+        else for (const k of ['state', 'stateAlbum', 'decidedAt']) { if (old[k] === undefined) delete m[k]; else m[k] = old[k]; }
+        n += 1;
+      }
+    });
+  }
+  return n;
+}
+/**
+ * Which photo of the album each result file belongs to: the sidecar `source`, else the
+ * file-name stem. Merged pictures are left out (photos of their own).
+ * → { by: Map(photo → its versions), ownerOf: Map(version path → photo) }
+ */
+export function versionsByPhoto(proj, results) {
+  const originals = (proj?.imageRegistry || []).map((r) => r.relativePath).filter((r) => !isVersionRel(r));
   const known = new Set(originals);
   const byStem = new Map();
   for (const rel of originals) if (!byStem.has(stemOf(rel))) byStem.set(stemOf(rel), rel);
@@ -202,6 +297,18 @@ export function syncVersions(proj, results) {
     if (!by.has(src)) by.set(src, []);
     by.get(src).push(f); ownerOf.set(f.relativePath, src);
   }
+  return { by, ownerOf };
+}
+/**
+ * Bring a project in line with the result folders (mutates; returns the number of changes):
+ * placed result files become their original showing that version (pinned); unplaced
+ * result records leave the registry; unpinned photos follow their preferred version.
+ */
+export function syncVersions(proj, results) {
+  let changed = 0;
+  const album = proj?.meta?.name;
+  const reg = proj.imageRegistry || [];
+  const { by, ownerOf } = versionsByPhoto(proj, results);
   for (const pg of (proj.pages || [])) {
     for (const pi of (pg.images || [])) {
       if (isVersionRel(pi.filename)) {

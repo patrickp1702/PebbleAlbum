@@ -26,6 +26,7 @@ import { pebbleRoot } from './project.ipc';
 import { pebbleMcpLaunch } from './ai.ipc';
 import { activeEnhanceMcpServer } from './enhanceJobs';
 import { getServer } from '../../mcp/enhance/mcpServers';
+import { readProviderConfig } from '../../mcp/enhance/providerConfig';
 import { getAgentSettings, getAgentSettingsView, saveAgentSettings, settingsForTest, agentPresets, transportKey } from '../../mcp/agent/settings';
 import { createTransport } from '../../mcp/agent/transports';
 import {
@@ -89,7 +90,9 @@ export function registerAgentIpc(): void {
     if (!configured) throw new Error('Set up the agent\'s chat model first (AI settings → Album agent).');
     // One browser tab: an AI Enhance job generating through the same MCP server goes first.
     const enhanceServer = activeEnhanceMcpServer();
-    if (settings.transport === 'mcp' && enhanceServer && enhanceServer === settings.mcp?.server) {
+    const imageCfg = enhanceServer && settings.maxEnhancePerRun !== 0 ? await readProviderConfig(home).catch(() => null) : null;
+    const uses = [settings.transport === 'mcp' ? settings.mcp?.server : null, imageCfg?.provider === 'mcp' ? imageCfg.mcp?.server : null];
+    if (enhanceServer && uses.includes(enhanceServer)) {
       throw new Error(`An AI Enhance run is using "${enhanceServer}" (the same browser tab) — wait for it or stop it first.`);
     }
     const transport = await transportFor(settings);

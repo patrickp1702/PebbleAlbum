@@ -21,7 +21,7 @@ import { readServers } from '../enhance/mcpServers.mjs';
 import { readProviderConfig, PROVIDER_DEFAULTS } from '../enhance/providerConfig.mjs';
 
 export const AGENT_FILE = 'ai-agent.json';
-export const AGENT_DEFAULTS = { maxRounds: 40, maxCallsPerRound: 12, replyTimeoutSec: 240, maxImagesKB: 900 };
+export const AGENT_DEFAULTS = { maxRounds: 40, maxCallsPerRound: 12, maxEnhancePerRun: 5, replyTimeoutSec: 240, maxImagesKB: 900 };
 /** TabBridge argument names (also the fallback for any MCP chat tool). */
 export const TABBRIDGE_ARGS = { promptArg: 'prompt', chatIdArg: 'chatId', imageArg: 'image', imagesArg: 'images' };
 /** Fixed extra args for TabBridge `Gemini__image` used as a multimodal CHAT (no image generation). */
@@ -87,6 +87,8 @@ export function normaliseSettings(raw) {
     transport: s.transport === 'api' ? 'api' : 'mcp',
     maxRounds: clampInt(s.maxRounds, 1, 200, AGENT_DEFAULTS.maxRounds),
     maxCallsPerRound: clampInt(s.maxCallsPerRound, 1, 40, AGENT_DEFAULTS.maxCallsPerRound),
+    // null / '' must mean "default", not 0 (= off).
+    maxEnhancePerRun: clampInt(s.maxEnhancePerRun === '' || s.maxEnhancePerRun === null ? undefined : s.maxEnhancePerRun, 0, 50, AGENT_DEFAULTS.maxEnhancePerRun),
   };
   const mcp = normaliseMcp(s.mcp);
   if (mcp) out.mcp = mcp;

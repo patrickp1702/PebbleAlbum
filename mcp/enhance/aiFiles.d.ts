@@ -16,4 +16,8 @@ export function listResults(folder: string): Promise<EnhanceResultFile[]>;
 export function writeResultFile(abs: string, buf: Buffer | Uint8Array): Promise<void>;
 export function autoFor(list: EnhanceResultFile[] | undefined, album: string | undefined): EnhanceResultFile[];
 export function preferredVersion(list: EnhanceResultFile[] | undefined): EnhanceResultFile | null;
+export type VersionState = 'candidate' | 'accepted' | 'rejected';
+export function setVersionStates(folder: string, rels: string[], state: VersionState, album: string | undefined): Promise<void>;
+export function readVersionStates(folder: string): Promise<Record<string, { state?: string; stateAlbum?: string; decidedAt?: string }>>;
+export function restoreVersionStates(folder: string, before: Record<string, { state?: string; stateAlbum?: string; decidedAt?: string }>, since: string, albums: string[]): Promise<number>;
 export function syncVersions(proj: unknown, results: EnhanceResultFile[]): number;

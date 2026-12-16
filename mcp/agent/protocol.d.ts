@@ -10,10 +10,10 @@ export const LIMITS: { callTextChars: number; describeChars: number; resultsChar
 export function firstSentence(desc: string): string;
 export function typeOf(p: unknown): string;
 export function toolSignature(tool: McpToolInfo): string;
-export function compactCatalogue(tools: McpToolInfo[]): string;
+export function compactCatalogue(tools: McpToolInfo[], hide?: string[]): string;
 export function describeTools(tools: McpToolInfo[], names: unknown): { ok: boolean; text: string };
 export function replySuffix(maxCalls: number): string;
-export function buildFirstMessage(o: { album: AgentAlbumContext; catalogue: string; text: string; maxCalls: number; isAnswer?: boolean }): string;
+export function buildFirstMessage(o: { album: AgentAlbumContext; catalogue: string; text: string; maxCalls: number; isAnswer?: boolean; maxPictures?: number }): string;
 export const PAGE_RULE: string;
 export function buildFollowUpMessage(o: { album: AgentAlbumContext; text: string; maxCalls: number; isAnswer?: boolean; interrupted?: '' | 'stopped' | 'limit' | 'error' }): string;
 export function buildResultsMessage(round: number, results: AgentCallResult[], o?: { maxCalls?: number; callTextChars?: number; totalChars?: number }): string;

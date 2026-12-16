@@ -34,6 +34,21 @@ function scrubWith(server) {
   };
 }
 
+/**
+ * Every running child. A process that ends while a call is in flight (the Pebble MCP server
+ * being stopped during a generation) must take its connector down with it: SIGTERM lets
+ * TabBridge's script withdraw the pending request.
+ */
+const live = new Set();
+const killLive = (signal) => { for (const p of live) { try { p.kill(signal); } catch { /* gone */ } } };
+process.once('exit', () => killLive('SIGTERM'));
+/** Orderly shutdown: SIGTERM all children, wait up to `ms`, then SIGKILL what is left. */
+export async function closeAllMcpClients(ms = 1200) {
+  killLive('SIGTERM');
+  for (const until = Date.now() + ms; live.size && Date.now() < until;) await new Promise((r) => { setTimeout(r, 25); }); // eslint-disable-line no-await-in-loop
+  killLive('SIGKILL');
+}
+
 export class StdioMcpClient {
   /** @param {{name?:string, command:string, args?:string[], env?:Record<string,string>, cwd?:string}} server */
   constructor(server) {
@@ -75,6 +90,9 @@ export class StdioMcpClient {
         this.failAll(err);
       });
     });
+    const child = this.proc;
+    live.add(child);
+    child.once('exit', () => live.delete(child));
     this.proc.stdout.setEncoding('utf8');
     this.proc.stdout.on('data', (d) => this.onData(d));
     this.proc.stderr.setEncoding('utf8');
@@ -109,6 +127,9 @@ export class StdioMcpClient {
         clearTimeout(p.timer);
         if (m.error) p.reject(new Error(`${this.label()}: ${this.scrub(m.error.message || JSON.stringify(m.error))}`));
         else p.resolve(m.result);
+      } else if (m && m.method === 'notifications/progress') {
+        const p = this.pending.get(m.params?.progressToken);
+        try { p?.onProgress?.(Number(m.params.progress) || 0, String(m.params.message ?? '')); } catch { /* listener's problem */ }
       } else if (m && m.method && m.id !== undefined && m.id !== null) {
         // A request from the server (ping, roots/list, sampling…): answer politely.
         const reply = m.method === 'ping' ? { jsonrpc: '2.0', id: m.id, result: {} }
@@ -126,7 +147,7 @@ export class StdioMcpClient {
 
   notify(method, params) { this.write({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }); }
 
-  request(method, params, timeoutMs) {
+  request(method, params, timeoutMs, onProgress) {
     if (this.exited) return Promise.reject(new Error(`${this.label()} is not running.`));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -134,8 +155,8 @@ export class StdioMcpClient {
         this.pending.delete(id);
         reject(new Error(`${this.label()}: no answer to ${method} after ${Math.round(timeoutMs / 1000)} s.`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.write({ jsonrpc: '2.0', id, method, params: params ?? {} });
+      this.pending.set(id, { resolve, reject, timer, onProgress });
+      this.write({ jsonrpc: '2.0', id, method, params: { ...(params ?? {}), ...(onProgress ? { _meta: { progressToken: id } } : {}) } });
     });
   }
 
@@ -156,7 +177,8 @@ export class StdioMcpClient {
     return tools;
   }
 
-  callTool(name, args, timeoutMs) { return this.request('tools/call', { name, arguments: args }, timeoutMs); }
+  /** `onProgress(progress, message)` — asks the server for progress notifications. */
+  callTool(name, args, timeoutMs, onProgress) { return this.request('tools/call', { name, arguments: args }, timeoutMs, onProgress); }
 
   close() {
     this.failAll(new Error(`${this.label()} was closed.`));

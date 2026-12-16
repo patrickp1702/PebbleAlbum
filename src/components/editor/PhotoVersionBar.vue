@@ -135,8 +135,8 @@ async function deleteVersions(all: boolean) {
       </button>
       <button v-for="f in versions" :key="f.relativePath" type="button" class="relative shrink-0 w-11 h-11 rounded overflow-hidden border-2"
               :class="image.version === f.relativePath ? 'border-pebble-accent' : 'border-transparent hover:border-pebble-border-strong'"
-              :title="`${versionLabel(f)}${f.prompt ? ' — ' + f.prompt : ''}`" @click="image.version === f.relativePath && image.versionPinned || showVersion(f.relativePath)">
-        <img v-if="thumb(f.relativePath)" :src="thumb(f.relativePath)" class="w-full h-full object-cover" alt="" draggable="false" />
+              :title="`${versionLabel(f)}${f.state === 'candidate' ? ' (suggested by the AI agent, not accepted)' : f.state === 'rejected' ? ' (rejected)' : ''}${f.prompt ? ' — ' + f.prompt : ''}`" @click="image.version === f.relativePath && image.versionPinned || showVersion(f.relativePath)">
+        <img v-if="thumb(f.relativePath)" :src="thumb(f.relativePath)" class="w-full h-full object-cover" :class="(f.state === 'candidate' || f.state === 'rejected') && image.version !== f.relativePath ? 'opacity-50' : ''" alt="" draggable="false" />
         <span class="absolute inset-x-0 bottom-0 text-[9px] leading-3 text-center text-white" :class="f.kind === 'edit' ? 'bg-pebble-success/80' : 'bg-black/60'">{{ versionLabel(f) }}</span>
       </button>
     </div>

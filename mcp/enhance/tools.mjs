@@ -5,7 +5,11 @@
  * over the server's helpers (tool/schema/S/projProp/txt/imageContent/loadProject/
  * saveProject/safeImagePath/imgRecord/clamp/toInt/PEBBLE_HOME/log).
  *
- * Loop the agent runs per queued photo: enhance_generate (full-res → the user's
+ * Two ways in: `enhance_photo` / `enhance_decide` (enhancePhoto.mjs — one call per
+ * picture, shown only once accepted; what the in-app album agent uses) and the
+ * step-by-step queue tools below (the Enhance studio's external agent).
+ *
+ * Loop the queue agent runs per photo: enhance_generate (full-res → the user's
  * provider; agent gets a ≤ 640 px preview + face metrics) → judge → retry
  * (≤ maxAttempts) → enhance_composite (ORIGINAL face aligned + tone-matched onto
  * the variant → ai-edited/<stem>__editNN.jpg, shown in place of the photo in the album).
@@ -21,9 +25,11 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { readProviderConfig, providerStatus, PROVIDER_DEFAULTS } from './providerConfig.mjs';
 import { generateImage, providerSupportsMask } from './providers.mjs';
-import { detectFace, compareMetrics } from './face.mjs';
+import { detectFace, detectFaces, compareMetrics } from './face.mjs';
 import { compositeFace, keepFaceMaskPng } from './composite.mjs';
 import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, writeResultFile } from './aiFiles.mjs';
+import { matchFaces } from './faceLayers.mjs';
+import { registerEnhancePhotoTools, photoVersions, requirePhoto, requireVersion, versionId, posesOf, faceSheet } from './enhancePhoto.mjs';
 
 export const DEFAULT_IDENTITY_TEXT = "Use the exact person/people from the attached photo as the identity reference. Preserve their face with full accuracy — facial features, face shape, jawline, nose, eyes, eyebrows, lips, and their natural expression exactly as in the reference. Keep the original skin tone, complexion, and any distinguishing marks unchanged. Maintain the original hairstyle's length, color, and texture realistically. Keep body proportions true to the reference. Keep the same head direction, gaze and camera angle. Do not beautify, slim, smooth, age, de-age, reshape, or otherwise reinterpret the identity in any way. The person must remain instantly recognizable as the same individual. Only the scene, wardrobe, lighting, and setting described may change — the identity must not.";
 export const POSE_LOCK = 'Keep the same head direction, gaze and framing as the input photo.';
@@ -186,6 +192,7 @@ export function registerEnhanceTools(ctx) {
   const { tool, schema, S, projProp, txt, imageContent, loadProject, saveProject, log, PEBBLE_HOME } = ctx;
   const fileProp = { filename: { ...S.str, description: 'Queued photo — its registry relativePath (from enhance_get_queue / list_images).' } };
   const variantProp = { variant: { type: ['integer', 'string'], description: 'Attempt number (default: latest / accepted).' } };
+  registerEnhancePhotoTools(ctx, { readProvider, ensureEnhance, reserveOut, previewJpeg, faceCrop, toBool, SEND_MAX, POSE_LOCK, THRESH });
 
   async function edit(project, fn) {
     const { proj, filePath } = await loadProject(project);
@@ -343,11 +350,21 @@ export function registerEnhanceTools(ctx) {
       }), imageContent(prev.toString('base64'))];
     });
 
-  tool('enhance_compare_faces', 'AI Enhance: side-by-side face crops (source | variant, each ≤ 320 px, padded 60% around the face) plus the metrics. variant = attempt number (default latest) or "final".',
-    schema({ ...projProp, ...fileProp, ...variantProp }, ['project', 'filename']),
+  tool('enhance_compare_faces', 'AI Enhance: side-by-side face crops (original | AI version) of every person, plus the pose metrics. variant = a version id from enhance_photo ("edit01"), an attempt number (default latest) or "final".',
+    schema({ ...projProp, ...fileProp, variant: { type: ['integer', 'string'], description: 'Version id ("edit01", "ai02"), attempt number (default: latest) or "final".' } }, ['project', 'filename']),
     async ({ project, filename, variant }) => {
       const { proj } = await loadProject(project);
       ensureEnhance(proj);
+      // A version id: any AI version of an album photo, queued or not — everyone in the picture.
+      const photo = /^\s*(ai|edit)\s*\d+\s*$/i.test(String(variant ?? '')) || /\.\w+$/.test(String(variant ?? '')) ? requirePhoto(ctx, proj, filename) : null;
+      if (photo) {
+        const v = requireVersion(await photoVersions(proj, photo), variant, photo);
+        const a = ctx.safeImagePath(proj, photo); const b = outFile(ctx, proj, v.relativePath);
+        const s = await detectFaces(a); const g = await detectFaces(b);
+        const m = s.faces.length && g.faces.length ? matchFaces(g, [s]) : [];
+        const info = txt({ version: versionId(v), file: v.relativePath, facesInOriginal: s.faces.length, facesInVersion: g.faces.length, pose: posesOf(s, g, m, THRESH).people, limits: THRESH });
+        return m.length ? [info, imageContent((await faceSheet({ faceCrop }, a, b, s, g, m)).toString('base64'))] : [info];
+      }
       const item = requireItem(proj, filename);
       const src = sourcePathOf(ctx, proj, item);
       let rel; let label;
@@ -362,7 +379,7 @@ export function registerEnhanceTools(ctx) {
       return [txt({ variant: label, path: rel, metrics, verdictHint: verdictHint(metrics) }), imageContent(img.toString('base64'))];
     });
 
-  tool('enhance_composite', 'AI Enhance: put the ORIGINAL face back onto a variant — 5-point alignment, feathered landmark mask, Lab skin-tone match — and write ai-edited/<stem>__editNN.jpg (registered as an album photo). Marks the attempt accepted and the photo done. Returns metrics + a ≤ 640 px preview + a ≤ 320 px blend face crop. Tune: feather 0..0.5 (fade width, fraction of face width, default 0.12), toneMatch 0..1 (0.85), expand 0.8..1.5 (mask scale, 1.05), maskTop 0..0.8 (forehead above the brows, fraction of face height, 0.35).',
+  tool('enhance_composite', 'AI Enhance: put the ORIGINAL face back onto a variant — 5-point alignment, feathered landmark mask, Lab skin-tone match — and write ai-edited/<stem>__editNN.jpg (shown in place of the photo). Marks the attempt accepted and the photo done. Returns metrics + a ≤ 640 px preview + a ≤ 320 px blend face crop. Tune: feather 0..0.5 (fade width, fraction of face width, default 0.12), toneMatch 0..1 (0.85), expand 0.8..1.5 (mask scale, 1.05), maskTop 0..0.8 (forehead above the brows, fraction of face height, 0.35).',
     schema({ ...projProp, ...fileProp, ...variantProp, feather: S.num, toneMatch: S.num, expand: S.num, maskTop: S.num }, ['project', 'filename']),
     async ({ project, filename, variant, feather, toneMatch, expand, maskTop }) => {
       const t0 = Date.now();
@@ -393,8 +410,9 @@ export function registerEnhanceTools(ctx) {
       // The final is a VERSION of the photo, never a photo of its own: placements that
       // follow the newest version (not pinned by the user) show it in place right away
       // (= syncAiVersions in src/engine/aiVersions.ts, which the app runs on open).
+      let placements = 0;
       for (const pg of (p2.pages || [])) for (const im of (pg.images || [])) {
-        if (im.filename === item.filename && !im.versionPinned) im.version = relFinal;
+        if (im.filename === item.filename && !im.versionPinned) { im.version = relFinal; placements += 1; }
       }
       const it = findItem(p2, item.filename) || item;
       if (!p2.enhance.items.includes(it)) p2.enhance.items.push(it);
@@ -410,26 +428,30 @@ export function registerEnhanceTools(ctx) {
       const crop = await faceCrop(res.buffer, fdet);
       const metrics = { alignmentResidualPx: res.alignmentResidualPx, scale: res.scale, rotationDeg: res.rotationDeg, maskPx: res.maskPx };
       return [txt({
-        ok: true, variant: att.n, path: relFinal, width: res.width, height: res.height, registered: !existing ? 'added' : 'updated',
+        ok: true, variant: att.n, path: relFinal, width: res.width, height: res.height, shownInPlacements: placements,
         metrics, params: opts, ms: Date.now() - t0,
         hint: 'Check the blend crop: visible seam/halo → larger feather (0.18–0.25); tone off → adjust toneMatch; face misplaced → generate again.',
       }), imageContent(prev.toString('base64')), imageContent(crop.toString('base64'))];
     });
 
-  tool('enhance_view', 'AI Enhance: preview (≤ 640 px JPEG) of a queued photo\'s source, one attempt, or the final. Attempts are not album photos, so view_image cannot show them.',
-    schema({ ...projProp, ...fileProp, which: { type: 'string', enum: ['source', 'attempt', 'final'] }, attempt: S.int, maxWidth: S.int }, ['project', 'filename', 'which']),
-    async ({ project, filename, which, attempt, maxWidth }) => {
+  tool('enhance_view', 'AI Enhance: preview (≤ 640 px JPEG) of one AI version of a photo (version: the id from enhance_photo, e.g. "edit01"), or of a queued photo\'s source / attempt / final (which). AI versions are not album photos, so view_image cannot show them.',
+    schema({ ...projProp, ...fileProp, version: { ...S.str, description: 'Version id ("edit01", "ai02"). Use this OR which.' }, which: { type: 'string', enum: ['source', 'attempt', 'final'] }, attempt: S.int, maxWidth: S.int }, ['project', 'filename']),
+    async ({ project, filename, version, which, attempt, maxWidth }) => {
       const { proj } = await loadProject(project);
       ensureEnhance(proj);
-      const item = requireItem(proj, filename);
-      let abs; let rel;
-      if (which === 'source') { abs = sourcePathOf(ctx, proj, item); rel = item.filename; }
+      let abs; let rel; let label = which;
+      const item = version || which === 'source' ? null : requireItem(proj, filename);
+      if (version) {
+        const photo = requirePhoto(ctx, proj, filename);
+        const list = await photoVersions(proj, photo);
+        const v = requireVersion(list, version, photo); rel = v.relativePath; abs = outFile(ctx, proj, rel); label = `${versionId(v)}${v.state ? ` (${v.state})` : ''}`;
+      } else if (which === 'source') { rel = requirePhoto(ctx, proj, filename); abs = ctx.safeImagePath(proj, rel); }
       else if (which === 'final') { if (!item.resultPath) throw new Error('No final yet — run enhance_composite first.'); rel = item.resultPath; abs = outFile(ctx, proj, rel); }
       else if (which === 'attempt') { const a = pickAttempt(item, attempt); rel = a.path; abs = outFile(ctx, proj, rel); }
-      else throw new Error('which must be "source", "attempt" or "final".');
+      else throw new Error('Pass version (e.g. "edit01"), or which: "source", "attempt" or "final".');
       const buf = await previewJpeg(abs, toInt(maxWidth) ?? PREVIEW_MAX);
       const m = await sharp(buf).metadata();
-      return [txt({ which, path: rel, previewWidth: m.width, previewHeight: m.height, bytes: buf.length }), imageContent(buf.toString('base64'))];
+      return [txt({ which: label, path: rel, previewWidth: m.width, previewHeight: m.height, bytes: buf.length }), imageContent(buf.toString('base64'))];
     });
 }
 

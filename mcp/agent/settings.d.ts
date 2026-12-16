@@ -1,6 +1,6 @@
 import type { AgentSettings, AgentSettingsView, AgentMcpPreset } from '../../src/types/agent.types';
 export const AGENT_FILE: string;
-export const AGENT_DEFAULTS: { maxRounds: number; maxCallsPerRound: number; replyTimeoutSec: number; maxImagesKB: number };
+export const AGENT_DEFAULTS: { maxRounds: number; maxCallsPerRound: number; maxEnhancePerRun: number; replyTimeoutSec: number; maxImagesKB: number };
 export const TABBRIDGE_ARGS: { promptArg: string; chatIdArg: string; imageArg: string; imagesArg: string };
 export const TABBRIDGE_IMAGE_TOOL_ARGS: Record<string, string | number | boolean>;
 export const API_DEFAULTS: Record<'gemini' | 'openai' | 'openai_compatible', { model: string; baseUrl: string }>;

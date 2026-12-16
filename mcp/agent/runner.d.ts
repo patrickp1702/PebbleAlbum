@@ -3,6 +3,7 @@ import type { AgentTransport } from './transports';
 export const HISTORY_DIR: string;
 export function historyFile(home: string, projectPath: string): string;
 export function undoFile(home: string, projectPath: string): string;
+export function undoStatesFile(home: string, projectPath: string): string;
 export function emptyHistory(projectPath: string): AgentHistory;
 export function readHistory(home: string, projectPath: string): Promise<AgentHistory>;
 export function capHistory(h: AgentHistory): AgentHistory;

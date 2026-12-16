@@ -16,19 +16,25 @@
  * Pure functions only (no IO) so they are unit-tested in protocol.test.mjs.
  */
 
-/** Tools the agent never gets: other albums, the whole disk, or the same Gemini tab (enhance_*). */
+/**
+ * Tools the agent never gets: other albums, the whole disk, and the low-level AI Enhance
+ * queue tools — enhance_photo / enhance_decide do all of that in one step each, and two
+ * ways to do the same thing only confuse the model.
+ */
 const DENIED = new Set(['list_projects', 'find_duplicate_folders']);
+const ENHANCE_ALLOWED = new Set(['enhance_photo', 'enhance_decide', 'enhance_view', 'enhance_compare_faces', 'enhance_provider_status']);
 export function isDeniedTool(name) {
   const n = String(name || '');
-  return DENIED.has(n) || n.startsWith('enhance_');
+  return DENIED.has(n) || (n.startsWith('enhance_') && !ENHANCE_ALLOWED.has(n));
 }
 /** Read-only tools: they never trigger `project_changed`. */
 /** Names that look read-only but save to the album (find_duplicates stores its groups + scores). */
+const READ_ONLY_OTHERS = new Set(['pebble_guide', 'describe_tools', 'enhance_view', 'enhance_compare_faces', 'enhance_provider_status']);
 const WRITES_DESPITE_PREFIX = new Set(['find_duplicates']);
 export function isReadOnlyTool(name) {
   const n = String(name || '');
   if (WRITES_DESPITE_PREFIX.has(n)) return false;
-  return /^(get_|list_|render_|view_|find_|read_)/.test(n) || n === 'pebble_guide' || n === 'describe_tools';
+  return /^(get_|list_|render_|view_|find_|read_)/.test(n) || READ_ONLY_OTHERS.has(n);
 }
 
 /** The LOCAL meta-tool (answered by the runner, never sent to the MCP server). Listed FIRST in the catalogue. */
@@ -39,6 +45,12 @@ export const DESCRIBE_TOOLS = {
 };
 export const DESCRIBE_MAX_NAMES = 10;
 
+/** These answers are documents: a longer cap, and what to do when even that is too short. */
+const LONG_RESULTS = {
+  describe_tools: 'call describe_tools with fewer names',
+  read_skill: 'call read_skill for it alone, or with "section"',
+  pebble_guide: 'call pebble_guide again, alone',
+};
 export const LIMITS = { callTextChars: 6000, describeChars: 14_000, resultsChars: 24_000, panelTextChars: 1500 };
 
 // ── Tool catalogue ───────────────────────────────────────────────────────────
@@ -87,9 +99,9 @@ export function toolSignature(tool) {
   return `${tool.name}(${args.join(', ')})${d ? ` — ${d}` : ''}`;
 }
 
-/** Catalogue text for the first message: allowed tools + the local describe_tools. */
-export function compactCatalogue(tools) {
-  const lines = (tools || []).filter((t) => t?.name && !isDeniedTool(t.name) && t.name !== DESCRIBE_TOOLS.name).map(toolSignature);
+/** Catalogue text for the first message: allowed tools (minus `hide`) + the local describe_tools. */
+export function compactCatalogue(tools, hide = []) {
+  const lines = (tools || []).filter((t) => t?.name && !isDeniedTool(t.name) && !hide.includes(t.name) && t.name !== DESCRIBE_TOOLS.name).map(toolSignature);
   return [`describe_tools(names:array) — ${DESCRIBE_TOOLS.description}`, ...lines].join('\n');
 }
 
@@ -149,7 +161,7 @@ function albumLines(album) {
 const requestLabel = (isAnswer) => (isAnswer ? 'ANSWER FROM THE USER:' : 'USER REQUEST:');
 
 /** The first message of a new chat. */
-export function buildFirstMessage({ album, catalogue, text, maxCalls, isAnswer = false }) {
+export function buildFirstMessage({ album, catalogue, text, maxCalls, isAnswer = false, maxPictures = 0 }) {
   return [
     'You are the Pebble album agent. You edit ONE photo album in PebbleAlbum (a desktop photo-album app) for the user, by calling the app\'s tools. You cannot call tools yourself: you write the calls as JSON, the app runs them and sends you the results in this chat.',
     '',
@@ -161,11 +173,15 @@ export function buildFirstMessage({ album, catalogue, text, maxCalls, isAnswer =
     'HOW CALLS RUN:',
     `- Up to ${maxCalls} calls per reply. They run in order, one at a time. A call that fails does not stop the others; its error comes back to you.`,
     '- After each reply you get "TOOL RESULTS (round N)" with the text of every result; image results (page renders, photos) are attached to that message as images, labelled "image #k".',
-    '- In a new chat call pebble_guide first. Use get_project / get_page to learn the album, and render_page to SEE a page (use it after edits to check the result).',
+    '- In a new chat call pebble_guide first. It is the ROOT SKILL: it tells you which skill to read for which kind of request. Read the skill(s) it recommends with read_skill before you start, and again when the task changes.',
+    '- Use get_project / get_page to learn the album, and render_page to SEE a page (use it after edits to check the result).',
     '- Before the first call of a tool with object or array arguments, call describe_tools {"names":[…]} to get its full description and exact schema.',
     '- You may call describe_tools any time you are unsure how a tool works or why it failed; it costs nothing to the album (it changes nothing).',
     `- PAGES: ${PAGE_RULE}`,
     '- Never invent ids: read them from get_page / get_project.',
+    ...(maxPictures > 0 ? [
+      `- AI PICTURES (enhance_photo): only when the user asks for it or a photo clearly needs it, at most ${maxPictures} per request. A picture is NOT in the album until enhance_decide accepts it: look at the preview and the faces first. AI pictures are usually at most 2048 px, so check the print DPI in the result before accepting one for a large frame. Name every photo you enhanced in the done summary.`,
+    ] : []),
     '- Keep going until the request is done, then reply {"done":true,…}. Do not ask for confirmation of things the user already asked for.',
     '',
     'ALBUM:',
@@ -190,6 +206,7 @@ export function buildFollowUpMessage({ album, text, maxCalls, isAnswer = false, 
   const lines = [
     `(Pebble album agent — album "${album.name}", ${album.pageCount} pages${page}. Same protocol as before: reply with one JSON object in a \`\`\`json code block — calls (max ${maxCalls}), done or ask.)`,
     `(${PAGE_RULE})`,
+    '(If this is a different kind of task, check pebble_guide for the skill to read.)',
   ];
   if (INTERRUPTED[interrupted]) lines.push(`(Your previous turn was interrupted: ${INTERRUPTED[interrupted]}. Its last tool calls may not have run; re-check with get_page before continuing.)`);
   lines.push('', requestLabel(isAnswer), String(text || '').trim());
@@ -209,15 +226,16 @@ export function buildResultsMessage(round, results, { maxCalls, callTextChars = 
   for (const r of results) {
     const lines = [`[${r.id}] ${r.tool} → ${r.ok ? 'ok' : 'error'}`];
     const body = String(r.text ?? '').trim();
-    const cap = r.tool === DESCRIBE_TOOLS.name ? Math.max(callTextChars, LIMITS.describeChars) : callTextChars;
-    const hint = r.tool === DESCRIBE_TOOLS.name ? ' — call describe_tools with fewer names' : '';
+    const long = LONG_RESULTS[r.tool];
+    const cap = long ? Math.max(callTextChars, LIMITS.describeChars) : callTextChars;
+    const hint = long ? ` — ${long}` : '';
     if (body) lines.push(body.length > cap ? `${body.slice(0, cap)}\n…[truncated: ${body.length - cap} more characters${hint}]` : body);
     for (const k of r.attached || []) lines.push(`image #${k} attached`);
-    if (r.dropped) lines.push(`${r.dropped} image(s) not attached (${r.droppedReason || 'size limit'}) — call render_page again for it alone`);
+    if (r.dropped) lines.push(`${r.dropped} image(s) not attached (${r.droppedReason || 'size limit'}) — ${r.tool === 'enhance_photo' ? 'see it with enhance_view (do not make it again)' : `call ${r.tool} again for it alone`}`);
     let block = lines.join('\n');
     const room = totalChars - used;
     if (room < 200) { omitted += 1; continue; }
-    if (block.length > room) block = `${block.slice(0, room - 90)}\n…[truncated: message size limit${r.tool === DESCRIBE_TOOLS.name ? ' — call describe_tools with fewer names' : ''}]`;
+    if (block.length > room) block = `${block.slice(0, Math.max(0, room - 130))}\n…[truncated: message size limit${hint}]`;
     blocks.push(block);
     used += block.length + 2;
   }

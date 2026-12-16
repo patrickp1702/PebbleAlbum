@@ -241,6 +241,7 @@ export const useAgentStore = defineStore('agent', () => {
       if (p === project.savePath) {
         if (reloadTimer) { clearTimeout(reloadTimer); reloadTimer = null; }
         await queueReload(); // the final state, before autosave may run again
+        await project.refreshAiVersions(); // pictures the run made → the photo's version list
       }
     } finally {
       liveRuns.delete(p);
@@ -314,7 +315,7 @@ export const useAgentStore = defineStore('agent', () => {
     project.suspendAutosave(p);
     try {
       const r = await api.agentUndoLastRun(p);
-      if (r.ok && p === project.savePath) await queueReload();
+      if (r.ok && p === project.savePath) { await queueReload(); await project.refreshAiVersions(); }
       if (path.value === p) applyHistory(r.history);
       if (!r.ok) pushLocal('error', r.message || 'Could not undo the last AI run.');
       return r.ok;

@@ -131,6 +131,9 @@ t('first + follow-up messages', () => {
   assert.match(m, /exactly ONE JSON object in a ```json code block/);
   assert.match(m, /Up to 12 calls per reply/);
   assert.match(m, /may call describe_tools any time you are unsure/);
+  assert.match(m, /call pebble_guide first\. It is the ROOT SKILL/);
+  assert.doesNotMatch(m, /AI PICTURES/);
+  assert.match(buildFirstMessage({ album, catalogue: 'X', text: 'do it', maxCalls: 12, maxPictures: 5 }), /AI PICTURES \(enhance_photo\): only when the user asks.*at most 5 per request/);
   assert.match(m, /The user is looking at: page 2 \(index 1\)/);
   assert.ok(m.includes(PAGE_RULE));
   assert.match(PAGE_RULE, /user's page N = page index N-1/);
@@ -140,6 +143,7 @@ t('first + follow-up messages', () => {
   const f = buildFollowUpMessage({ album, text: 'yes', maxCalls: 12, isAnswer: true });
   assert.match(f, /album "A", 3 pages, the user is looking at page 2 \(index 1\)/);
   assert.ok(f.includes(PAGE_RULE));
+  assert.match(f, /different kind of task, check pebble_guide/);
   assert.ok(!/interrupted/.test(f));
   const g = buildFollowUpMessage({ album, text: 'go on', maxCalls: 12, interrupted: 'stopped' });
   assert.match(g, /\(Your previous turn was interrupted: stopped by the user\. Its last tool calls may not have run; re-check with get_page before continuing\.\)/);
@@ -166,6 +170,11 @@ t('results message: per-call cap, total cap, images, suffix', () => {
   assert.match(capped, /omitted: message size limit|truncated: message size limit/);
   const d = buildResultsMessage(4, [{ id: 'd', tool: 'describe_tools', ok: true, text: 'y'.repeat(20_000) }], { maxCalls: 12 });
   assert.match(d, /call describe_tools with fewer names/);
+  for (const tool of ['read_skill', 'pebble_guide']) {
+    const text = 'z'.repeat(10_000);
+    assert.ok(buildResultsMessage(5, [{ id: 's', tool, ok: true, text }], { maxCalls: 12 }).includes(text), `${tool} is not cut at 6k`);
+  }
+  assert.match(buildResultsMessage(6, [{ id: 'e', tool: 'enhance_photo', ok: true, text: 'x', dropped: 1 }], { maxCalls: 12 }), /see it with enhance_view \(do not make it again\)/);
 });
 
 // ── guards ──
@@ -176,7 +185,12 @@ t('project arg forced / removed', () => {
   assert.deepEqual(forceProjectArg({ inputSchema: { properties: {} } }, { project: 'x' }, '/h/A.pebble'), {});
 });
 t('deny list + read-only list', () => {
-  for (const d of ['list_projects', 'find_duplicate_folders', 'enhance_generate', 'enhance_get_queue']) assert.ok(isDeniedTool(d), d);
+  for (const d of ['list_projects', 'find_duplicate_folders', 'enhance_generate', 'enhance_get_queue', 'enhance_set_settings', 'enhance_set_queue', 'enhance_set_status', 'enhance_composite']) assert.ok(isDeniedTool(d), d);
+  for (const a of ['enhance_photo', 'enhance_decide', 'enhance_view', 'enhance_compare_faces', 'enhance_provider_status']) assert.ok(!isDeniedTool(a), a);
+  for (const r of ['enhance_view', 'enhance_compare_faces', 'enhance_provider_status']) assert.ok(isReadOnlyTool(r), r);
+  for (const w of ['enhance_photo', 'enhance_decide']) assert.ok(!isReadOnlyTool(w), w);
+  const photoTool = { name: 'enhance_photo', description: 'Improve.', inputSchema: {} };
+  assert.match(compactCatalogue([photoTool]), /\nenhance_photo\(/); assert.doesNotMatch(compactCatalogue([photoTool], ['enhance_photo']), /\nenhance_photo/);
   for (const a of ['get_project', 'render_page', 'update_text', 'list_images']) assert.ok(!isDeniedTool(a), a);
   for (const r of ['get_page', 'list_catalog', 'render_album', 'view_image', 'read_skill', 'pebble_guide', 'describe_tools']) assert.ok(isReadOnlyTool(r), r);
   for (const w of ['update_text', 'add_text', 'set_theme', 'select_photos', 'remove_background', 'find_duplicates']) assert.ok(!isReadOnlyTool(w), w);
@@ -193,6 +207,7 @@ t('panel summary: user-facing page numbers, raw args below', () => {
 t('settings normalisation + view never carries the key', () => {
   const s = normaliseSettings({ transport: 'mcp', mcp: { server: 'ai', chatTool: 'Gemini__chat', imageTool: 'Gemini__image' }, maxRounds: 999 });
   assert.equal(s.maxRounds, 200);
+  assert.deepEqual([undefined, null, '', 0, 7, 999].map((maxEnhancePerRun) => normaliseSettings({ maxEnhancePerRun }).maxEnhancePerRun), [5, 5, 5, 0, 7, 50]);
   assert.equal(normaliseSettings({ mcp: { server: 'a', chatTool: 'b', maxImagesKB: 5000 } }).mcp.maxImagesKB, 950);
   assert.equal(s.mcp.promptArg, 'prompt');
   assert.deepEqual(s.mcp.imageToolArgs, { imageTool: false, output: 'none' });

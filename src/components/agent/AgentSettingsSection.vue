@@ -6,7 +6,7 @@
  *             from the shared MCP list + chat tool + image tool
  *   API       provider · model · base URL (compatible) · key (write-only: the saved
  *             key is never shown, only its hint; blank = keep it)
- * plus max rounds, Test (one "reply OK" round trip) and Save.
+ * plus max rounds / AI pictures per request, Test (one "reply OK" round trip) and Save.
  */
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useAppStore } from '@/stores/appStore';
@@ -52,6 +52,7 @@ const form = reactive({
   baseUrl: '',
   apiKey: '',
   maxRounds: 40,
+  maxEnhancePerRun: 5,
 });
 
 const transportOptions = [
@@ -83,6 +84,7 @@ function applyView(v: AgentSettingsView | null) {
   if (v.api) { form.apiProvider = v.api.provider; form.model = v.api.model ?? ''; form.baseUrl = v.api.baseUrl ?? ''; }
   form.apiKey = '';
   form.maxRounds = v.maxRounds ?? 40;
+  form.maxEnhancePerRun = v.maxEnhancePerRun ?? 5;
 }
 
 function settingsFromForm(): AgentSettings {
@@ -90,6 +92,7 @@ function settingsFromForm(): AgentSettings {
     transport: form.transport,
     maxRounds: Math.max(1, Math.min(200, Math.round(Number(form.maxRounds) || 40))),
     maxCallsPerRound: view.value?.maxCallsPerRound,
+    maxEnhancePerRun: Math.max(0, Math.min(50, Math.round(Number(form.maxEnhancePerRun) || 0))),
   };
   if (form.mcp.server || form.transport === 'mcp') {
     s.mcp = { ...form.mcp, server: form.mcp.server.trim(), chatTool: form.mcp.chatTool.trim(), imageTool: form.mcp.imageTool.trim(),
@@ -217,6 +220,10 @@ defineExpose({ reload: load });
     <label class="flex items-center gap-2">
       <span class="pa-label flex-1">Max rounds per request</span>
       <input v-model.number="form.maxRounds" type="number" min="1" max="200" step="1" class="pa-input w-20 !py-1 text-xs tabular-nums" />
+    </label>
+    <label class="flex items-center gap-2" title="How many pictures the agent may make with AI in one request (Image generation provider). 0 = never.">
+      <span class="pa-label flex-1">Max AI pictures per request <span class="text-pebble-text-off">(0 = off)</span></span>
+      <input v-model.number="form.maxEnhancePerRun" type="number" min="0" max="50" step="1" class="pa-input w-20 !py-1 text-xs tabular-nums" />
     </label>
 
     <div class="flex items-center gap-1.5 pt-1">

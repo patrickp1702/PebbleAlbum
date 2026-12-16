@@ -61,6 +61,8 @@ export interface AgentSettings {
   maxRounds?: number;
   /** Max tool calls the model may request in one reply. Default 12. */
   maxCallsPerRound?: number;
+  /** AI pictures (enhance_photo) the agent may make in one run. Default 5, 0 = not allowed. */
+  maxEnhancePerRun?: number;
   updatedAt?: string;
 }
 
