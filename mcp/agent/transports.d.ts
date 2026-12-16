@@ -1,7 +1,7 @@
 import type { AgentSettings } from '../../src/types/agent.types';
 import type { McpServerEntry } from '../enhance/mcpServers';
 export interface AgentImage { data: string; mime?: string }
-export interface AgentSendRequest { text: string; images?: AgentImage[]; chatId?: string; apiMessages?: { role: 'user' | 'assistant'; text: string }[] }
+export interface AgentSendRequest { text: string; images?: AgentImage[]; chatId?: string; lastReply?: string | null; apiMessages?: { role: 'user' | 'assistant'; text: string }[] }
 export interface AgentSendResult { text: string; chatId: string; chatUrl: string; elapsedMs: number }
 export interface AgentTransport {
   supportsImages: boolean;

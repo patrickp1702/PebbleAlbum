@@ -27,9 +27,9 @@ import { readProviderConfig, providerStatus, PROVIDER_DEFAULTS } from './provide
 import { generateImage, providerSupportsMask } from './providers.mjs';
 import { detectFace, detectFaces, compareMetrics } from './face.mjs';
 import { compositeFace, keepFaceMaskPng } from './composite.mjs';
-import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, writeResultFile } from './aiFiles.mjs';
+import { GEN_DIR, EDIT_DIR, stemOf, reserveName, updateSidecar, writeResultFile, versionId, reviewOf } from './aiFiles.mjs';
 import { matchFaces } from './faceLayers.mjs';
-import { registerEnhancePhotoTools, photoVersions, requirePhoto, requireVersion, versionId, posesOf, faceSheet } from './enhancePhoto.mjs';
+import { registerEnhancePhotoTools, photoVersions, requirePhoto, requireVersion, posesOf, faceSheets } from './enhancePhoto.mjs';
 
 export const DEFAULT_IDENTITY_TEXT = "Use the exact person/people from the attached photo as the identity reference. Preserve their face with full accuracy — facial features, face shape, jawline, nose, eyes, eyebrows, lips, and their natural expression exactly as in the reference. Keep the original skin tone, complexion, and any distinguishing marks unchanged. Maintain the original hairstyle's length, color, and texture realistically. Keep body proportions true to the reference. Keep the same head direction, gaze and camera angle. Do not beautify, slim, smooth, age, de-age, reshape, or otherwise reinterpret the identity in any way. The person must remain instantly recognizable as the same individual. Only the scene, wardrobe, lighting, and setting described may change — the identity must not.";
 export const POSE_LOCK = 'Keep the same head direction, gaze and framing as the input photo.';
@@ -362,8 +362,9 @@ export function registerEnhanceTools(ctx) {
         const a = ctx.safeImagePath(proj, photo); const b = outFile(ctx, proj, v.relativePath);
         const s = await detectFaces(a); const g = await detectFaces(b);
         const m = s.faces.length && g.faces.length ? matchFaces(g, [s]) : [];
-        const info = txt({ version: versionId(v), file: v.relativePath, facesInOriginal: s.faces.length, facesInVersion: g.faces.length, pose: posesOf(s, g, m, THRESH).people, limits: THRESH });
-        return m.length ? [info, imageContent((await faceSheet({ faceCrop }, a, b, s, g, m)).toString('base64'))] : [info];
+        const sheet = m.length ? await faceSheets({ faceCrop }, a, b, s, g, m) : null;
+        const info = txt({ version: versionId(v), file: v.relativePath, facesInOriginal: s.faces.length, facesInVersion: g.faces.length, pose: posesOf(s, g, m, THRESH).people, limits: THRESH, ...(sheet ? { faceSheets: sheet.note } : {}) });
+        return [info, ...(sheet?.sheets || []).map((x) => imageContent(x.toString('base64')))];
       }
       const item = requireItem(proj, filename);
       const src = sourcePathOf(ctx, proj, item);
@@ -444,7 +445,7 @@ export function registerEnhanceTools(ctx) {
       if (version) {
         const photo = requirePhoto(ctx, proj, filename);
         const list = await photoVersions(proj, photo);
-        const v = requireVersion(list, version, photo); rel = v.relativePath; abs = outFile(ctx, proj, rel); label = `${versionId(v)}${v.state ? ` (${v.state})` : ''}`;
+        const v = requireVersion(list, version, photo); rel = v.relativePath; abs = outFile(ctx, proj, rel); const r = reviewOf(v, proj.meta); label = `${versionId(v)}${r ? ` (${r.state})` : ''}`;
       } else if (which === 'source') { rel = requirePhoto(ctx, proj, filename); abs = ctx.safeImagePath(proj, rel); }
       else if (which === 'final') { if (!item.resultPath) throw new Error('No final yet — run enhance_composite first.'); rel = item.resultPath; abs = outFile(ctx, proj, rel); }
       else if (which === 'attempt') { const a = pickAttempt(item, attempt); rel = a.path; abs = outFile(ctx, proj, rel); }

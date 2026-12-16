@@ -14,10 +14,15 @@ export function updateSidecar(dirAbs: string, fn: (files: Record<string, unknown
 export function reserveName(dirAbs: string, stem: string, kind: 'ai' | 'edit', ext: string): Promise<{ abs: string; file: string; n: number }>;
 export function listResults(folder: string): Promise<EnhanceResultFile[]>;
 export function writeResultFile(abs: string, buf: Buffer | Uint8Array): Promise<void>;
-export function autoFor(list: EnhanceResultFile[] | undefined, album: string | undefined): EnhanceResultFile[];
+export interface AlbumNames { name?: string; formerNames?: { name: string; until: string }[] }
+export type VersionStates = Record<string, Record<string, { state: 'accepted' | 'rejected'; decidedAt?: string }>>;
+export function reviewOf(f: EnhanceResultFile, meta: AlbumNames | undefined): { state: 'accepted' | 'rejected' | 'candidate'; decidedAt?: string } | null;
+export function madeFor(f: EnhanceResultFile, meta: AlbumNames | undefined): boolean;
+export function versionId(f: Pick<EnhanceResultFile, 'kind' | 'n' | 'file'>): string;
+export function findVersion(list: EnhanceResultFile[], name: unknown): EnhanceResultFile | null;
+export function autoFor(list: EnhanceResultFile[] | undefined, meta: AlbumNames | undefined): EnhanceResultFile[];
 export function preferredVersion(list: EnhanceResultFile[] | undefined): EnhanceResultFile | null;
-export type VersionState = 'candidate' | 'accepted' | 'rejected';
-export function setVersionStates(folder: string, rels: string[], state: VersionState, album: string | undefined): Promise<void>;
-export function readVersionStates(folder: string): Promise<Record<string, { state?: string; stateAlbum?: string; decidedAt?: string }>>;
-export function restoreVersionStates(folder: string, before: Record<string, { state?: string; stateAlbum?: string; decidedAt?: string }>, since: string, albums: string[]): Promise<number>;
+export function setVersionStates(folder: string, rels: string[], state: 'accepted' | 'rejected', album: string | undefined): Promise<void>;
+export function readVersionStates(folder: string): Promise<VersionStates>;
+export function restoreVersionStates(folder: string, before: VersionStates, since: string, albums: (string | undefined)[]): Promise<number>;
 export function syncVersions(proj: unknown, results: EnhanceResultFile[]): number;

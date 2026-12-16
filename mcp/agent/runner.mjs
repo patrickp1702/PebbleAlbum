@@ -28,12 +28,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { StdioMcpClient } from '../enhance/mcpClient.mjs';
 import {
-  DESCRIBE_TOOLS, LIMITS, compactCatalogue, describeTools, isDeniedTool, isReadOnlyTool, forceProjectArg,
+  PROTOCOL_VERSION, DESCRIBE_TOOLS, LIMITS, compactCatalogue, describeTools, isDeniedTool, isReadOnlyTool, forceProjectArg,
   buildFirstMessage, buildFollowUpMessage, buildResultsMessage, buildCorrectionMessage, parseAgentReply, summariseArgs,
 } from './protocol.mjs';
 import { AGENT_DEFAULTS, transportKey } from './settings.mjs';
 import { readProviderConfig } from '../enhance/providerConfig.mjs';
-import { readVersionStates, restoreVersionStates } from '../enhance/aiFiles.mjs';
+import { readVersionStates, restoreVersionStates, listResults, versionsByPhoto, findVersion } from '../enhance/aiFiles.mjs';
 
 export const HISTORY_DIR = '.agent';
 const MAX_ENTRIES = 300;
@@ -172,11 +172,14 @@ export async function getHistory(home, projectPath) {
   return h;
 }
 
+/** Nothing of the old chat counts any more: its id, its messages, the pictures the model saw in it. */
+function forgetChat(h) { h.chatId = ''; h.chatUrl = ''; h.apiMessages = []; h.lastReply = ''; h.unread = false; h.seenVersions = []; h.undone = false; }
+
 /** Forget the chat (next message starts a new one); keeps the entries + an info line. */
 export async function newChat(home, projectPath) {
   if (isRunning(projectPath)) throw new Error('The agent is still working on this album — stop it first.');
   const h = await readHistory(home, projectPath);
-  h.chatId = ''; h.chatUrl = ''; h.apiMessages = []; h.running = false;
+  forgetChat(h); h.running = false;
   h.entries.push(makeEntry('info', 'New chat: the next message starts a fresh conversation with the model.'));
   await writeHistory(home, h);
   return h;
@@ -225,7 +228,7 @@ export async function undoLastRun(home, projectPath) {
     try {
       // The run may have renamed the album: decisions after that carry the new name.
       let now = null; try { now = JSON.parse(await fs.readFile(projectPath, 'utf-8')); } catch { /* unreadable: the old name only */ }
-      await restoreVersionStates(snap.folder, snap.states || {}, snap.at, [was.meta?.name, now?.meta?.name]);
+      await restoreVersionStates(snap.folder, snap.states || {}, snap.at, [was.meta?.name, now?.meta?.name, ...(now?.meta?.formerNames || []).map((x) => x.name)]);
     } catch (e) {
       message += ` The AI pictures it accepted could not be undone (${e?.message || e}) — they may still show.`;
     }
@@ -235,6 +238,7 @@ export async function undoLastRun(home, projectPath) {
   await fs.rm(file, { force: true });
   await fs.rm(statesFile, { force: true });
   h.undoAvailable = false;
+  h.undone = true; // the next message tells the model
   h.entries.push(makeEntry('info', message));
   await writeHistory(home, h);
   return { ok: true, message, history: h };
@@ -401,8 +405,15 @@ class Run {
     const tk = transportKey(this.settings);
     if (h.transportKey !== tk) {
       if (h.chatId || h.apiMessages?.length) h.entries.push(makeEntry('info', 'New chat started (the chat model changed).'));
-      h.chatId = ''; h.chatUrl = ''; h.apiMessages = []; h.transportKey = tk;
+      forgetChat(h); h.transportKey = tk;
     }
+    // A chat that was told other rules / tools (an older Pebble) can't use the new ones.
+    if ((h.protocol || 1) !== PROTOCOL_VERSION && (h.chatId || h.apiMessages?.length)) {
+      forgetChat(h);
+      h.entries.push(makeEntry('info', 'New chat started (the agent has new tools).'));
+    }
+    h.protocol = PROTOCOL_VERSION;
+    h.seenVersions = Array.isArray(h.seenVersions) ? h.seenVersions : [];
     this.newChat = this.settings.transport === 'api' ? !h.apiMessages.length : !h.chatId;
     if (this.newChat) this.isAnswer = false; // the question was asked in a chat the model no longer has
     // How the previous run ended, if it did not finish (stored in the file only; not in the contract).
@@ -466,8 +477,9 @@ class Run {
 
     let message = this.newChat
       ? buildFirstMessage({ album: this.album, catalogue: compactCatalogue(this.tools, this.picturesOff() ? ['enhance_photo'] : []), maxPictures: this.picturesOff() ? 0 : this.maxPictures, text: this.o.text, maxCalls: this.maxCalls, isAnswer: this.isAnswer })
-      : buildFollowUpMessage({ album: this.album, text: this.o.text, maxCalls: this.maxCalls, isAnswer: this.isAnswer, interrupted: this.interrupted });
+      : buildFollowUpMessage({ album: this.album, text: this.o.text, maxCalls: this.maxCalls, isAnswer: this.isAnswer, interrupted: this.interrupted, undone: !!this.h.undone });
     let images = [];
+    let showing = []; // AI versions whose picture is attached to the message being sent
     let bad = 0;
 
     for (;;) {
@@ -479,16 +491,27 @@ class Run {
 
       // ── model call ──
       this.inModelCall = true;
+      // An earlier message whose answer we never read (Stop, an error): its late answer may sit in the
+      // chat, so the transport can't tell it from the next one (null = don't recover by polling).
+      const lastReply = this.h.unread ? null : this.h.lastReply || '';
+      this.h.unread = true;
+      this.save();
       let r;
       try {
         r = await this.transport.send(
-          { text: message, images, chatId: this.h.chatId, apiMessages: this.h.apiMessages },
+          { text: message, images, chatId: this.h.chatId, lastReply, apiMessages: this.h.apiMessages },
           (detail) => this.state('thinking', round, detail),
         );
       } finally { this.inModelCall = false; }
       if (this.stopped) { this.add('info', 'Stopped by you.'); return 'stopped'; }
       if (r.chatId && r.chatId !== this.h.chatId) this.h.chatId = r.chatId;
       if (r.chatUrl) this.h.chatUrl = r.chatUrl;
+      // Answered: the model has now seen what was attached, and knows about an undo.
+      this.h.unread = false;
+      this.h.lastReply = String(r.text || '').slice(0, 60_000);
+      this.h.seenVersions = [...new Set([...this.h.seenVersions, ...showing])].slice(-200);
+      showing = [];
+      this.h.undone = false;
       if (this.settings.transport === 'api') {
         this.h.apiMessages.push({ role: 'user', text: message }, { role: 'assistant', text: String(r.text || '') });
       }
@@ -535,11 +558,12 @@ class Run {
 
       // ── results back to the same chat (images within the size budget) ──
       images = [];
+      showing = [];
       let budget = this.maxImagesB64;
       const sendImages = !!this.transport.supportsImages;
       for (const res of results) {
         res.attached = []; res.dropped = 0;
-        for (const b of res.images) {
+        for (const [k, b] of res.images.entries()) {
           if (!sendImages) { res.dropped += 1; res.droppedReason = 'this chat model takes text only'; continue; }
           let b64 = null;
           try { b64 = await modelImage(b); } catch { /* unreadable image */ }
@@ -547,6 +571,7 @@ class Run {
           budget -= b64.length;
           images.push({ data: b64, mime: 'image/jpeg' });
           res.attached.push(images.length);
+          if (k === 0 && res.shows) showing.push(res.shows); // (image 0 = the whole picture, not the face sheet)
         }
       }
       message = buildResultsMessage(round, results, { maxCalls: this.maxCalls });
@@ -560,6 +585,23 @@ class Run {
     return '';
   }
 
+  /**
+   * Why this enhance_decide accept must wait ('' = fine): the model may accept a version only after
+   * a message with its picture was answered — not in the reply that makes it, not unseen.
+   */
+  async acceptUnseen({ filename, version }) {
+    if (!this.transport.supportsImages) return 'you cannot see pictures in this chat, so you cannot accept one. Tell the user it is ready: select the photo in the album and choose it under "AI versions".';
+    let rel = '';
+    try {
+      const proj = JSON.parse(await fs.readFile(this.projectPath, 'utf-8'));
+      const rec = (proj.imageRegistry || []).find((x) => x.relativePath === filename || x.filename === filename);
+      const list = rec ? versionsByPhoto(proj, await listResults(proj.meta.sourceFolder)).by.get(rec.relativePath) || [] : [];
+      rel = findVersion(list, version)?.relativePath || '';
+    } catch { /* the tool itself reports it */ }
+    if (!rel || this.h.seenVersions.includes(rel)) return ''; // unknown photo / version: the tool's own error is clearer
+    return `Look at the preview first; decide in your next reply. (You have not seen ${version} yet — if its picture was not attached, call enhance_view {"filename":${JSON.stringify(filename)},"version":${JSON.stringify(version)}}.)`;
+  }
+
   /** Run ONE call → { ok, text, images: Buffer[] }. Never throws. `onDetail` = progress text for the panel. */
   async execTool(call, onDetail = () => {}) {
     const { tool, args } = call;
@@ -570,6 +612,10 @@ class Run {
     if (isDeniedTool(tool)) return { ok: false, text: `Error: ${tool} is not available to the album agent.`, images: [] };
     const def = this.toolByName.get(tool);
     if (!def) return { ok: false, text: `Error: unknown tool "${tool}".`, images: [] };
+    if (tool === 'enhance_decide' && args?.decision === 'accept') {
+      const why = await this.acceptUnseen(args);
+      if (why) return { ok: false, text: `Error: ${why}`, images: [] };
+    }
     let timeout = TOOL_TIMEOUT_MS;
     const picture = tool === 'enhance_photo';
     if (picture) {
@@ -590,7 +636,10 @@ class Run {
       const pebble = await this.ensurePebble();
       this.inTool = { started: Date.now() };
       const result = await pebble.callTool(tool, forceProjectArg(def, args, this.projectPath), timeout, onProgress);
-      return { ok: !result?.isError, text: hidePaths(textOf(result), this.pathsToHide), images: imagesOf(result) };
+      let text = hidePaths(textOf(result), this.pathsToHide);
+      const shows = !result?.isError && (picture || tool === 'enhance_view') ? versionIn(text) : '';
+      if (tool === 'enhance_provider_status') text = withoutKeyHint(text);
+      return { ok: !result?.isError, text, images: imagesOf(result), ...(shows ? { shows } : {}) };
     } catch (e) {
       // No answer (time-out, crash): end that server, so a late finish can't save over later calls.
       if (!this.killedTool) { this.pebble?.close(); this.pebble = null; }
@@ -598,6 +647,15 @@ class Run {
       return { ok: false, text: hidePaths(`Error: ${e?.message || String(e)}`, this.pathsToHide), images: [] };
     } finally { this.inTool = null; }
   }
+}
+
+/** The AI version a tool result shows: enhance_photo → `file`, enhance_view → `path`. */
+function versionIn(text) {
+  try { const j = JSON.parse(text); const p = String(j.file || j.path || ''); return /^ai-(generated|edited)\//.test(p) ? p : ''; } catch { return ''; }
+}
+/** enhance_provider_status: the chat model has no use for a piece of the user's key. */
+function withoutKeyHint(text) {
+  try { const j = JSON.parse(text); delete j.keyHint; return JSON.stringify(j, null, 2); } catch { return text.replace(/"keyHint":\s*("[^"]*"|null),?/g, ''); }
 }
 
 function settings_(s) {

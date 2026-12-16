@@ -390,11 +390,12 @@ export interface EnhanceResultFile {
   mtimeMs: number;
   /** The album (meta.name) it was made for — that album shows it automatically; others list it. */
   album?: string;
-  /** Review state (enhance_photo / enhance_decide; absent = shown automatically): candidates
-   *  and rejected ones are listed but never shown by themselves. See mcp/enhance/aiFiles.mjs. */
-  state?: 'candidate' | 'accepted' | 'rejected';
-  /** The album the state is for (others ignore it). */
-  stateAlbum?: string;
+  /** Made by enhance_photo: hidden in every album until that album accepts it. */
+  review?: boolean;
+  /** Decisions per album name (enhance_decide). Read them with reviewOf() — engine/aiVersions.ts. */
+  states?: Record<string, { state: 'accepted' | 'rejected'; decidedAt?: string }>;
+  /** Only on what autoFor() returns: this album accepted it, and when. */
+  state?: 'accepted' | 'rejected' | 'candidate';
   decidedAt?: string;
   /** Pixel size (sidecar, else the file header). */
   width?: number;

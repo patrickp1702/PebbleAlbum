@@ -15,8 +15,9 @@ import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useAppStore } from '@/stores/appStore';
 import { loadImageDataUrl } from '@/engine/imageLoader';
-import { sortVersions, preferredVersion, versionLabel, autoFor } from '@/engine/aiVersions';
+import { sortVersions, preferredVersion, versionLabel, autoFor, reviewOf } from '@/engine/aiVersions';
 import type { PageImage } from '@shared/pebble.types';
+import type { EnhanceResultFile } from '@shared/ipc.types';
 import AppIcon from '@/components/ui/AppIcon.vue';
 
 const props = defineProps<{ image: PageImage }>();
@@ -31,6 +32,8 @@ const inAlbum = computed(() => route.path === '/editor' && project.meta?.autoSav
 const versions = computed(() => sortVersions(project.aiVersionsBy.get(props.image.filename) ?? []));
 const current = computed(() => versions.value.find((f) => f.relativePath === props.image.version) ?? null);
 const auto = computed(() => !props.image.versionPinned);
+/** This album's decision about a version ('candidate' = made by the AI agent, not accepted). */
+const review = (f: EnhanceResultFile) => reviewOf(f, project.meta)?.state;
 
 const thumbs = reactive<Record<string, string>>({});
 function thumb(rel: string): string {
@@ -75,7 +78,7 @@ function showVersion(rel: string) {
   setState({ version: rel, versionPinned: true }, `Show ${f ? versionLabel(f) : 'AI version'}`);
 }
 function followNewest() {
-  setState({ version: preferredVersion(autoFor(versions.value, project.meta?.name))?.relativePath }, 'Follow the newest AI version');
+  setState({ version: preferredVersion(autoFor(versions.value, project.meta))?.relativePath }, 'Follow the newest AI version');
 }
 /** One click: version → original; original → the version shown before (else the newest). */
 function toggle() {
@@ -114,11 +117,14 @@ async function deleteVersions(all: boolean) {
 <template>
   <!-- Album only, when the photo HAS AI versions: switch Original ⇄ AI, delete. (AI Enhance and
        Blend Studio are reached from the top-bar Enhance button with the photo selected.) -->
+  <div v-if="inAlbum && project.aiResultsError" class="px-3 py-2 border-b border-pebble-border shrink-0 flex items-start gap-1.5 text-2xs text-pebble-warning">
+    <AppIcon name="alert" :size="12" class="mt-px shrink-0" /><span class="min-w-0 break-words">{{ project.aiResultsError }}</span>
+  </div>
   <div v-if="inAlbum && versions.length" class="px-3 py-2 border-b border-pebble-border shrink-0 space-y-1.5">
     <div class="flex items-center gap-1.5">
       <AppIcon name="sparkles" :size="13" class="text-pebble-accent-soft" />
       <span class="pa-section whitespace-nowrap">AI versions</span>
-      <span class="min-w-0 text-2xs text-pebble-text-dim truncate" :title="auto ? 'Shows the newest edit, else the newest AI version, and follows new ones' : 'Your pick — new versions won\'t replace it'">
+      <span class="min-w-0 text-2xs text-pebble-text-dim truncate" :title="auto ? 'Shows the version accepted last or a newer edit, else the newest AI version — and follows new ones' : 'Your pick — new versions won\'t replace it'">
         · {{ current ? versionLabel(current) : 'Original' }}{{ auto ? ' (newest)' : '' }}
       </span>
       <button type="button" class="pa-btn !h-6 !px-2 ml-auto text-2xs"
@@ -135,8 +141,8 @@ async function deleteVersions(all: boolean) {
       </button>
       <button v-for="f in versions" :key="f.relativePath" type="button" class="relative shrink-0 w-11 h-11 rounded overflow-hidden border-2"
               :class="image.version === f.relativePath ? 'border-pebble-accent' : 'border-transparent hover:border-pebble-border-strong'"
-              :title="`${versionLabel(f)}${f.state === 'candidate' ? ' (suggested by the AI agent, not accepted)' : f.state === 'rejected' ? ' (rejected)' : ''}${f.prompt ? ' — ' + f.prompt : ''}`" @click="image.version === f.relativePath && image.versionPinned || showVersion(f.relativePath)">
-        <img v-if="thumb(f.relativePath)" :src="thumb(f.relativePath)" class="w-full h-full object-cover" :class="(f.state === 'candidate' || f.state === 'rejected') && image.version !== f.relativePath ? 'opacity-50' : ''" alt="" draggable="false" />
+              :title="`${versionLabel(f)}${review(f) === 'candidate' ? ' (suggested by the AI agent, not accepted)' : review(f) === 'rejected' ? ' (rejected)' : ''}${f.prompt ? ' — ' + f.prompt : ''}`" @click="image.version === f.relativePath && image.versionPinned || showVersion(f.relativePath)">
+        <img v-if="thumb(f.relativePath)" :src="thumb(f.relativePath)" class="w-full h-full object-cover" :class="['candidate', 'rejected'].includes(review(f) ?? '') && image.version !== f.relativePath ? 'opacity-50' : ''" alt="" draggable="false" />
         <span class="absolute inset-x-0 bottom-0 text-[9px] leading-3 text-center text-white" :class="f.kind === 'edit' ? 'bg-pebble-success/80' : 'bg-black/60'">{{ versionLabel(f) }}</span>
       </button>
     </div>

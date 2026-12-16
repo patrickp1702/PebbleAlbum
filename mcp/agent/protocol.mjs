@@ -17,6 +17,13 @@
  */
 
 /**
+ * Version of the FIRST message (rules + tool catalogue). A chat started with another one knows
+ * other tools and rules, so the runner starts a new chat. Raise it when either changes.
+ * 2 = AI pictures (enhance_photo / enhance_decide) + root skill; 1 / absent = before that.
+ */
+export const PROTOCOL_VERSION = 2;
+
+/**
  * Tools the agent never gets: other albums, the whole disk, and the low-level AI Enhance
  * queue tools — enhance_photo / enhance_decide do all of that in one step each, and two
  * ways to do the same thing only confuse the model.
@@ -180,7 +187,7 @@ export function buildFirstMessage({ album, catalogue, text, maxCalls, isAnswer =
     `- PAGES: ${PAGE_RULE}`,
     '- Never invent ids: read them from get_page / get_project.',
     ...(maxPictures > 0 ? [
-      `- AI PICTURES (enhance_photo): only when the user asks for it or a photo clearly needs it, at most ${maxPictures} per request. A picture is NOT in the album until enhance_decide accepts it: look at the preview and the faces first. AI pictures are usually at most 2048 px, so check the print DPI in the result before accepting one for a large frame. Name every photo you enhanced in the done summary.`,
+      `- AI PICTURES (enhance_photo): only when the user asks for it or a photo clearly needs it, at most ${maxPictures} per request. Each usually takes 1–3 minutes. A picture is NOT in the album until enhance_decide accepts it: look at the preview and the faces first, and accept in your NEXT reply, never in the one that makes it. AI pictures are usually at most 2048 px, so check the print DPI in the result before accepting one for a large frame. Name every photo you enhanced in the done summary.`,
     ] : []),
     '- Keep going until the request is done, then reply {"done":true,…}. Do not ask for confirmation of things the user already asked for.',
     '',
@@ -200,15 +207,17 @@ const INTERRUPTED = { stopped: 'stopped by the user', limit: 'the round limit wa
 /**
  * A later user message in the same chat. `interrupted` = how the previous run ended when it
  * did not finish normally ('stopped' | 'limit' | 'error'): the model is told to re-check.
+ * `undone` = the user undid that run since.
  */
-export function buildFollowUpMessage({ album, text, maxCalls, isAnswer = false, interrupted = '' }) {
+export function buildFollowUpMessage({ album, text, maxCalls, isAnswer = false, interrupted = '', undone = false }) {
   const page = Number.isInteger(album.activePage) ? `, the user is looking at ${pageForUser(album.activePage)}` : '';
   const lines = [
     `(Pebble album agent — album "${album.name}", ${album.pageCount} pages${page}. Same protocol as before: reply with one JSON object in a \`\`\`json code block — calls (max ${maxCalls}), done or ask.)`,
     `(${PAGE_RULE})`,
     '(If this is a different kind of task, check pebble_guide for the skill to read.)',
   ];
-  if (INTERRUPTED[interrupted]) lines.push(`(Your previous turn was interrupted: ${INTERRUPTED[interrupted]}. Its last tool calls may not have run; re-check with get_page before continuing.)`);
+  if (undone) lines.push('(The user undid your last run: the album is back to how it was before it. Re-read it before you continue.)');
+  else if (INTERRUPTED[interrupted]) lines.push(`(Your previous turn was interrupted: ${INTERRUPTED[interrupted]}. Its last tool calls may not have run; re-check with get_page before continuing.)`);
   lines.push('', requestLabel(isAnswer), String(text || '').trim());
   return lines.join('\n');
 }

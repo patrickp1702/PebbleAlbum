@@ -12,6 +12,8 @@
  *    when the message carries images. Both return text JSON
  *    `{status:'ok'|'pending', chatId, chatUrl, text}`; while 'pending' we poll with ONLY
  *    the chatId (fetches the latest reply) until replyTimeoutSec. ONE client per run.
+ *    "…took the prompt but showed no reply" (the tab was slow) is not the end: with a chat id
+ *    we poll that chat; on the first message we wait ~10 s and send it once more.
  *  • 'api' — an HTTP chat API: Gemini generateContent or OpenAI(-compatible)
  *    chat/completions. The caller keeps the text-only conversation (apiMessages); images
  *    go only with the current message. The key never appears in a log or an error.
@@ -25,6 +27,11 @@ import { API_DEFAULTS } from './settings.mjs';
 const MCP_CALL_SECONDS = 55;
 const API_TIMEOUT_MS = 180_000;
 const PENDING = ['pending', 'running', 'queued', 'in_progress', 'processing', 'working'];
+
+/** TabBridge: the prompt went in but no answer appeared in time (NOT a connector time-out). */
+const NO_REPLY = /showed no reply/i;
+const RESEND_WAIT_MS = 10_000;
+const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -55,6 +62,7 @@ export class McpChatTransport {
     this.client = null;
     this.aborted = false;
     this.supportsImages = !!mcp.imageTool;
+    this.resendWaitMs = RESEND_WAIT_MS; // (shorter in tests)
   }
 
   async ensureClient() {
@@ -96,7 +104,20 @@ export class McpChatTransport {
     };
   }
 
-  async send({ text, images = [], chatId = '' }, onStatus) {
+  /** Wait, but not past Stop. */
+  async pause(ms) {
+    for (const until = Date.now() + ms; Date.now() < until;) {
+      if (this.aborted) throw new StoppedError();
+      await sleep(Math.min(200, until - Date.now())); // eslint-disable-line no-await-in-loop
+    }
+    if (this.aborted) throw new StoppedError();
+  }
+
+  /**
+   * `lastReply` = the chat's previous reply: while recovering, it must not pass for the new one.
+   * null = not known (an answer was never read): then a lost reply is an error, not guessed at.
+   */
+  async send({ text, images = [], chatId = '', lastReply = '' }, onStatus) {
     const m = this.mcp;
     const started = Date.now();
     const deadline = started + (m.replyTimeoutSec || 240) * 1000;
@@ -109,18 +130,34 @@ export class McpChatTransport {
       args[m.imageArg] = urls[0];
       if (urls.length > 1) args[m.imagesArg] = urls.slice(1);
     }
-    let r = this.read(await this.call(withImages ? m.imageTool : m.chatTool, args));
+    const ask = async () => this.read(await this.call(withImages ? m.imageTool : m.chatTool, args));
+    let noReply = null; // the "showed no reply" error we are recovering from
+    let r;
+    try { r = await ask(); } catch (e) {
+      if (!NO_REPLY.test(e?.message || '') || (chatId && lastReply === null)) throw e;
+      if (chatId) { noReply = e; r = { status: 'pending', chatId, chatUrl: '', text: '' }; } else {
+        onStatus?.('no reply yet — sending it once more');
+        await this.pause(this.resendWaitMs);
+        r = await ask(); // once: a second failure ends the run
+      }
+    }
     let id = r.chatId || chatId;
     let url = r.chatUrl;
     // Long answers come back 'pending': poll the same chat (only the chat id) until the deadline.
     while (r.status === 'pending') {
       if (this.aborted) throw new StoppedError();
       if (!id) throw new Error(`${m.chatTool} answered "pending" without a chat id to follow up.`);
+      if (Date.now() > deadline && noReply) throw new Error(`${noReply.message} (waited ${Math.round((Date.now() - started) / 1000)} s for it)`);
       if (Date.now() > deadline) throw new Error(`No reply from ${m.chatTool} after ${m.replyTimeoutSec || 240} s.`);
       onStatus?.(`waiting for the reply (${Math.round((Date.now() - started) / 1000)} s)`);
-      await sleep(1500);
+      await this.pause(1500);
       const left = Math.max(15, Math.min(MCP_CALL_SECONDS, Math.round((deadline - Date.now()) / 1000)));
-      r = this.read(await this.call(m.chatTool, { [m.chatIdArg]: id, timeoutSeconds: left }));
+      try { r = this.read(await this.call(m.chatTool, { [m.chatIdArg]: id, timeoutSeconds: left })); } catch (e) {
+        if (!noReply || !NO_REPLY.test(e?.message || '')) throw e;
+        continue;
+      }
+      // The chat's latest reply may still be the one BEFORE our message: running it again would repeat its calls.
+      if (noReply && r.status === 'ok' && (!squash(r.text) || squash(r.text).startsWith(squash(lastReply) || '\0'))) r.status = 'pending';
       id = r.chatId || id;
       url = r.chatUrl || url;
     }

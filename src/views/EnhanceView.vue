@@ -466,9 +466,14 @@ const versionsBy = computed(() => {
 });
 const versionCount = computed(() => results.value.length);
 let resultsTimer: ReturnType<typeof setTimeout> | null = null;
+let resultsError = '';
 async function loadResults() {
   if (!folder.value) return;
-  try { results.value = await window.pebble.enhanceResults(folder.value); } catch { results.value = []; }
+  try { results.value = await window.pebble.enhanceResults(folder.value); resultsError = ''; } catch (e) {
+    results.value = [];
+    const m = errText(e); // e.g. a damaged version list: say so once, not on every scan
+    if (m !== resultsError) { resultsError = m; app.toast(`Could not list the AI versions: ${m}`, 'error', 9000); }
+  }
 }
 /** Debounced: many progress events → one folder scan. */
 function scheduleResults(ms = 400) { if (resultsTimer) clearTimeout(resultsTimer); resultsTimer = setTimeout(() => { resultsTimer = null; void loadResults(); }, ms); }

@@ -138,6 +138,8 @@ export type PageTurnSpeed = 'slow' | 'normal' | 'fast';
 
 export interface AlbumMeta {
   name: string;
+  /** Earlier names (oldest first) and when each ended: AI versions made / decided under them still count. */
+  formerNames?: { name: string; until: string }[];
   createdAt: string;
   updatedAt: string;
   sourceFolder: string;

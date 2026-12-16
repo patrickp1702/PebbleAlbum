@@ -52,8 +52,8 @@ In the app: **open a project → top bar → 🤖 Connect AI**. That panel gives
 - **AI Enhance in one step:** `enhance_photo` (photo + prompt → picture with the
   original faces put back, saved as a candidate) and `enhance_decide` (accept / reject /
   original) — `enhance/enhancePhoto.mjs`. A candidate never shows in the album until it
-  is accepted (sidecar `state`, see `enhance/aiFiles.mjs`).
-  Test: `node mcp/enhance/enhancePhoto.test.mjs <album-with-a-group-photo.pebble>`.
+  is accepted there (sidecar `review` / `states`, per album — see `enhance/aiFiles.mjs`).
+  Tests: `node mcp/enhance/aiFiles.test.mjs` (fast) and `node mcp/enhance/enhancePhoto.test.mjs <album-with-a-group-photo.pebble>`.
 - **AI Enhance queue loop (studio's external agent):** `enhance_provider_status`,
   `enhance_get_queue`, `enhance_set_settings`, `enhance_set_queue`,
   `enhance_set_status`, `enhance_generate`, `enhance_compare_faces`,

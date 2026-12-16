@@ -142,6 +142,11 @@ assert.equal(await r4.done, 'stopped');
 assert.ok(t4.aborted);
 assert.ok(c4.ev.some((e) => e.type === 'state' && e.state === 'stopping'));
 assert.ok(c4.ev.some((e) => e.type === 'entry' && e.entry.kind === 'info' && /Stopped by you/.test(e.entry.text)));
+{
+  const after = fakeTransport(() => '{"done":true,"summary":"after stop"}');
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'go on', settings, pebbleServer, transport: after })).done, 'done');
+  assert.equal(after.sent[0].lastReply, null, 'the stopped message may still be answered in the chat');
+}
 console.log('ok - Stop aborts the model call → stopped');
 
 // ── 4. round limit + three bad replies ──
@@ -195,6 +200,27 @@ assert.deepEqual(agentBusy(), { running: false });
 const r10 = await startRun({ home, projectPath: album2, text: 'now free', settings, pebbleServer, transport: fakeTransport(() => '{"done":true,"summary":"ok"}') });
 assert.equal(await r10.done, 'done');
 console.log(`ok - one run per chat model across albums, live running flag, Stop killed a hung tool call in ${took} ms`);
+
+// ── 4c. undo is told to the model once; a chat of an older protocol is not continued ──
+{
+  const edit = fakeTransport((_m, _i, n) => (n ? '{"done":true,"summary":"ok"}' : '{"calls":[{"id":"a","tool":"add_text","args":{"page":0,"content":"Undo me"}}]}'));
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'add', settings, pebbleServer, transport: edit })).done, 'done');
+  assert.equal((await undoLastRun(home, album)).ok, true);
+  const told = fakeTransport((msg) => { assert.match(msg, /^\(Pebble album agent/); assert.match(msg, /The user undid your last run: the album is back to how it was before it\. Re-read it before you continue\./); return '{"done":true,"summary":"ok"}'; });
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'next', settings, pebbleServer, transport: told })).done, 'done');
+  const once = fakeTransport((msg) => { assert.doesNotMatch(msg, /undid your last run/); return '{"done":true,"summary":"ok"}'; });
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'next', settings, pebbleServer, transport: once })).done, 'done');
+  assert.equal(once.sent[0].lastReply, '{"done":true,"summary":"ok"}');
+  const old = await readHistory(home, album); delete old.protocol; await writeHistory(home, old); // as an older Pebble left it
+  const fresh = fakeTransport((msg) => { assert.match(msg, /^You are the Pebble album agent/); return '{"done":true,"summary":"ok"}'; });
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'hi', settings, pebbleServer, transport: fresh })).done, 'done');
+  assert.equal(fresh.sent[0].chatId, '');
+  const infos = (await readHistory(home, album)).entries.filter((e) => e.kind === 'info').map((e) => e.text);
+  assert.equal(infos.at(-1), 'New chat started (the agent has new tools).');
+  const same = fakeTransport((msg) => { assert.match(msg, /^\(Pebble album agent/); return '{"done":true,"summary":"ok"}'; });
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'hi', settings, pebbleServer, transport: same })).done, 'done');
+  console.log('ok - undo is told once; an older protocol version starts a new chat, the same one continues');
+}
 
 // ── 5. new chat, crash recovery, a different chat model ──
 const h5 = await newChat(home, album);

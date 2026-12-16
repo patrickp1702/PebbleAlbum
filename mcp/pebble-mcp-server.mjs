@@ -3005,6 +3005,10 @@ tool('set_theme', 'Change the album theme (affects default colours, fonts, page 
 tool('update_album', 'Update album metadata: name, coverTitle, coverSubtitle, coverDate, pageBackgroundColor. Slideshow: slideshowInterval (default seconds per page, 1–60), pageTurnStyle (curl|slide|push|fade|zoom|flip_up|hard), pageTurnSpeed (slow|normal|fast), slideshowMusic (ordered array of music-library paths from list_music; loops when shorter than the show; [] = silent).',
   schema({ ...projProp, name: S.str, coverTitle: S.str, coverSubtitle: S.str, coverDate: S.str, pageBackgroundColor: S.str, slideshowInterval: S.num, pageTurnStyle: S.str, pageTurnSpeed: S.str, slideshowMusic: { type: 'array', items: { type: 'string' }, description: 'Ordered playlist of music-library paths (see list_music).' } }, ['project']),
   async (a) => edit(a.project, (proj) => {
+    // Renamed: AI versions and decisions are kept by album name — remember the old one (aiFiles.mjs reviewOf).
+    if (typeof a.name === 'string' && a.name !== proj.meta.name && proj.meta.name) {
+      proj.meta.formerNames = [...(proj.meta.formerNames || []), { name: proj.meta.name, until: new Date().toISOString() }].slice(-20);
+    }
     for (const k of ['name', 'coverTitle', 'coverSubtitle', 'coverDate', 'pageBackgroundColor']) if (a[k] !== undefined) proj.meta[k] = a[k];
     if (a.slideshowInterval !== undefined) proj.meta.slideshowInterval = clamp(a.slideshowInterval, 1, 60);
     if (a.pageTurnStyle !== undefined) {

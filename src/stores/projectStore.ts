@@ -15,7 +15,7 @@ import { resolveTheme } from '@/engine/themeEngine';
 import { injectThemeVars } from '@/engine/themeEngine';
 import { generateAlbum, type GeneratorConfig } from '@/engine/albumGenerator';
 import { facingPageIndex } from '@/engine/spreads';
-import { syncAiVersions, versionsByPhoto, isResultPath, isMergedFile } from '@/engine/aiVersions';
+import { syncAiVersions, versionsByPhoto, isResultPath, isMergedFile, madeFor } from '@/engine/aiVersions';
 import type { EnhanceResultFile } from '@shared/ipc.types';
 import { useAppStore } from '@/stores/appStore';
 
@@ -73,6 +73,8 @@ export const useProjectStore = defineStore('project', () => {
   /** Original photo → its versions. */
   const aiVersionsBy = computed(() => versionsByPhoto(
     images.value.map((r) => r.relativePath).filter((r) => !isResultPath(r)), aiResults.value));
+  /** Why the AI versions can't be listed ('' = fine), e.g. a damaged list file. The album keeps what it shows. */
+  const aiResultsError = ref('');
   let aiScanFor = '';
   /**
    * Apply a result-folder listing to the open album (merge, follow, validate).
@@ -92,7 +94,14 @@ export const useProjectStore = defineStore('project', () => {
     if (!p || !folder || p.meta.autoSave === false) return false;
     const scan = aiScanFor = `${savePath.value ?? ''}|${folder}`;
     let results: EnhanceResultFile[];
-    try { results = await window.pebble.enhanceResults(folder); } catch { return false; }
+    try { results = await window.pebble.enhanceResults(folder); } catch (e) {
+      if (project.value === p && aiScanFor === scan) {
+        const m = (e as Error)?.message ?? '';
+        aiResultsError.value = /is damaged/.test(m) ? m.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : ''; // (an offline folder is reported elsewhere)
+      }
+      return false;
+    }
+    aiResultsError.value = '';
     if (project.value !== p || aiScanFor !== scan) return false; // another album opened meanwhile
     const changed = applyAiResults(results);
     return (await addMergedPhotos(p, folder, results, scan)) || changed;
@@ -103,7 +112,7 @@ export const useProjectStore = defineStore('project', () => {
    */
   async function addMergedPhotos(p: PebbleProject, folder: string, results: EnhanceResultFile[], scan: string): Promise<boolean> {
     const known = new Set(p.imageRegistry.map((r) => r.relativePath));
-    const missing = results.filter((f) => isMergedFile(f.relativePath) && f.album === p.meta.name && !known.has(f.relativePath)).map((f) => f.relativePath);
+    const missing = results.filter((f) => isMergedFile(f.relativePath) && madeFor(f, p.meta) && !known.has(f.relativePath)).map((f) => f.relativePath);
     if (!missing.length) return false;
     let recs: ImageRecord[];
     try { recs = await window.pebble.enhanceRecords(folder, missing); } catch { return false; }
@@ -116,7 +125,7 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function setProject(p: PebbleProject, path: string | null): void {
-    aiResults.value = [];
+    aiResults.value = []; aiResultsError.value = '';
     // ⚠ Drop any autosave armed for the PREVIOUS project. Otherwise an album
     // edited <2s before Collage/Pixart swaps in its in-memory project would
     // fire save() on THAT project (no save path) and write a stray .pebble.
@@ -341,7 +350,7 @@ export const useProjectStore = defineStore('project', () => {
     meta, pages, images, theme, unusedImages,
     setProject, initProject, syncUsage, markDirty, save, regenerate,
     getPage, findImage, mirrorSpan, addPage, deletePage, duplicatePage, reorderPage,
-    aiResults, aiVersionsBy, applyAiResults, refreshAiVersions,
+    aiResults, aiResultsError, aiVersionsBy, applyAiResults, refreshAiVersions,
     autosaveSuspended, suspendAutosave, resumeAutosave, reloadFromDisk,
   };
 });

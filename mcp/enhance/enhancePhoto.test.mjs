@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { StdioMcpClient } from './mcpClient.mjs';
 import { detectFaces } from './face.mjs';
-import { autoFor, preferredVersion, readSidecar } from './aiFiles.mjs';
+import { readSidecar, reviewOf } from './aiFiles.mjs';
 import { startRun, stopRun, undoLastRun } from '../agent/runner.mjs';
 import { normaliseSettings } from '../agent/settings.mjs';
 
@@ -93,7 +93,8 @@ async function shown(filename) {
 }
 /** …and what the saved file itself says. */
 const saved = (filename) => read().pages.flatMap((p) => p.images).filter((i) => i.filename === filename).map((i) => i.version || null);
-const stateOf = async (rel) => (await readSidecar(path.join(photos, path.dirname(rel)))).files[path.basename(rel)]?.state;
+const entryOf = async (rel) => (await readSidecar(path.join(photos, path.dirname(rel)))).files[path.basename(rel)] || {};
+const stateOf = async (rel) => reviewOf(await entryOf(rel), { name: NAME })?.state;
 
 try {
   // get_page must tell us the version (else `shown` proves nothing): checked after the first accept.
@@ -129,6 +130,19 @@ try {
   assert.deepEqual(await shown('pair.jpg'), [p1.json.file, p1.json.file]); assert.deepEqual(saved('pair.jpg'), [p1.json.file, p1.json.file]);
   assert.ok(!read().pages.some((p) => p.images.some((i) => i.versionPinned)), 'accept does not pin');
   ok('accept → shown on every page, saved, not pinned');
+
+  // ── a second album on the same photo folder; rename ──
+  const second = path.join(home, 'second.pebble');
+  { const p = read(); p.meta.name = 'Second'; for (const im of p.pages.flatMap((x) => x.images)) delete im.version; fs.writeFileSync(second, JSON.stringify(p)); }
+  const inSecond = async () => (await call('get_page', { project: second, page: 0 })).json.images.find((i) => i.filename === 'pair.jpg').version || null;
+  assert.equal(await inSecond(), null, 'accepted in one album only');
+  await call('enhance_decide', { project: second, filename: 'pair.jpg', version: 'edit01', decision: 'reject' });
+  assert.deepEqual(await shown('pair.jpg'), [p1.json.file, p1.json.file]);
+  await call('enhance_decide', { project: second, filename: 'pair.jpg', version: 'edit01', decision: 'accept' });
+  assert.equal(await inSecond(), p1.json.file);
+  assert.equal((await call('update_album', { project: second, name: 'Renamed' })).error, null);
+  assert.equal(await inSecond(), p1.json.file, 'still accepted after the rename');
+  ok('two albums on one folder decide separately; a renamed album keeps its decisions');
 
   // ── the generated picture itself (no face restore) wins once accepted, though an edit exists ──
   const p2 = await call('enhance_photo', { filename: 'pair.jpg', prompt: 'Evening light.', restoreFaces: false });
@@ -167,7 +181,7 @@ try {
   assert.equal(cmp.images.length, 1); assert.equal(cmp.json.version, 'edit01');
   const g = await call('enhance_generate', { filename: 'pair.jpg', prompt: 'Queue loop.' });
   assert.equal(g.error, null, g.error);
-  assert.deepEqual(await shown('pair.jpg'), [g.json.path, g.json.path], 'no state = today\'s behaviour: a newer studio result shows');
+  assert.deepEqual(await shown('pair.jpg'), [p1.json.file, p1.json.file], 'a newer raw studio picture does not replace an accepted version');
   const comp = await call('enhance_composite', { filename: 'pair.jpg' });
   assert.equal(comp.error, null, `enhance_composite: ${comp.error}`); assert.equal(comp.json.ok, true); assert.equal(comp.json.shownInPlacements, 2);
   assert.deepEqual(await shown('pair.jpg'), [comp.json.path, comp.json.path]);
@@ -197,11 +211,22 @@ try {
   assert.ok(Math.min(...inFace) > outside * 2, `faces ${inFace.map((x) => x.toFixed(1))} vs outside ${outside.toFixed(1)}`);
   ok(`group: ${gr.json.faces.restored} of ${all.faces.length} faces put back (${Math.round((Date.now() - t) / 1000)} s)`);
 
-  // ── refine: without a chat → from the original with both prompts; with one → the same chat ──
+  // ── refine: without a chat → that version's picture is the input of a new one; with one → the same chat ──
   const r0 = await call('enhance_photo', { filename: 'pair.jpg', prompt: 'Less blue.', refine: 'edit01' });
-  assert.match(r0.json.refined, /cannot continue/);
+  assert.match(r0.json.refined, /edit01 \(its picture was sent as the input of a new one\)/);
   assert.match((await readSidecar(path.join(photos, 'ai-edited'))).files[path.basename(r0.json.file)].prompt, /soft church background\.\n\nCorrection: Less blue\./);
   provider(mcpProvider);
+  const m0 = await call('enhance_photo', { filename: 'pair.jpg', prompt: 'Softer.', refine: r0.json.version });
+  assert.equal(m0.error, null, m0.error);
+  const c0 = connectorCalls()[0]; assert.equal(c0.image, true); assert.equal(c0.chatId, null); assert.ok(c0.prompt.startsWith('Softer.') && !/church|Less blue/.test(c0.prompt), 'only the correction');
+  {
+    const small = (x) => sharp(x).rotate().resize(64, 64, { fit: 'fill' }).removeAlpha().raw().toBuffer();
+    const sentPic = await small(Buffer.from(fs.readFileSync(path.join(work, fs.readdirSync(work).find((n) => n.startsWith('chat-'))), 'utf-8'), 'base64'));
+    const far = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
+    const toVersion = far(sentPic, await small(path.join(photos, r0.json.file))); const toOriginal = far(sentPic, await small(path.join(photos, 'pair.jpg')));
+    assert.ok(toVersion < 2 && toOriginal > toVersion * 3, `sent the version, not the original (${toVersion.toFixed(1)} vs ${toOriginal.toFixed(1)})`);
+  }
+  fs.rmSync(callsLog);
   const m1 = await call('enhance_photo', { filename: 'pair.jpg', prompt: 'A garden.' });
   assert.equal(m1.error, null, m1.error);
   const m2 = await call('enhance_photo', { filename: 'pair.jpg', prompt: 'Fewer flowers.', refine: m1.json.version });
@@ -213,16 +238,16 @@ try {
   assert.equal(c[0].chatId, null); assert.ok(c[1].chatId); assert.equal(c[2].chatId, c[1].chatId);
   assert.ok(c[1].prompt.startsWith('Fewer flowers.'));
   assert.match((await call('enhance_photo', { filename: 'pair.jpg', prompt: 'x', refine: 'edit77' })).error, /has no AI version "edit77"/);
-  ok('refine continues the version\'s image chat (or starts again from the original when it can\'t)');
+  ok('refine continues the version\'s image chat, else sends that version\'s picture with the correction');
   server.close(); server = null;
 
   // ── the agent: cap, off, undo, stop ──
   const settings = (max) => normaliseSettings({ transport: 'mcp', mcp: { server: 'x', chatTool: 'F__chat' }, maxEnhancePerRun: max });
-  const agent = (replies, max, onEvent = () => {}) => {
+  const agent = (replies, max, onEvent = () => {}, supportsImages = true) => {
     const sent = [];
     return startRun({
       home, projectPath: album, text: 'go', settings: settings(max), pebbleServer: launch, emit: onEvent,
-      transport: { supportsImages: true, async send(req) { sent.push(req); const r = replies[sent.length - 1]; return { text: JSON.stringify(typeof r === 'function' ? r(req) : r), chatId: `c${max}`, chatUrl: '' }; }, abort() {}, close() {} },
+      transport: { supportsImages, async send(req) { sent.push(req); const r = replies[sent.length - 1]; return { text: JSON.stringify(typeof r === 'function' ? r(req) : r), chatId: `c${max}`, chatUrl: '' }; }, abort() {}, close() {} },
     }).then((r) => ({ ...r, sent }));
   };
   const photo = (prompt = 'Nice light.', filename = 'sky.jpg') => ({ id: `p${Math.random()}`, tool: 'enhance_photo', args: { filename, prompt } });
@@ -263,6 +288,23 @@ try {
   server.close(); server = null;
   ok('undo puts the decisions back (accept → hidden again, original → shown again), files kept');
 
+  // ── accept only what the model has seen ──
+  const decide = (version, id = 'd') => ({ id, tool: 'enhance_decide', args: { filename: 'sky.jpg', version, decision: 'accept' } });
+  const next = `ai${String(1 + Math.max(...fs.readdirSync(path.join(photos, 'ai-generated')).map((f) => Number(/^sky__ai(\d+)/.exec(f)?.[1] || 0)))).padStart(2, '0')}`;
+  const was = saved('sky.jpg')[0];
+  const rs = await agent([
+    { calls: [{ ...photo(), id: 'm' }, decide(next, 'd1')] }, // made and accepted in one reply
+    (req) => { assert.match(req.text, /\[d1\] enhance_decide → error\nError: Look at the preview first; decide in your next reply/); assert.equal(saved('sky.jpg')[0], was); return { calls: [decide(next, 'd2')] }; },
+    (req) => { assert.match(req.text, /\[d2\] enhance_decide → ok/); return { calls: [decide('ai01', 'd3'), { id: 'v', tool: 'enhance_view', args: { filename: 'sky.jpg', version: 'ai01' } }, { id: 'ps', tool: 'enhance_provider_status', args: {} }] }; },
+    (req) => { assert.match(req.text, /\[d3\] enhance_decide → error/); assert.match(req.text, /\[v\] enhance_view → ok/); assert.doesNotMatch(req.text, /keyHint/); return { calls: [decide('ai01', 'd4')] }; },
+    (req) => { assert.match(req.text, /\[d4\] enhance_decide → ok/); return { done: true, summary: 'ok' }; },
+  ], 5);
+  assert.equal(await rs.done, 'done');
+  assert.equal(saved('sky.jpg')[0], 'ai-generated/sky__ai01.png');
+  const blind = await agent([{ calls: [decide(next)] }, (req) => { assert.match(req.text, /you cannot see pictures in this chat/); return { done: true, summary: 'ok' }; }], 5, () => {}, false);
+  assert.equal(await blind.done, 'done');
+  ok('accept: refused in the same reply and unseen; allowed after the preview (or enhance_view) was answered; never by a text-only model');
+
   const r3 = await agent([{ calls: [photo()] }, (req) => { assert.match(req.text, /turned off for the album agent/); return { done: true, summary: 'ok' }; }], 0);
   assert.equal(await r3.done, 'done'); assert.doesNotMatch(r3.sent[0].text, /\nenhance_photo\(/);
   provider(null);
@@ -286,19 +328,6 @@ try {
   assert.equal(fs.readFileSync(album, 'utf-8'), beforeStop); assert.equal(fs.readdirSync(path.join(photos, 'ai-generated')).length, filesBefore);
   ok(`Stop during a generation: run over in ${took} ms, connector gone after ${gone} ms (it ignores SIGTERM), album untouched`);
 
-  // ── the app's twin of the rules (src/engine/aiVersions.ts) gives the same answers ──
-  const { transform } = await import('esbuild');
-  const ts = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'engine', 'aiVersions.ts'), 'utf-8');
-  const js = path.join(work, 'aiVersions.mjs'); fs.writeFileSync(js, (await transform(ts, { loader: 'ts', format: 'esm' })).code);
-  const twin = await import(js);
-  const pick = (a) => a[Math.floor(Math.random() * a.length)]; const iso = () => new Date(1.7e12 + Math.floor(Math.random() * 20) * 1000).toISOString();
-  for (let i = 0; i < 3000; i += 1) {
-    const list = Array.from({ length: Math.floor(Math.random() * 6) }, (_, j) => ({ kind: pick(['ai', 'edit']), n: j + 1, relativePath: `f${j}`, createdAt: pick([undefined, iso()]), mtimeMs: 1.7e12 + j, album: pick([undefined, 'A', 'B']), ...pick([{}, {}, { state: pick(['candidate', 'accepted', 'rejected']), stateAlbum: pick([undefined, 'A', 'B']), decidedAt: pick([undefined, iso()]) }]) }));
-    assert.deepEqual(twin.autoFor(list, 'A'), autoFor(list, 'A'));
-    const v = preferredVersion(autoFor(list, 'A')); assert.deepEqual(twin.preferredVersion(twin.autoFor(list, 'A')), v);
-    if (v) assert.ok(!(v.stateAlbum !== 'B' && ['candidate', 'rejected'].includes(v.state)));
-  }
-  ok('src/engine/aiVersions.ts applies the same rules');
   console.log(`\nenhance_photo tests passed${process.env.KEEP ? ` — kept ${work}` : ''}`);
 } finally {
   server?.close();
