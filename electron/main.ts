@@ -17,6 +17,7 @@ import { registerFilesIpc } from './ipc/files.ipc';
 import { registerCutoutIpc } from './ipc/cutout.ipc';
 import { registerOverlaysIpc } from './ipc/overlays.ipc';
 import { registerMusicIpc } from './ipc/music.ipc';
+import { registerYouTubeAudioIpc } from './ipc/youtubeAudio.ipc';
 import { registerFolderDupIpc } from './ipc/folderdup.ipc';
 import { registerEnhanceIpc } from './ipc/enhance.ipc';
 import { registerEnhanceJobIpc } from './ipc/enhanceJobs';
@@ -163,6 +164,7 @@ app.whenReady().then(() => {
   registerCutoutIpc();
   registerOverlaysIpc();
   registerMusicIpc();
+  registerYouTubeAudioIpc();
   registerFolderDupIpc();
   registerEnhanceIpc();
   registerEnhanceJobIpc();

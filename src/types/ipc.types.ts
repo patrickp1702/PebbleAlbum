@@ -249,6 +249,14 @@ export interface PebbleApi extends AgentApi {
   readMusicBase64: (path: string) => Promise<string>;
   /** Save a recorded slideshow video via a Save dialog. Returns path or null. */
   saveVideo: (data: ArrayBuffer, defaultName: string) => Promise<string | null>;
+  /** Look for the user's yt-dlp (PATH, /opt/homebrew/bin, /usr/local/bin, ~/.local/bin). */
+  ytDlpStatus: () => Promise<YtDlpStatus>;
+  /** Fetch one YouTube video's audio into the music library (validated in main). */
+  youtubeAudioDownload: (url: string) => Promise<YouTubeAudioResult>;
+  /** Stop the running download and remove its partial files. */
+  youtubeAudioCancel: () => Promise<void>;
+  /** Progress of the running download; returns an unsubscribe. */
+  onYoutubeAudioProgress: (cb: (p: YouTubeAudioProgress) => void) => () => void;
 
   // Duplicate Folder Finder
   /** Full scan (or cache-resume) + analysis of the given roots. */
@@ -511,7 +519,34 @@ export interface EnhanceJobState {
 }
 
 /** A slideshow music track (bundled default or user library). */
-export interface MusicTrack { path: string; name: string; source: 'bundled' | 'library' }
+export interface MusicTrack {
+  path: string; name: string; source: 'bundled' | 'library';
+  /** Library tracks fetched from a YouTube link (music-sources.json sidecar). */
+  origin?: 'youtube'; sourceUrl?: string;
+}
+
+/** Is the user's yt-dlp installed? (Pebble never installs or downloads it.) */
+export interface YtDlpStatus {
+  found: boolean;
+  path?: string;
+  version?: string;
+  /** Version is old enough that YouTube downloads may fail. */
+  outdated?: boolean;
+  installCommand: string;
+  upgradeCommand: string;
+}
+export interface YouTubeAudioProgress {
+  phase: 'starting' | 'download' | 'convert' | 'saving';
+  /** 0–100 while downloading; null when unknown. */
+  percent: number | null;
+  title?: string;
+}
+export type YouTubeAudioErrorCode =
+  | 'invalid-url' | 'not-installed' | 'busy' | 'unavailable' | 'private' | 'age-restricted'
+  | 'network' | 'too-long' | 'too-big' | 'outdated' | 'timeout' | 'cancelled' | 'failed';
+export type YouTubeAudioResult =
+  | { ok: true; track: MusicTrack; title: string }
+  | { ok: false; code: YouTubeAudioErrorCode; error: string };
 
 // ---- Duplicate Folder Finder (quick tool) ----------------------------------
 

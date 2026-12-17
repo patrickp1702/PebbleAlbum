@@ -5,6 +5,7 @@
  *  • music:list — bundled tracks (assets/music, generated originals) + the
  *    user's library (~/PebbleAlbum/music).
  *  • music:add — copy user-chosen audio files into the library (file dialog).
+ *    (YouTube links: youtubeAudio.ipc.ts; music-sources.json records their source.)
  *  • music:readBase64 — read a track as a data URL for WebAudio playback
  *    (reads are confined to the two music folders).
  *  • video:save — write the recorded slideshow video via a Save dialog.
@@ -14,6 +15,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import ffmpegStatic from 'ffmpeg-static';
+import { libraryDir } from '../libraryDir';
+import type { MusicTrack } from '../../src/types/ipc.types';
 
 const AUDIO_EXT = new Set(['.mp3', '.m4a', '.aac', '.wav', '.ogg', '.flac']);
 const AUDIO_MIME: Record<string, string> = {
@@ -27,11 +30,35 @@ function bundledMusicDir(): string {
   const packaged = path.join(process.resourcesPath ?? '', 'assets', 'music');
   return app.isPackaged ? packaged : dev;
 }
-function userMusicDir(): string {
-  return path.join(app.getPath('home'), 'PebbleAlbum', 'music');
+/** ~/PebbleAlbum/music (PEBBLE_LIBRARY_DIR moves it for tests; see libraryDir.ts). */
+export function userMusicDir(): string {
+  return path.join(libraryDir(), 'music');
 }
 
-export interface MusicTrack { path: string; name: string; source: 'bundled' | 'library' }
+export type { MusicTrack };
+
+/** Sidecar in the music folder: where a library track came from (file name → source). */
+export const MUSIC_SOURCES_FILE = 'music-sources.json';
+export interface MusicSource { source: 'youtube'; url: string; videoId: string; title: string; addedAt: string }
+
+export async function readMusicSources(): Promise<Record<string, MusicSource>> {
+  try {
+    const j = JSON.parse(await fs.readFile(path.join(userMusicDir(), MUSIC_SOURCES_FILE), 'utf8'));
+    return j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, MusicSource> : {};
+  } catch { return {}; }
+}
+
+/** Record one track's source (atomic write: temp file + rename). */
+export async function writeMusicSource(fileName: string, src: MusicSource | null): Promise<void> {
+  const all = await readMusicSources();
+  if (src) all[fileName] = src;
+  else if (fileName in all) delete all[fileName];
+  else return;
+  const file = path.join(userMusicDir(), MUSIC_SOURCES_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(all, null, 2));
+  await fs.rename(tmp, file);
+}
 
 async function listDir(dir: string, source: MusicTrack['source']): Promise<MusicTrack[]> {
   let files: string[] = [];
@@ -43,7 +70,13 @@ async function listDir(dir: string, source: MusicTrack['source']): Promise<Music
 }
 
 export async function listMusic(): Promise<MusicTrack[]> {
-  return [...await listDir(bundledMusicDir(), 'bundled'), ...await listDir(userMusicDir(), 'library')];
+  const lib = await listDir(userMusicDir(), 'library');
+  const sources = await readMusicSources();
+  for (const t of lib) {
+    const src = sources[path.basename(t.path)];
+    if (src?.source === 'youtube') { t.origin = 'youtube'; t.sourceUrl = src.url; if (src.title) t.name = src.title; }
+  }
+  return [...await listDir(bundledMusicDir(), 'bundled'), ...lib];
 }
 
 /** Copy user-picked audio files into ~/PebbleAlbum/music. Returns new tracks. */
@@ -64,6 +97,9 @@ export async function addMusic(): Promise<MusicTrack[]> {
     while (await fs.access(dest).then(() => true, () => false)) { dest = path.join(dir, `${stem}_${i}${ext}`); i += 1; }
     // eslint-disable-next-line no-await-in-loop
     await fs.copyFile(src, dest);
+    // A same-named file fetched from YouTube earlier (since deleted) must not keep its label.
+    // eslint-disable-next-line no-await-in-loop
+    await writeMusicSource(path.basename(dest), null).catch(() => {});
     added.push({ path: dest, name: path.basename(dest, ext).replace(/_/g, ' '), source: 'library' });
   }
   return added;
@@ -81,7 +117,7 @@ export async function readMusicBase64(p: string): Promise<string> {
 }
 
 /** Resolve the bundled ffmpeg binary path (works in dev and packaged app). */
-function ffmpegPath(): string | null {
+export function ffmpegPath(): string | null {
   if (!ffmpegStatic) return null;
   // In a packaged app the binary is unpacked from asar.
   return app.isPackaged ? ffmpegStatic.replace('app.asar', 'app.asar.unpacked') : ffmpegStatic;

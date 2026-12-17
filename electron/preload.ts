@@ -130,6 +130,14 @@ const api: PebbleApi = {
   addMusic: () => ipcRenderer.invoke('music:add'),
   readMusicBase64: (p) => ipcRenderer.invoke('music:readBase64', p),
   saveVideo: (data, defaultName) => ipcRenderer.invoke('video:save', data, defaultName),
+  ytDlpStatus: () => ipcRenderer.invoke('youtube:status'),
+  youtubeAudioDownload: (url) => ipcRenderer.invoke('youtube:download', url),
+  youtubeAudioCancel: () => ipcRenderer.invoke('youtube:cancel'),
+  onYoutubeAudioProgress: (cb) => {
+    const h = (_e: unknown, p: Parameters<typeof cb>[0]) => cb(p);
+    ipcRenderer.on('youtube:progress', h);
+    return () => { ipcRenderer.removeListener('youtube:progress', h); };
+  },
 
   // Duplicate Folder Finder
   dupScan: (roots, opts) => ipcRenderer.invoke('folderdup:scan', roots, opts),

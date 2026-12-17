@@ -28,6 +28,7 @@ import PageStrip from '@/components/editor/PageStrip.vue';
 import PropertiesPanel from '@/components/editor/PropertiesPanel.vue';
 import TextPropertiesPanel from '@/components/editor/TextPropertiesPanel.vue';
 import ThemePanel from '@/components/editor/ThemePanel.vue';
+import YouTubeAudioModal from '@/components/editor/YouTubeAudioModal.vue';
 import ImageStrip from '@/components/editor/ImageStrip.vue';
 import PagePanel from '@/components/editor/PagePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -137,6 +138,11 @@ function toggleTrack(p: string) {
   if (i >= 0) cur.splice(i, 1); else cur.push(p);
   project.meta.slideshowMusic = cur;
   project.markDirty();
+}
+/** "From YouTube link…": the user's yt-dlp fetches one video's audio into the library. */
+const showYouTube = ref(false);
+function useYouTubeTrack(t: MusicTrack) {
+  if (!selectedMusic.value.includes(t.path)) toggleTrack(t.path);
 }
 async function addMusicFiles() {
   try {
@@ -665,18 +671,22 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
           </div>
           <div class="p-4 space-y-2 overflow-auto">
             <p class="pa-hint">Pick one or more tracks — they play in order and loop back to the first when the show is longer than the music. Plays with Play and in the exported video.</p>
-            <div v-if="!musicTracks.length" class="text-xs text-pebble-text-dim py-2">No tracks found. Add music from your computer below.</div>
+            <div v-if="!musicTracks.length" class="text-xs text-pebble-text-dim py-2">No tracks found. Add music from your computer or a YouTube link below.</div>
             <button v-for="t in musicTracks" :key="t.path" type="button" @click="toggleTrack(t.path)" :aria-pressed="selectedMusic.includes(t.path)"
                     :class="['pa-tile w-full flex items-center gap-2 px-2 h-9 text-left text-sm', selectedMusic.includes(t.path) ? 'is-active' : '']">
               <span class="w-5 h-5 grid place-items-center rounded text-2xs font-semibold tabular-nums"
                     :class="selectedMusic.includes(t.path) ? 'bg-pebble-accent text-pebble-on-accent' : 'border border-pebble-border-strong'">{{ selectedMusic.indexOf(t.path) >= 0 ? selectedMusic.indexOf(t.path) + 1 : '' }}</span>
               <span class="flex-1 truncate">{{ t.name }}</span>
-              <span class="text-2xs text-pebble-text-dim">{{ t.source === 'bundled' ? 'Built-in' : 'My library' }}</span>
+              <span class="text-2xs text-pebble-text-dim" :title="t.sourceUrl">{{ t.source === 'bundled' ? 'Built-in' : t.origin === 'youtube' ? 'From YouTube' : 'My library' }}</span>
             </button>
-            <AppButton size="md" variant="secondary" icon="plus" block @click="addMusicFiles">Add music from computer…</AppButton>
+            <div class="flex gap-2">
+              <AppButton size="md" variant="secondary" icon="plus" class="flex-1 min-w-0" title="Add music from your computer" @click="addMusicFiles">From computer…</AppButton>
+              <AppButton size="md" variant="secondary" icon="link" class="flex-1 min-w-0" title="Add audio from a YouTube link" @click="showYouTube = true">From YouTube link…</AppButton>
+            </div>
           </div>
         </div>
       </div>
+      <YouTubeAudioModal v-model:open="showYouTube" @added="loadMusicList()" @use="useYouTubeTrack" />
 
       <!-- Recording overlay: status on a surface card so it reads over any page -->
       <div v-if="recording" class="absolute inset-0 z-[86] bg-black/75 flex items-center justify-center p-6">
