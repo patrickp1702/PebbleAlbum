@@ -58,12 +58,17 @@ const CURL_VERT = `
     }
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }`;
+// ⚠ A ShaderMaterial gets no automatic output colour conversion. The page texture is
+// sRGB (decoded to linear when sampled) and uBack is a linear THREE.Color, so without
+// <colorspace_fragment> the turning page was drawn in LINEAR values — visibly darker
+// and duller than the same page at rest (MeshBasicMaterial converts back to sRGB).
 const CURL_FRAG = `
   uniform sampler2D uTex; uniform vec3 uBack;
   varying vec2 vUv;
   void main() {
     if (gl_FrontFacing) gl_FragColor = texture2D(uTex, vUv);
     else gl_FragColor = vec4(uBack, 1.0);
+    #include <colorspace_fragment>
   }`;
 
 async function makeTexture(index: number): Promise<THREE.Texture | null> {
