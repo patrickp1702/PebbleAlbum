@@ -18,6 +18,13 @@ import { facingPageIndex } from '@/engine/spreads';
 import { syncAiVersions, versionsByPhoto, isResultPath, isMergedFile, madeFor } from '@/engine/aiVersions';
 import type { EnhanceResultFile } from '@shared/ipc.types';
 import { useAppStore } from '@/stores/appStore';
+// Video pages (add-on, src/types/video.types.ts): kept in their own block below.
+import { useHistoryStore } from '@/stores/historyStore';
+import type { AlbumAudioClip, PageVideo, VideoCut } from '@shared/video.types';
+import {
+  VIDEO_LAYOUT_ID, isVideoPage, canBecomeVideoPage, applyClipPatch, placeNewClip, splitClip, normalizeClip, storedCuts, sanitizeCuts, storeLook,
+} from '@/engine/videoPages';
+import { migrateV1PageAudio, showSlots, showTotal } from '@/engine/showClock';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -130,11 +137,15 @@ export const useProjectStore = defineStore('project', () => {
     // edited <2s before Collage/Pixart swaps in its in-memory project would
     // fire save() on THAT project (no save path) and write a stray .pebble.
     if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+    const cleaned = cleanVideoPages(p); // video pages hold no photos / decorations
+    const migrated = migrateV1PageAudio(p); // v1 page audio clips → the album audio timeline
     project.value = p;
     savePath.value = path;
     dirty.value = false;
     saveState.value = 'idle';
     if (p.meta) injectThemeVars(resolveTheme(p.meta));
+    if (cleaned) { syncUsage(p); markDirty(); }
+    else if (migrated) markDirty();
   }
 
   /** Create a fresh project shell from generated pages + scanned images. */
@@ -240,11 +251,13 @@ export const useProjectStore = defineStore('project', () => {
     const p = await window.pebble.loadProject(path);
     if (seq !== reloadSeq || savePath.value !== path || !project.value) return false;
     if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+    const cleaned = [cleanVideoPages(p), migrateV1PageAudio(p)].some(Boolean); // video pages hold no photos / decorations; v1 page audio → album timeline
     syncUsage(p);
     project.value = p;
     dirty.value = false;
     saveState.value = 'idle';
     if (p.meta) injectThemeVars(resolveTheme(p.meta));
+    if (cleaned) markDirty();
     return true;
   }
 
@@ -255,6 +268,8 @@ export const useProjectStore = defineStore('project', () => {
   function regenerate(config: Partial<GeneratorConfig> = {}): number {
     if (!project.value) return 0;
     const generated = generateAlbum(project.value.meta, project.value.imageRegistry, config);
+    // Video pages are not the generator's: keep them, at the same relative places.
+    keepVideoPages(project.value.pages, generated);
     project.value.pages = generated;
     project.value.meta.pageCount = generated.length;
     syncUsage(project.value);
@@ -285,12 +300,12 @@ export const useProjectStore = defineStore('project', () => {
     const meta = project.value?.meta;
     if (!found?.image.spanId || !meta) return;
     const si = pages.value.indexOf(found.page);
-    const pi = facingPageIndex(pages.value, si);
+    const pi = facingPageIndex(pages.value, si, project.value?.meta.videoPagesInPrint === 'frame'); // (video pages pair when printed)
     if (pi === null) return;
     const src = found.image;
     const twin = pages.value[pi].images.find((im) => im.spanId === src.spanId && im.id !== src.id);
     if (!twin) return;
-    const dx = (si - pi) * meta.albumWidth; // left→right twin: −W; right→left: +W
+    const dx = Math.sign(si - pi) * meta.albumWidth; // left→right twin: −W; right→left: +W (a video page between doesn't count)
     const copy = <T>(v: T): T => (v == null ? v : JSON.parse(JSON.stringify(v)) as T);
     twin.position = { ...copy(src.position), x: src.position.x + dx };
     twin.slotRect = src.slotRect ? { ...src.slotRect, x: src.slotRect.x + dx } : undefined;
@@ -342,6 +357,282 @@ export const useProjectStore = defineStore('project', () => {
     markDirty();
   }
 
+
+  // ── Video pages (add-on; contract src/types/video.types.ts) ─────────────────────
+  // Every edit here is ONE undo step: the page is snapshotted before/after and
+  // restored by id. Slider drags coalesce into one step (same `coalesce` key).
+  /**
+   * Put the old video pages back among the generator's new pages: each follows the
+   * same photo page it followed before (the k-th photo page before it → after the
+   * k-th new photo page), never before the cover nor after the back cover, in order.
+   */
+  function keepVideoPages(old: AlbumPage[], generated: AlbumPage[]): void {
+    const photoNew = generated.filter((g) => !isVideoPage(g));
+    let photosSeen = 0;
+    for (const p of old) {
+      if (!isVideoPage(p)) { photosSeen += 1; continue; }
+      const anchor = photoNew[Math.min(photosSeen, photoNew.length) - 1]; // undefined = album start
+      let at = anchor ? generated.indexOf(anchor) + 1 : 0;
+      while (at < generated.length && isVideoPage(generated[at])) at += 1; // after earlier video pages
+      if (at === 0 && generated[0]?.type === 'cover') at = 1;
+      const backAt = generated.findIndex((g) => g.type === 'back_cover');
+      if (backAt >= 0 && at > backAt) at = backAt;
+      generated.splice(at, 0, p);
+    }
+    generated.forEach((p, i) => { p.index = i; });
+  }
+  /** Photos / decorations on a video page (an older build, an old MCP server): back to Unused. */
+  function cleanVideoPages(p: PebbleProject): boolean {
+    let changed = false;
+    for (const pg of p.pages ?? []) {
+      if (!isVideoPage(pg)) continue;
+      if (pg.images?.length || pg.decorations?.length) { pg.images = []; pg.decorations = []; changed = true; }
+    }
+    return changed;
+  }
+  const videoPageCount = computed(() => pages.value.filter((p) => isVideoPage(p)).length);
+  /**
+   * What a video edit can change on a page — ONLY these fields are snapshotted and put
+   * back, onto the SAME page object (Object.assign), so older undo steps that hold the
+   * page / its photos / its texts keep working, and texts are never touched. Photos and
+   * decorations keep their ORIGINAL object references (a later photo undo still finds them).
+   */
+  interface VideoSnap {
+    type: AlbumPage['type']; layoutId: string; images: PageImage[]; decorations: AlbumPage['decorations'];
+    backgroundColor?: string; backgroundGradient?: AlbumPage['backgroundGradient']; backgroundPattern?: string; backgroundTexture?: string;
+    video?: PageVideo;
+  }
+  const OPTIONAL_SNAP_KEYS = ['backgroundColor', 'backgroundGradient', 'backgroundPattern', 'backgroundTexture', 'video'] as const;
+  /** A copy of a page video that shares nothing with it (its parts and their settings too). */
+  const copyVideo = (v: PageVideo | undefined): PageVideo | undefined => (v ? JSON.parse(JSON.stringify(v)) as PageVideo : undefined);
+  function snapVideoFields(pg: AlbumPage): VideoSnap {
+    return {
+      type: pg.type, layoutId: pg.layoutId, images: [...pg.images], decorations: [...pg.decorations],
+      backgroundColor: pg.backgroundColor,
+      backgroundGradient: pg.backgroundGradient ? { ...pg.backgroundGradient } : undefined,
+      backgroundPattern: pg.backgroundPattern, backgroundTexture: pg.backgroundTexture,
+      video: copyVideo(pg.video),
+    };
+  }
+  /** Bumped when an undo / redo restored a video edit (the editor re-renders on it). */
+  const videoRevision = ref(0);
+  function restoreVideoFields(pageId: string, s: VideoSnap): void {
+    const p = project.value;
+    const pg = p?.pages.find((x) => x.id === pageId);
+    if (!p || !pg) return;
+    Object.assign(pg, {
+      type: s.type, layoutId: s.layoutId, images: [...s.images], decorations: [...s.decorations],
+      video: copyVideo(s.video),
+      backgroundColor: s.backgroundColor, backgroundGradient: s.backgroundGradient ? { ...s.backgroundGradient } : undefined,
+      backgroundPattern: s.backgroundPattern, backgroundTexture: s.backgroundTexture,
+    });
+    for (const k of OPTIONAL_SNAP_KEYS) if (pg[k] === undefined) delete pg[k]; // keep the saved JSON as before
+    syncUsage(p);
+    markDirty();
+    videoRevision.value += 1;
+  }
+  let lastEdit: { key: string; at: number; setAfter: (a: VideoSnap) => void } | null = null;
+  /** Run `mutate` on page `index` as one undoable step. false from mutate = nothing changed. */
+  function videoEdit(index: number, description: string, mutate: (pg: AlbumPage) => boolean, coalesce?: string, side?: { apply: () => void; revert: () => void }): boolean {
+    const pg = project.value?.pages[index];
+    if (!pg || !project.value) return false;
+    const history = useHistoryStore();
+    const before = snapVideoFields(pg);
+    if (!mutate(pg)) return false;
+    side?.apply(); // a change on ANOTHER page that belongs to this step (e.g. unlinking a spread twin)
+    syncUsage(project.value);
+    markDirty();
+    let after = snapVideoFields(pg);
+    const pageId = pg.id;
+    const now = Date.now();
+    const top = history.undoStack[history.undoStack.length - 1];
+    if (coalesce && lastEdit && lastEdit.key === `${pageId}|${coalesce}` && now - lastEdit.at < 1200 && top && !history.redoStack.length && top.type === 'video') {
+      lastEdit.at = now; lastEdit.setAfter(after);
+      return true;
+    }
+    let first = true;
+    history.run({
+      type: 'video', description,
+      execute: () => { if (first) { first = false; return; } side?.apply(); restoreVideoFields(pageId, after); },
+      undo: () => { side?.revert(); restoreVideoFields(pageId, before); },
+    });
+    lastEdit = coalesce ? { key: `${pageId}|${coalesce}`, at: now, setAfter: (a) => { after = a; } } : null;
+    return true;
+  }
+
+  /**
+   * Page `index` → a video page. Photos go back to Unused (the registry's usage is
+   * recomputed), stickers / patterns / shapes are removed, texts stay; black page,
+   * no layout. The CALLER confirms first when photos or decorations would go.
+   */
+  function convertToVideoPage(index: number): boolean {
+    const page = pages.value[index];
+    if (!page || !canBecomeVideoPage(page)) return false;
+    // A photo across the spread loses its half here: its twin on the facing page becomes an
+    // ordinary photo (spanId removed; undo links it again).
+    const spans = new Set(page.images.map((im) => im.spanId).filter((x): x is string => !!x));
+    const twins = spans.size ? pages.value.filter((p) => p !== page).flatMap((p) => p.images.filter((im) => im.spanId && spans.has(im.spanId))) : [];
+    const twinSpan = twins.map((im) => im.spanId);
+    const side = twins.length ? {
+      apply: () => { twins.forEach((im) => { delete im.spanId; }); },
+      revert: () => { twins.forEach((im, k) => { im.spanId = twinSpan[k]; }); },
+    } : undefined;
+    return videoEdit(index, 'Convert to video page', (pg) => {
+      pg.type = 'video';
+      pg.layoutId = VIDEO_LAYOUT_ID;
+      pg.images = [];
+      pg.decorations = [];
+      pg.backgroundColor = '#000000';
+      delete pg.backgroundGradient; delete pg.backgroundPattern; delete pg.backgroundTexture;
+      return true;
+    }, undefined, side);
+  }
+  /** A video page → an empty photo page (texts kept; the video file stays on disk). */
+  function convertToPhotoPage(index: number): boolean {
+    if (!isVideoPage(pages.value[index])) return false;
+    return videoEdit(index, 'Convert to photo page', (pg) => {
+      pg.type = 'spread';
+      pg.layoutId = 'two_equal';
+      pg.backgroundColor = project.value?.meta.pageBackgroundColor;
+      delete pg.video; delete pg.audioClips;
+      return true;
+    });
+  }
+  /** Set / replace (or with null remove) the page's video (its cuts come with it; sanitized to its length). */
+  function setPageVideo(index: number, video: PageVideo | null): boolean {
+    if (!isVideoPage(pages.value[index])) return false;
+    return videoEdit(index, video ? 'Set video' : 'Remove video', (pg) => {
+      if (video) {
+        const v = copyVideo(video)!;
+        const cuts = v.cuts ? storedCuts(v.cuts, v.durationSec) : undefined;
+        if (cuts) v.cuts = cuts; else delete v.cuts;
+        pg.video = v;
+      } else delete pg.video;
+      return true;
+    });
+  }
+  /**
+   * The video's kept parts (trim / split / delete in the Video tab). One undo step each.
+   * Stored sanitized; the whole video is stored as "no cuts".
+   */
+  function setVideoCuts(index: number, cuts: VideoCut[], description = 'Cut video', coalesce?: string): boolean {
+    const pg = pages.value[index];
+    if (!isVideoPage(pg) || !pg?.video) return false;
+    const next = storedCuts(sanitizeCuts(cuts, pg.video.durationSec), pg.video.durationSec);
+    return videoEdit(index, description, (p) => {
+      if (!p.video) return false;
+      if (JSON.stringify(p.video.cuts ?? null) === JSON.stringify(next ?? null)) return false;
+      if (next) p.video.cuts = JSON.parse(JSON.stringify(next)) as VideoCut[]; else delete p.video.cuts;
+      return true;
+    }, coalesce);
+  }
+  /**
+   * Any other change of the page's video (look: background / Fit-Fill / rotate / mirror; the
+   * stabilized copy + its parts …) as ONE undo step. `mutate` edits a copy; the result is
+   * normalized (parts sanitized, defaults left out). false = nothing changed / refused.
+   */
+  function editPageVideo(index: number, description: string, mutate: (v: PageVideo) => boolean, coalesce?: string): boolean {
+    const pg = pages.value[index];
+    if (!isVideoPage(pg) || !pg?.video) return false;
+    const draft = copyVideo(pg.video)!;
+    if (!mutate(draft)) return false;
+    const cuts = storedCuts(draft.cuts ?? [], draft.durationSec);
+    if (cuts) draft.cuts = cuts; else delete draft.cuts;
+    storeLook(draft);
+    if (!draft.stabFile) delete draft.stabFile;
+    if (JSON.stringify(draft) === JSON.stringify(pg.video)) return false;
+    return videoEdit(index, description, (p) => { p.video = draft; return true; }, coalesce);
+  }
+  /** The video's own sound, 0..1 (0 = muted). Slider drags coalesce into one undo step. */
+  function setVideoVolume(index: number, volume: number): boolean {
+    const v = Math.max(0, Math.min(1, volume));
+    return videoEdit(index, 'Video volume', (pg) => {
+      if (!pg.video || pg.video.volume === v) return false;
+      pg.video.volume = v;
+      return true;
+    }, 'video-volume');
+  }
+  // ── Album audio timeline (meta.audioClips; add-on) ───────────────────────────
+  // Album-wide (photo pages too): `at` is on the show clock (engine/showClock.ts). Every
+  // edit is ONE undo step that swaps the whole clip list; slider drags coalesce.
+  /** Bumped when an undo / redo restored an audio edit. */
+  const audioRevision = ref(0);
+  const audioClips = computed<AlbumAudioClip[]>(() => project.value?.meta.audioClips ?? []);
+  /** The show length right now: clips are placed / trimmed within it. */
+  const showLength = () => showTotal(showSlots(pages.value, project.value?.meta));
+  let lastAudioEdit: { key: string; at: number; setAfter: (a: AlbumAudioClip[]) => void } | null = null;
+  function setAudioList(list: AlbumAudioClip[]): void {
+    const m = project.value?.meta;
+    if (!m) return;
+    if (list.length) m.audioClips = list.map((c) => ({ ...c })); else delete m.audioClips;
+    markDirty();
+    audioRevision.value += 1;
+  }
+  /** Replace the clip list via `mutate` (null = nothing changed) as one undoable step. */
+  function audioEdit(description: string, mutate: (list: AlbumAudioClip[]) => AlbumAudioClip[] | null, coalesce?: string): boolean {
+    const m = project.value?.meta;
+    if (!m) return false;
+    const history = useHistoryStore();
+    const before = (m.audioClips ?? []).map((c) => ({ ...c }));
+    const next = mutate(before.map((c) => ({ ...c })));
+    if (!next) return false;
+    let after = next.map((c) => ({ ...c }));
+    setAudioList(after);
+    const now = Date.now();
+    const top = history.undoStack[history.undoStack.length - 1];
+    if (coalesce && lastAudioEdit && lastAudioEdit.key === coalesce && now - lastAudioEdit.at < 1200 && top && !history.redoStack.length && top.type === 'audio') {
+      lastAudioEdit.at = now; lastAudioEdit.setAfter(after);
+      return true;
+    }
+    let first = true;
+    history.run({
+      type: 'audio', description,
+      execute: () => { if (first) { first = false; return; } setAudioList(after); },
+      undo: () => { setAudioList(before); },
+    });
+    lastAudioEdit = coalesce ? { key: coalesce, at: now, setAfter: (a) => { after = a.map((c) => ({ ...c })); } } : null;
+    return true;
+  }
+  /** Add `track` at show time `playhead` on the first free lane. Returns the clip, or null (no room). */
+  function addAlbumAudioClip(track: { path: string; name: string }, playhead: number, trackDuration: number): AlbumAudioClip | null {
+    if (!project.value) return null;
+    const clip = placeNewClip(audioClips.value, {
+      id: uuid(), track: track.path, name: track.name, volume: 1, fadeIn: 0, fadeOut: 0,
+    }, playhead, trackDuration, showLength());
+    if (!clip) return null;
+    audioEdit('Add audio', (list) => [...list, normalizeClip(clip)]);
+    return clip;
+  }
+  /**
+   * Move / trim / restyle clip `id` (lane rules in engine/videoPages.ts). `coalesce`
+   * merges a slider drag into one undo step. false = refused (no room there).
+   */
+  function updateAlbumAudioClip(id: string, patch: Partial<AlbumAudioClip>, opts: { trackDuration?: number; coalesce?: string; description?: string } = {}): boolean {
+    const next = applyClipPatch(audioClips.value, id, patch, showLength(), opts.trackDuration ?? 0);
+    if (!next) return false;
+    return audioEdit(opts.description ?? 'Edit audio clip', (list) => {
+      const i = list.findIndex((c) => c.id === id);
+      if (i < 0 || JSON.stringify(list[i]) === JSON.stringify(next)) return null;
+      return list.map((c) => (c.id === id ? next : c));
+    }, opts.coalesce ? `${id}|${opts.coalesce}` : undefined);
+  }
+  function removeAlbumAudioClip(id: string): boolean {
+    if (!audioClips.value.some((c) => c.id === id)) return false;
+    return audioEdit('Delete audio clip', (list) => list.filter((c) => c.id !== id));
+  }
+  /** Split clip `id` at show time `t` (both halves keep the track aligned). Returns the new clip id. */
+  function splitAlbumAudioClip(id: string, t: number): string | null {
+    const clip = audioClips.value.find((c) => c.id === id);
+    if (!clip) return null;
+    const parts = splitClip(clip, t, uuid());
+    if (!parts) return null;
+    audioEdit('Split audio clip', (list) => {
+      const i = list.findIndex((c) => c.id === id);
+      return i < 0 ? null : [...list.slice(0, i), parts[0], parts[1], ...list.slice(i + 1)];
+    });
+    return parts[1].id;
+  }
+
   // Keep the dirty flag in sync with deep mutations of the project tree.
   watch(project, () => { /* deep watch handled by explicit markDirty calls */ }, { deep: false });
 
@@ -352,5 +643,9 @@ export const useProjectStore = defineStore('project', () => {
     getPage, findImage, mirrorSpan, addPage, deletePage, duplicatePage, reorderPage,
     aiResults, aiResultsError, aiVersionsBy, applyAiResults, refreshAiVersions,
     autosaveSuspended, suspendAutosave, resumeAutosave, reloadFromDisk,
+    // Video pages (add-on)
+    videoPageCount, videoRevision, convertToVideoPage, convertToPhotoPage, setPageVideo, setVideoVolume, setVideoCuts, editPageVideo,
+    // Album audio timeline (add-on)
+    audioClips, audioRevision, addAlbumAudioClip, updateAlbumAudioClip, removeAlbumAudioClip, splitAlbumAudioClip,
   };
 });

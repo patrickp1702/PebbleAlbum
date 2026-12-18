@@ -311,6 +311,22 @@ function getPage(proj, page) {
   if (!byId) throw new Error(`Page "${page}" not found.`);
   return byId;
 }
+/**
+ * VIDEO PAGES are an app-only add-on (one video + texts, made by right-clicking a page
+ * in the app). For MCP they are simply "not editable": every tool that changes a page
+ * (photos, decorations, layout, text, delete / duplicate / move) refuses one; reads list
+ * it as { index, id, type: 'video', note }. The album's audio timeline (meta.audioClips,
+ * app-only) is never shown and is kept as-is by every save (whole-file round trip).
+ */
+const VIDEO_NOTE = 'Video page — not editable';
+function photoPage(proj, page) {
+  const p = getPage(proj, page);
+  if (p.type === 'video') throw new Error(`Page ${proj.pages.indexOf(p)} is a video page — not editable. Leave it alone.`);
+  return p;
+}
+function refuseVideoType(type) {
+  if (String(type ?? '').trim().toLowerCase() === 'video') throw new Error('Video pages are made in the app (right-click a page → Convert to video page), not with MCP tools.');
+}
 /** Coerce a value to an integer or undefined (tolerates numeric strings). */
 function toInt(v) { if (v === undefined || v === null || v === '') return undefined; const n = Number(v); return Number.isFinite(n) ? Math.round(n) : undefined; }
 function getImage(page, imageId) {
@@ -1165,6 +1181,7 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
   const scale = clamp(maxWidth, 240, 1100) / meta.albumWidth;
   const W = Math.max(1, Math.round(meta.albumWidth * scale));
   const H = Math.max(1, Math.round(meta.albumHeight * scale));
+  if (page.type === 'video') return renderVideoPageBuffer(proj, page, scale, W, H, quality); // app add-on
   const bg = page.backgroundColor || theme?.colors?.background || '#ffffff';
   const layers = [];
   // Page / theme background, procedural patterns and SVG overlays — all BEHIND the photos.
@@ -1225,6 +1242,54 @@ async function renderPageBuffer(proj, page, maxWidth = 640, quality = 62) {
   return { data: out.toString('base64'), W, H, bytes: out.length };
 }
 
+/**
+ * A VIDEO page (app add-on) as the app draws it: its background colour (video.background,
+ * default black), the poster placed with the page look (Fit = contain / Fill = cover, rotate
+ * 0/90/180/270, mirror), then the texts — or a labelled placeholder when there is no video /
+ * poster yet. (Read-only: MCP never edits video pages; saves keep every video field as-is.)
+ */
+function videoLookOf(v) {
+  const r = Math.round(Number(v?.rotate ?? 0) / 90) * 90;
+  return {
+    background: typeof v?.background === 'string' && /^#[0-9a-f]{6}$/i.test(v.background) ? v.background : '#000000',
+    fit: v?.fit === 'fill' ? 'fill' : 'fit', rotate: ((r % 360) + 360) % 360, flip: v?.flip === true,
+  };
+}
+async function renderVideoPageBuffer(proj, page, scale, W, H, quality) {
+  const layers = []; const v = page.video;
+  const look = videoLookOf(v);
+  let poster = false;
+  if (v?.poster && v.width > 0 && v.height > 0) {
+    try {
+      let img = sharp(safeImagePath(proj, v.poster));
+      if (look.rotate) img = sharp(await img.rotate(look.rotate).toBuffer());
+      if (look.flip) img = img.flop();
+      if (look.fit === 'fill') {
+        const buf = await img.resize(W, H, { fit: 'cover' }).png().toBuffer();
+        layers.push({ input: buf, left: 0, top: 0 });
+      } else {
+        const buf = await img.resize(W, H, { fit: 'inside' }).png().toBuffer();
+        const m = await sharp(buf).metadata();
+        layers.push({ input: buf, left: Math.round((W - (m.width || W)) / 2), top: Math.round((H - (m.height || H)) / 2) });
+      }
+      poster = true;
+    } catch (e) { log('video poster skipped:', e.message); }
+  }
+  if (!poster) {
+    const fs1 = Math.max(10, Math.round(H * 0.06)); const fs2 = Math.max(8, Math.round(H * 0.035));
+    const label = v?.file ? String(v.file).split('/').pop().replace(/[<>&"']/g, '') : 'no video yet';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><text x="${W / 2}" y="${H / 2}" fill="#bbbbbb" font-family="Helvetica, Arial, sans-serif" font-size="${fs1}" text-anchor="middle">Video page</text><text x="${W / 2}" y="${H / 2 + fs1}" fill="#888888" font-family="Helvetica, Arial, sans-serif" font-size="${fs2}" text-anchor="middle">${label}</text></svg>`;
+    layers.push({ input: await sharp(Buffer.from(svg)).png().toBuffer(), left: 0, top: 0 });
+  }
+  try {
+    const ov = buildOverlaySvg(proj, { ...page, images: [], decorations: [] }, scale, W, H); // texts only
+    if (ov) { const ob = await sharp(Buffer.from(ov)).png().toBuffer(); layers.push({ input: ob, left: 0, top: 0 }); }
+  } catch (e) { log('overlay raster skipped:', e.message); }
+  const out = await sharp({ create: { width: W, height: H, channels: 4, background: look.background } })
+    .composite(layers).jpeg({ quality: clamp(quality, 30, 85) }).toBuffer();
+  return { data: out.toString('base64'), W, H, bytes: out.length };
+}
+
 async function viewImageBuffer(proj, filename, maxWidth = 560, quality = 65) {
   const rec = imgRecord(proj, filename);
   const src = safeImagePath(proj, rec?.relativePath || filename);
@@ -1239,6 +1304,7 @@ const txt = (s) => ({ type: 'text', text: typeof s === 'string' ? s : JSON.strin
 const imageContent = (b64, mime = 'image/jpeg') => ({ type: 'image', data: b64, mimeType: mime });
 
 function pageSummary(p, i) {
+  if (p.type === 'video') return { index: i, id: p.id, type: 'video', note: VIDEO_NOTE }; // app add-on
   return {
     index: i, id: p.id, type: p.type, layoutId: p.layoutId,
     images: (p.images || []).filter((im) => im.visible !== false).length,
@@ -1249,7 +1315,6 @@ function pageSummary(p, i) {
     backgroundColor: p.backgroundColor || null, locked: !!p.locked,
   };
 }
-
 // ---------------------------------------------------------------------------
 // TOOLS
 // ---------------------------------------------------------------------------
@@ -1348,6 +1413,7 @@ tool('get_page', 'Get full detail for one page: every image (id, filename, frame
   async ({ project, page }) => {
     const { proj } = await loadProject(project);
     const p = getPage(proj, page);
+    if (p.type === 'video') return [txt({ index: proj.pages.indexOf(p), id: p.id, type: 'video', note: VIDEO_NOTE })]; // app add-on
     return [txt({
       index: typeof page === 'number' ? page : proj.pages.indexOf(p), id: p.id, type: p.type, layoutId: p.layoutId, backgroundColor: p.backgroundColor || null, locked: !!p.locked,
       images: (p.images || []).map((im) => ({ id: im.id, filename: im.filename, slotId: im.slotId, visible: im.visible !== false, free: !!im.free, fit: im.fit || 'auto', zIndex: im.zIndex, opacity: im.opacity, rotation: im.position?.rotation, frame: im.slotRect || im.position, effects: im.effects, border: im.border, shadow: im.shadow, caption: im.caption, eraseMask: im.eraseMask || null, filterMask: im.filterMask || null, version: im.version || null,
@@ -1608,7 +1674,7 @@ async function renderSpreadSheet(proj, start, end, columns, thumbWidth, quality)
   const tw = clamp(thumbWidth || 260, 120, 400);
   const groups = [];
   for (let i = start; i <= end; i += 1) {
-    const fp = facingPageIndex(pages, i);
+    const fp = facingPageIndex(pages, i, proj.meta?.videoPagesInPrint === 'frame');
     if (fp === i + 1 && i + 1 <= end) { groups.push([i, i + 1]); i += 1; } else groups.push([i]);
   }
   const cols = clamp(Math.min(columns || 2, groups.length), 1, 4);
@@ -1652,6 +1718,7 @@ async function edit(project, fn) {
 tool('add_page', 'Add a new page. type: spread|single|divider|cover|back_cover (default spread). Optional layoutId and atIndex (insert position).',
   schema({ ...projProp, type: S.str, layoutId: S.str, atIndex: S.integer }, ['project']),
   async ({ project, type, layoutId, atIndex }) => edit(project, (proj) => {
+    refuseVideoType(type);
     const id = randomUUID();
     const lid = layoutId && layoutById(layoutId) ? layoutId : (type === 'single' ? 'single_full' : type === 'divider' ? 'divider_page' : 'two_equal');
     const pageObj = { id, index: 0, type: type || 'spread', layoutId: lid, images: [], decorations: [], textBlocks: [], locked: false };
@@ -1664,14 +1731,14 @@ tool('add_page', 'Add a new page. type: spread|single|divider|cover|back_cover (
 
 tool('delete_page', 'Delete the page at the given index.', schema({ ...projProp, ...pageProp }, ['project', 'page']),
   async ({ project, page }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const i = proj.pages.indexOf(p);
+    const p = photoPage(proj, page); const i = proj.pages.indexOf(p); // video pages: app only
     proj.pages.splice(i, 1); proj.pages.forEach((pp, idx) => { pp.index = idx; });
     return [txt(`Deleted page ${i}. ${proj.pages.length} pages remain.`)];
   }));
 
 tool('duplicate_page', 'Duplicate the page at the given index (inserted right after it).', schema({ ...projProp, ...pageProp }, ['project', 'page']),
   async ({ project, page }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const i = proj.pages.indexOf(p);
+    const p = photoPage(proj, page); const i = proj.pages.indexOf(p); // video pages: app only
     const copy = JSON.parse(JSON.stringify(p)); copy.id = randomUUID();
     copy.images.forEach((im) => { im.id = randomUUID(); }); copy.decorations.forEach((d) => { d.id = randomUUID(); }); copy.textBlocks.forEach((t) => { t.id = randomUUID(); });
     proj.pages.splice(i + 1, 0, copy); proj.pages.forEach((pp, idx) => { pp.index = idx; });
@@ -1682,6 +1749,7 @@ tool('move_page', 'Reorder a page from one index to another.', schema({ ...projP
   async ({ project, from, to }) => edit(project, (proj) => {
     const n = proj.pages.length;
     const f = clamp(toInt(from) ?? 0, 0, n - 1); const t = clamp(toInt(to) ?? 0, 0, n - 1);
+    photoPage(proj, f); // a video page is moved in the app only (other pages may move around it)
     const [m] = proj.pages.splice(f, 1); proj.pages.splice(t, 0, m); proj.pages.forEach((pp, idx) => { pp.index = idx; });
     return [txt(`Moved page ${f} → ${t}.`)];
   }));
@@ -1692,6 +1760,7 @@ tool('add_pages', 'Add SEVERAL pages in one call. `pages`: [{ type?, layoutId? }
     const ai = toInt(atIndex);
     let at = ai !== undefined ? clamp(ai, 0, proj.pages.length) : proj.pages.length;
     let added = 0;
+    for (const spec of (pages || [])) refuseVideoType(spec?.type);
     for (const spec of (pages || [])) {
       const type = spec?.type || 'spread';
       const lid = spec?.layoutId && layoutById(spec.layoutId) ? spec.layoutId : (type === 'single' ? 'single_full' : type === 'divider' ? 'divider_page' : 'two_equal');
@@ -1705,7 +1774,7 @@ tool('add_pages', 'Add SEVERAL pages in one call. `pages`: [{ type?, layoutId? }
 tool('fill_page', 'Compose a whole page in ONE call: set its layout and place a list of photos into the slots (cover-fit, never stretched), with optional per-photo focus/zoom, plus an optional style preset. Existing photos on the page are parked first. `photos`: [{ filename, slotId?, focusX?, focusY?, zoom?, fit? }] in slot order. This replaces a layout-set + N×place_image + N×focus calls.',
   schema({ ...projProp, ...pageProp, layoutId: S.str, photos: { type: 'array', items: { type: 'object' }, description: '[{filename, slotId?, focusX?, focusY?, zoom?, fit?}]' }, stylePreset: { ...S.str, description: STYLE_PRESETS.join(' | ') } }, ['project', 'page', 'photos']),
   async ({ project, page, layoutId, photos, stylePreset }) => edit(project, (proj) => {
-    const p = getPage(proj, page);
+    const p = photoPage(proj, page);
     if (layoutId) { if (!layoutById(layoutId)) throw new Error(`Unknown layoutId "${layoutId}".`); p.layoutId = layoutId; }
     const layout = layoutById(p.layoutId); if (!layout) throw new Error(`Page layout "${p.layoutId}" is unknown.`);
     // Park all current images so we fill cleanly (no leftovers / duplicates).
@@ -1736,7 +1805,7 @@ tool('fill_page', 'Compose a whole page in ONE call: set its layout and place a 
 tool('update_images', 'Apply per-image changes to MANY photos on a page in ONE call — style a whole custom page in one go. `items`: [{ imageId, detach? (free the photo from its slot so x/y/width/height/rotation apply, like update_image detach), focusX?, focusY?, zoom?, fit?, filter?, filterStrength?, rotation?, opacity?, zIndex?, flipX?, flipY?, x?,y?,width?,height?, visible?, caption?, mask? (shape id or null), maskSkew? (0.05..0.45), clipPolygon? ([{x,y}…] page px or null — diagonal cut, frame = its bounding box), fade? ({side,size} or null — edge fade), locked?, border? (object or null, as set_image_border), shadow? (object or null, as set_image_shadow), and any ADJUST slider (exposure/brightness/contrast/highlights/shadows/whites/blacks/saturation/vibrance/clarity/temperature/tint/hue/vignette/noise/blur/sharpness) }]. Photos that run across a spread (spanId) are mirrored to their twin.',
   schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object' } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
-    const p = getPage(proj, page); let n = 0;
+    const p = photoPage(proj, page); let n = 0;
     for (const it of (items || [])) {
       if (!it || !it.imageId) continue;
       const im = (p.images || []).find((i) => i.id === it.imageId); if (!im) continue;
@@ -1854,13 +1923,18 @@ const STUDIO_PROPS = {
 };
 
 /** Which page faces page i (see src/engine/spreads.ts): cover 0 alone, then (1,2), (3,4)…; covers never pair. */
-function facingPageIndex(pages, i) {
+function facingPageIndex(pages, i, videoPrinted = false) {
+  // Same rule as the app (src/engine/spreads.ts): VIDEO pages (app add-on, not printed by
+  // default) stand alone and the other pages pair over the printed sequence; when the album
+  // prints them (meta.videoPagesInPrint === 'frame') they pair like any page.
   const SOLO = ['cover', 'back_cover'];
-  const pg = pages[i]; if (!pg || SOLO.includes(pg.type)) return null;
-  const base = pages[0]?.type === 'cover' ? 1 : 0;
-  const off = i - base; if (off < 0) return null;
-  const partner = off % 2 === 0 ? i + 1 : i - 1;
-  const other = pages[partner];
+  const pg = pages[i]; if (!pg || SOLO.includes(pg.type) || (pg.type === 'video' && !videoPrinted)) return null;
+  const seq = []; pages.forEach((p, k) => { if (p.type !== 'video' || videoPrinted) seq.push(k); });
+  const j = seq.indexOf(i);
+  const base = pages[seq[0]]?.type === 'cover' ? 1 : 0;
+  const off = j - base; if (off < 0) return null;
+  const partner = seq[off % 2 === 0 ? j + 1 : j - 1];
+  const other = partner === undefined ? undefined : pages[partner];
   if (!other || SOLO.includes(other.type)) return null;
   return partner;
 }
@@ -1871,10 +1945,10 @@ function facingPageIndex(pages, i) {
  */
 function mirrorSpanMcp(proj, srcPage, src) {
   const pages = proj.pages || []; const si = pages.indexOf(srcPage);
-  const pi = facingPageIndex(pages, si); if (pi === null) return null;
+  const pi = facingPageIndex(pages, si, proj.meta?.videoPagesInPrint === 'frame'); if (pi === null) return null;
   const twin = (pages[pi].images || []).find((im) => im.spanId === src.spanId && im.id !== src.id);
   if (!twin) return null;
-  const dx = (si - pi) * proj.meta.albumWidth;
+  const dx = Math.sign(si - pi) * proj.meta.albumWidth; // a video page between them doesn't widen the spread
   const c = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
   twin.position = { ...c(src.position), x: src.position.x + dx };
   twin.slotRect = src.slotRect ? { ...src.slotRect, x: src.slotRect.x + dx } : undefined;
@@ -1912,7 +1986,7 @@ function framedPhoto(proj, p, filename, frame, extra = {}) {
 tool('frame_free_images', 'Give FREE photos their own frame so they can be zoomed/panned INSIDE the frame in the app (Cover zoom slider + double-click a photo). Each photo\'s current box becomes its frame — it looks identical. Use after building custom pages with place_images. Pass page, or allPages:true; optional imageIds limits it.',
   schema({ ...projProp, page: { ...S.integer, description: 'Page index (omit when allPages=true).' }, allPages: S.bool, imageIds: { type: 'array', items: S.str } }, ['project']),
   async ({ project, page, allPages, imageIds }) => edit(project, (proj) => {
-    const pages = allPages ? proj.pages : [getPage(proj, page)];
+    const pages = allPages ? proj.pages.filter((pg) => pg.type !== 'video') : [photoPage(proj, page)];
     const only = imageIds && imageIds.length ? new Set(imageIds) : null;
     let n = 0;
     for (const p of pages) for (const im of (p.images || [])) {
@@ -1926,7 +2000,8 @@ tool('frame_free_images', 'Give FREE photos their own frame so they can be zoome
 tool('update_page', 'Update page properties. Set backgroundColor (hex), a backgroundGradient {from,to,angle} (or null to clear; ANGLE CONVENTION, same in the app and render_page: 0 = left→right, 90 = top→bottom, 180 = right→left, 270 = bottom→top, default 135 = top-left→bottom-right; `from` is at the start of that direction), a backgroundPattern (pattern id, or null), type, locked, notes, durationSec (how long this page stays on screen in the slideshow/video; null → album default). If layoutId is given, the page\'s photos are re-slotted into that layout (cover-fit, no stretch).',
   schema({ ...projProp, ...pageProp, backgroundColor: S.str, backgroundGradient: { type: ['object', 'null'], description: '{from, to, angle}. angle degrees: 0 = left→right, 90 = top→bottom (default 135 = top-left→bottom-right). null clears.' }, backgroundPattern: { type: ['string', 'null'] }, layoutId: S.str, type: S.str, locked: S.bool, notes: S.str, durationSec: { type: ['number', 'null'], description: 'Slideshow seconds for THIS page (1–60), or null for the album default.' } }, ['project', 'page']),
   async ({ project, page, backgroundColor, backgroundGradient, backgroundPattern, layoutId, type, locked, notes, durationSec }) => edit(project, (proj) => {
-    const p = getPage(proj, page);
+    refuseVideoType(type);
+    const p = photoPage(proj, page);
     if (durationSec !== undefined) p.durationSec = durationSec === null ? undefined : clamp(durationSec, 1, 60);
     if (backgroundColor !== undefined) p.backgroundColor = backgroundColor;
     if (backgroundGradient !== undefined) {
@@ -1995,7 +2070,7 @@ const FREE_ITEM_PROPS = { mask: { type: ['string', 'null'], description: `Shape 
 tool('place_image', 'Place a source photo onto a page. If slotId is given the photo fills that layout slot (cover-fit, never stretched); otherwise it auto-fills the next empty slot, or is placed free-floating if the layout is full. If a PARKED (not-placed) copy of the same photo already exists on the page it is reused instead of creating a duplicate. Pass free:true for the app\'s "Add photo" overlay: the photo is ALWAYS added as a new free-floating object (even when the layout has empty slots), on top of every other photo, with no shadow — optionally at x,y (album px, top-left), width (album px; height follows the photo\'s true aspect ratio), rotation (degrees) and mask/border/shadow/filter (free only). Erase parts of an overlay with erase_image_region. For MANY free photos use place_images.',
   schema({ ...projProp, ...pageProp, filename: S.str, slotId: S.str, free: { ...S.bool, description: 'Add as a free-floating overlay on top (the "Add photo" feature).' }, x: { ...S.num, description: 'free only: left edge, album px' }, y: { ...S.num, description: 'free only: top edge, album px' }, width: { ...S.num, description: 'free only: width in album px (height follows the photo aspect)' }, rotation: { ...S.num, description: 'free only: rotation in degrees' }, ...FREE_ITEM_PROPS }, ['project', 'page', 'filename']),
   async ({ project, page, filename, slotId, free, x, y, width, rotation, mask, border, shadow, filter }) => edit(project, (proj) => {
-    const p = getPage(proj, page);
+    const p = photoPage(proj, page);
     if (!imgRecord(proj, filename)) throw new Error(`"${filename}" is not in this album's images. Use list_images.`);
     if (free) {
       const fresh = addFreeImage(proj, p, { filename, x, y, width, rotation, mask, border, shadow, filter });
@@ -2021,7 +2096,7 @@ tool('place_image', 'Place a source photo onto a page. If slotId is given the ph
 tool('place_images', 'BATCH free placement: add MANY free-floating overlay photos to a page in ONE call (each exactly like place_image free:true — on top, no shadow unless given). `items`: [{ filename, x, y (album px, top-left), width (album px; height follows the photo aspect), rotation?, mask?, border?, shadow?, filter?, opacity?, fade?, background? }]. background:true makes that item a FULL-BLEED PAGE BACKGROUND: a page-size framed cover-fit photo at the LOWEST z-index, locked by default (pass locked:false to keep it movable) — then style it with update_image (blur, brightness, fade, tint…). Other items stack in order (later = on top). Items are stacked in order (later = on top). Returns the created image ids in item order. Use with clear_page + a layout with no slots (or update_images detach) to build fully custom collages in 2-3 calls.',
   schema({ ...projProp, ...pageProp, items: { type: 'array', items: { type: 'object', properties: { filename: S.str, x: S.num, y: S.num, width: S.num, rotation: S.num, opacity: S.num, framed: { ...S.bool, description: 'Give the photo its own frame (its box) so it can be zoomed/panned inside the frame in the app. Recommended for album photos.' }, background: { ...S.bool, description: 'Full-bleed page background (page-size frame, lowest z, locked). x/y/width are ignored.' }, locked: S.bool, fade: STUDIO_PROPS.fade, ...FREE_ITEM_PROPS }, required: ['filename'] } } }, ['project', 'page', 'items']),
   async ({ project, page, items }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const created = [];
+    const p = photoPage(proj, page); const created = [];
     for (const it of (items || [])) {
       if (!it || !it.filename) continue;
       if (it.background) {
@@ -2082,7 +2157,7 @@ function diagonalStrips(box, n, angleDeg, gutter, direction) {
 tool('layout_diagonal', 'STUDIO "CROSS LINES": split a box (default: the whole page) into N SLANTED photo strips that share their slanted edges, with an even gap between strips — the page background shows through as the diagonal cross line (set the page backgroundColor white/grey, or pass gutterColor to draw a coloured bar). Each strip is a FRAMED cover-fit photo with clipPolygon; its frame (slotRect) is the polygon bounding box, so focusX/focusY/zoom (update_images) and the app\'s pan-inside-frame work. Photos are added ON TOP of what is on the page (clear_page first for a fresh page). Returns the image ids + polygons in order. angle: tilt of the cuts in degrees (±, e.g. 12; columns: + leans "/", rows: + rises to the right). gutter: gap width in px (perpendicular to the cut, e.g. 24). direction: columns (default) | rows. Optional border/shadow/filter apply to every strip (borders trace the cut).',
   schema({ ...projProp, ...pageProp, filenames: { type: 'array', items: S.str, description: 'One photo per strip, in order (left→right / top→bottom).' }, box: { type: 'object', properties: { x: S.num, y: S.num, width: S.num, height: S.num }, description: 'Area to split, page px (default the whole page).' }, angle: { ...S.num, description: 'Cut tilt in degrees, −60..60 (default 12).' }, gutter: { ...S.num, description: 'Gap between strips in px, measured perpendicular to the cut (default 24).' }, direction: { type: 'string', enum: ['columns', 'rows'] }, framed: { ...S.bool, description: 'Must be true (diagonal cells are always framed).' }, gutterColor: { ...S.str, description: 'Optional hex colour: draws a solid bar (a `behind` band shape) along each cut instead of showing the page background.' }, border: { type: ['object', 'null'] }, shadow: { type: ['object', 'null'] }, filter: S.str }, ['project', 'page', 'filenames']),
   async (a) => edit(a.project, (proj) => {
-    const p = getPage(proj, a.page); const m = proj.meta;
+    const p = photoPage(proj, a.page); const m = proj.meta;
     const files = (a.filenames || []).filter(Boolean);
     if (!files.length) throw new Error('filenames: give one photo per strip.');
     if (files.length > 12) throw new Error('At most 12 strips.');
@@ -2126,7 +2201,8 @@ tool('place_across_spread', 'Place ONE photo so it runs ACROSS the gutter of a f
   async (a) => edit(a.project, (proj) => {
     const pages = proj.pages || []; const L = toInt(a.leftPage);
     if (L === undefined || !pages[L]) throw new Error(`No page at index ${a.leftPage}.`);
-    const partner = facingPageIndex(pages, L);
+    photoPage(proj, L); if (pages[L + 1]?.type === 'video') photoPage(proj, L + 1);
+    const partner = facingPageIndex(pages, L, proj.meta?.videoPagesInPrint === 'frame');
     if (partner !== L + 1) {
       const base = pages[0]?.type === 'cover' ? 1 : 0;
       const why = ['cover', 'back_cover'].includes(pages[L].type) ? `page ${L} is the ${pages[L].type.replace('_', ' ')}, which stands alone`
@@ -2157,7 +2233,7 @@ tool('place_across_spread', 'Place ONE photo so it runs ACROSS the gutter of a f
 tool('update_image', 'Update an image\'s geometry/effects. Any field is optional. STUDIO: clipPolygon ([{x,y}…] page px, or null) cuts a framed photo diagonally (frame = polygon bounding box, cover-fit, focus/zoom still work); fade {side:left|right|top|bottom|radial|all, size:0..1} (or null) dissolves the photo into the page; maskSkew 0.05..0.45 sets the slant of slant_*/parallelogram_*/trapezoid/chevron masks; locked. A photo that runs across a spread (spanId) is mirrored to its twin. FACE-SAFE CROP (preferred for slot photos): set focusX/focusY (0..1 of the photo — e.g. 0.5,0.33 to keep an upper face) and/or zoom (1=fill, >1 zooms in); these re-centre the cover-crop without distorting and keep auto-fit. Geometry (manual): x,y,width,height (album px), rotation(°), opacity(0–1), zIndex, visible, flipX, flipY, fit(cover|contain|auto|fill). Effects: filter (see catalog) + filterStrength(0..1), and the ADJUST sliders — exposure/brightness/contrast/highlights/shadows/saturation/temperature/tint (−1..1), hue(−180..180°), vignette/noise=grain (0..1), blur(px 0-20), sharpen via sharpness (1=neutral..2). Also caption.',
   schema({ ...projProp, ...pageProp, imageId: S.str, detach: { ...S.bool, description: 'Free the photo from its slot so x/y/width/height/rotation apply (for custom cover heroes etc.)' }, focusX: { ...S.num, description: '0..1 horizontal focal point' }, focusY: { ...S.num, description: '0..1 vertical focal point' }, zoom: { ...S.num, description: 'cover zoom, 1=fill, >1 zooms in' }, x: S.num, y: S.num, width: S.num, height: S.num, rotation: S.num, opacity: S.num, zIndex: S.num, visible: S.bool, flipX: S.bool, flipY: S.bool, fit: S.str, ...STUDIO_PROPS, filter: S.str, filterStrength: { ...S.num, description: 'Named-filter strength 0..1 (default 1)' }, brightness: S.num, contrast: S.num, saturation: S.num, vignette: S.num, blur: S.num, exposure: { ...S.num, description: '−1..1 multiplicative exposure' }, temperature: { ...S.num, description: '−1 cool .. 1 warm' }, tint: { ...S.num, description: '−1 green .. 1 magenta' }, hue: { ...S.num, description: 'Hue rotation in degrees −180..180' }, highlights: { ...S.num, description: '−1..1 top-end lift/crush' }, shadows: { ...S.num, description: '−1..1 low-end lift/crush' }, whites: { ...S.num, description: '−1..1 white point (+ brighter whites toward clipping, − pulls them down)' }, blacks: { ...S.num, description: '−1..1 black point (− deeper blacks, + lifts them)' }, vibrance: { ...S.num, description: '−1..1 smart saturation: boosts dull colours, protects skin tones (people never turn orange)' }, clarity: { ...S.num, description: '−1..1 mid-tone local contrast (crisp lace/fabric; − softens). Keep ≤0.4 to avoid halos' }, noise: { ...S.num, description: 'Film grain 0..1' }, sharpness: { ...S.num, description: 'Sharpen: 1 = neutral (default), up to 2 = strong' }, caption: S.str }, ['project', 'page', 'imageId']),
   async (a) => edit(a.project, (proj) => {
-    const p = getPage(proj, a.page); const im = getImage(p, a.imageId);
+    const p = photoPage(proj, a.page); const im = getImage(p, a.imageId);
     // Detach from the slot so manual geometry (x/y/width/height/rotation) is honoured.
     if (a.detach) { im.free = true; im.slotId = 'free'; im.slotRect = undefined; im.clipPolygon = undefined; im.manual = true; }
     const pos = im.position;
@@ -2189,7 +2265,7 @@ tool('update_image', 'Update an image\'s geometry/effects. Any field is optional
 tool('set_image_mask', 'Clip a photo to a SHAPE MASK (PicsArt-style shape crop) fitted to the photo\'s visible bounds: circle, ellipse, squircle, heart, star, hexagon, diamond, arch, blob, scallop. Pass mask=null to return to the normal rectangle. Borders and decorative frames trace the mask outline.',
   schema({ ...projProp, ...pageProp, imageId: S.str, mask: { type: ['string', 'null'], description: `One of ${MASK_IDS.join(' | ')}, or null to clear.` } }, ['project', 'page', 'imageId', 'mask']),
   async ({ project, page, imageId, mask }) => edit(project, (proj) => {
-    const im = getImage(getPage(proj, page), imageId);
+    const im = getImage(photoPage(proj, page), imageId);
     if (mask === null || mask === 'null' || mask === 'none' || mask === '') { delete im.maskId; return [txt('Mask removed.')]; }
     if (!MASK_IDS.includes(mask)) throw new Error(`Unknown mask "${mask}". Valid: ${MASK_IDS.join(', ')}.`);
     im.maskId = mask;
@@ -2199,7 +2275,7 @@ tool('set_image_mask', 'Clip a photo to a SHAPE MASK (PicsArt-style shape crop) 
 tool('set_image_border', 'Set or clear an image border. Pass border=null to remove. Line border: {style:"solid|dashed|dotted|double", width, color, radius, gradient:{from,to,angle}}. Decorative frame: {style:"pattern", frameId:"scallop_fan|…(see catalog borderFrames)", width, color}.',
   schema({ ...projProp, ...pageProp, imageId: S.str, border: { type: ['object', 'null'], description: 'Border config or null.' } }, ['project', 'page', 'imageId', 'border']),
   async ({ project, page, imageId, border }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const im = getImage(p, imageId);
+    const p = photoPage(proj, page); const im = getImage(p, imageId);
     const b = asConfigOrNull(border, 'border'); // coerces string, validates type
     if (b === null) { im.border = null; return [txt('Border removed.')]; }
     im.border = normalizeBorder(b); // validates style + frameId, fills defaults
@@ -2209,7 +2285,7 @@ tool('set_image_border', 'Set or clear an image border. Pass border=null to remo
 tool('set_image_shadow', 'Set or clear an image drop shadow. Pass shadow=null to remove, or {offsetX,offsetY,blur,color,opacity}.',
   schema({ ...projProp, ...pageProp, imageId: S.str, shadow: { type: ['object', 'null'] } }, ['project', 'page', 'imageId', 'shadow']),
   async ({ project, page, imageId, shadow }) => edit(project, (proj) => {
-    const im = getImage(getPage(proj, page), imageId);
+    const im = getImage(photoPage(proj, page), imageId);
     const s = asConfigOrNull(shadow, 'shadow');
     im.shadow = s === null ? null : normalizeShadow(s);
     return [txt(im.shadow ? 'Shadow set.' : 'Shadow removed.')];
@@ -2227,7 +2303,7 @@ tool('set_page_image_style', 'BATCH-style photos in ONE call (use this instead o
     const shadow = a.shadow !== undefined ? asConfigOrNull(a.shadow, 'shadow') : (preset ? preset.shadow : undefined);
     const normBorder = border === undefined ? undefined : (border === null ? null : normalizeBorder(border));
     const normShadow = shadow === undefined ? undefined : (shadow === null ? null : normalizeShadow(shadow));
-    const pages = a.allPages ? proj.pages : [getPage(proj, a.page)];
+    const pages = a.allPages ? proj.pages.filter((pg) => pg.type !== 'video') : [photoPage(proj, a.page)];
     let count = 0;
     for (const p of pages) {
       let imgs = (p.images || []).filter((im) => im.visible !== false);
@@ -2359,7 +2435,7 @@ const MASK_REGION_PROPS = {
 tool('erase_image_region', 'NON-DESTRUCTIVE eraser — the agent\'s equivalent of one brush stroke in the app\'s Erase/Restore brush. Erases (makes transparent) or restores part of a photo so the page/photos below show through; the source file is never modified. Region = a shape in a box given as 0..1 FRACTIONS OF THE SOURCE PHOTO (x,y = top-left of the box, width/height = its size). opacity 0..1 (1 = fully, 0.4 = removes 40% per call, like a 40% brush; repeat calls accumulate); feather 0..1 (0 = hard edge, 1 = fully soft — the inverse of brush hardness). mode "restore" brings erased pixels back. Each call writes a NEW mask PNG to <sourceFolder>/.pebble_masks/ and points the image at it (older files stay on disk). Works on any placed photo, typically a free overlay from place_image {free:true}. See the result with render_page. clear_image_erase removes the erasing entirely.',
   schema({ ...projProp, ...pageProp, imageId: S.str, mode: { type: 'string', enum: ['erase', 'restore'], description: 'default erase' }, ...MASK_REGION_PROPS }, ['project', 'page', 'imageId', 'x', 'y', 'width', 'height']),
   async (a) => edit(a.project, async (proj) => {
-    const p = getPage(proj, a.page); const im = getImage(p, a.imageId);
+    const p = photoPage(proj, a.page); const im = getImage(p, a.imageId);
     const mode = a.mode === undefined ? 'erase' : a.mode;
     if (mode !== 'erase' && mode !== 'restore') throw new Error('mode must be "erase" or "restore".');
     const r = await strokeImageMask(proj, im, a, { key: 'eraseMask', lower: mode === 'erase', clearTool: 'clear_image_erase' });
@@ -2370,7 +2446,7 @@ tool('erase_image_region', 'NON-DESTRUCTIVE eraser — the agent\'s equivalent o
 tool('clear_image_erase', 'Remove all erasing from a photo (sets its eraseMask to none, so the full photo shows again). The old mask PNG is left on disk — nothing is deleted.',
   schema({ ...projProp, ...pageProp, imageId: S.str }, ['project', 'page', 'imageId']),
   async ({ project, page, imageId }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const im = getImage(p, imageId);
+    const p = photoPage(proj, page); const im = getImage(p, imageId);
     const had = !!im.eraseMask;
     delete im.eraseMask;
     return [txt(had ? `Cleared erasing on image ${imageId}; the full photo shows again.` : `Image ${imageId} had no erasing.`)];
@@ -2379,7 +2455,7 @@ tool('clear_image_erase', 'Remove all erasing from a photo (sets its eraseMask t
 tool('mask_image_filter_region', 'FILTER BRUSH — the agent\'s equivalent of one stroke of the app\'s Filter brush (PicsArt-style partial filter). Removes the photo\'s filter/adjustments from part of the photo (mode "remove": that area shows the ORIGINAL photo) or paints them back in (mode "restore"). Covers the whole per-pixel effects pipeline (named filter at its strength + every adjust slider incl. blur/sharpen/grain); vignette, border and shadow are separate overlays and are NOT masked. Region = a shape in a box given as 0..1 FRACTIONS OF THE UN-FLIPPED SOURCE PHOTO (x,y = top-left, width/height = size — same space as erase_image_region). opacity 0..1 (0.4 = a 40% brush; repeat calls accumulate); feather 0..1 (0 = hard edge). Each call writes a NEW mask PNG (<imageId>_fx_<ts>.png) to <sourceFolder>/.pebble_masks/ and points the image\'s filterMask at it (mask alpha = how much of the effects apply). Needs effects on the photo to be visible (set them with update_image). The erase mask still applies on top. See the result with render_page; clear_image_filter_mask applies the filter everywhere again.',
   schema({ ...projProp, ...pageProp, imageId: S.str, mode: { type: 'string', enum: ['remove', 'restore'], description: 'default remove' }, ...MASK_REGION_PROPS }, ['project', 'page', 'imageId', 'x', 'y', 'width', 'height']),
   async (a) => edit(a.project, async (proj) => {
-    const p = getPage(proj, a.page); const im = getImage(p, a.imageId);
+    const p = photoPage(proj, a.page); const im = getImage(p, a.imageId);
     const mode = a.mode === undefined ? 'remove' : a.mode;
     if (mode !== 'remove' && mode !== 'restore') throw new Error('mode must be "remove" or "restore".');
     const r = await strokeImageMask(proj, im, a, { key: 'filterMask', lower: mode === 'remove', clearTool: 'clear_image_filter_mask' });
@@ -2391,7 +2467,7 @@ tool('mask_image_filter_region', 'FILTER BRUSH — the agent\'s equivalent of on
 tool('clear_image_filter_mask', 'Remove the Filter brush mask from a photo (sets its filterMask to none, so its filter/adjustments apply to the WHOLE photo again). The old mask PNG is left on disk — nothing is deleted.',
   schema({ ...projProp, ...pageProp, imageId: S.str }, ['project', 'page', 'imageId']),
   async ({ project, page, imageId }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const im = getImage(p, imageId);
+    const p = photoPage(proj, page); const im = getImage(p, imageId);
     const had = !!im.filterMask;
     delete im.filterMask;
     return [txt(had ? `Cleared the filter brush on image ${imageId}; its filter applies everywhere again.` : `Image ${imageId} had no filter brush mask.`)];
@@ -2400,7 +2476,7 @@ tool('clear_image_filter_mask', 'Remove the Filter brush mask from a photo (sets
 tool('remove_image', 'Remove an image from a page. A free image is deleted; a slotted image becomes "not placed" (parked, stays available to re-place) — unless hard:true, which DELETES it outright (slotted or parked too).',
   schema({ ...projProp, ...pageProp, imageId: S.str, hard: { ...S.bool, description: 'Truly delete the image object even if slotted/parked (default: slotted → parked).' } }, ['project', 'page', 'imageId']),
   async ({ project, page, imageId, hard }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const im = getImage(p, imageId);
+    const p = photoPage(proj, page); const im = getImage(p, imageId);
     if (hard || im.free) { p.images = p.images.filter((i) => i.id !== imageId); return [txt(`Deleted image ${imageId}.`)]; }
     im.visible = false;
     return [txt(`Parked image ${imageId} (not placed). Pass hard:true to delete it.`)];
@@ -2409,7 +2485,7 @@ tool('remove_image', 'Remove an image from a page. A free image is deleted; a sl
 tool('clear_page', 'Reset a page\'s content in ONE call, keeping its id/type/layout. images (default true) TRULY DELETES every image object (visible, slotted and parked). Optionally also text:true (all text blocks + the page-level proverb) and decorations:true (stickers + patterns). Background colour/gradient/pattern-background are kept. Pass images:false to clear only text/decorations.',
   schema({ ...projProp, ...pageProp, images: { ...S.bool, description: 'Delete all images (default true).' }, text: { ...S.bool, description: 'Also delete all text blocks and the page proverb (default false).' }, decorations: { ...S.bool, description: 'Also delete all stickers and patterns (default false).' } }, ['project', 'page']),
   async ({ project, page, images, text, decorations }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const out = [];
+    const p = photoPage(proj, page); const out = [];
     if (images !== false) { out.push(`${(p.images || []).length} image(s)`); p.images = []; }
     if (text) { out.push(`${(p.textBlocks || []).length} text block(s)`); p.textBlocks = []; p.proverb = undefined; }
     if (decorations) { out.push(`${(p.decorations || []).length} decoration(s)`); p.decorations = []; }
@@ -2500,8 +2576,8 @@ function giveFrameMcp(proj, im, f) {
 tool('swap_images', 'Swap two photos\' frames. Same page (default): their slots/positions trade places. CROSS-PAGE: pass toPage (page index of imageIdB) — photo A takes B\'s frame on toPage and B moves to page into A\'s old frame (the app\'s drag-a-photo-onto-a-photo-on-another-page). In a cross-page swap the FRAME keeps its cell geometry, z-order, shape mask, border and shadow; each PHOTO keeps its own look (effects/filter/fade, erase + filter-brush masks, opacity, flips, caption, focus, cover zoom) and is re-fitted (auto cover) into its new cell. Refused for locked/background photos, spread (spanId) halves and locked pages.',
   schema({ ...projProp, ...pageProp, imageIdA: S.str, imageIdB: S.str, toPage: { ...S.integer, description: 'Page index of imageIdB for a CROSS-PAGE swap (omit, or = page, for a same-page swap).' } }, ['project', 'page', 'imageIdA', 'imageIdB']),
   async ({ project, page, imageIdA, imageIdB, toPage }) => edit(project, (proj) => {
-    const p = getPage(proj, page);
-    const q = toPage === undefined || toPage === null ? p : getPage(proj, toPage);
+    const p = photoPage(proj, page);
+    const q = toPage === undefined || toPage === null ? p : photoPage(proj, toPage);
     if (q === p) {
       const a = getImage(p, imageIdA); const b = getImage(p, imageIdB);
       const keys = ['slotId', 'slotRect', 'position', 'free', 'fit', 'manual', 'clipPolygon', 'focus', 'coverZoom'];
@@ -2525,7 +2601,7 @@ tool('swap_images', 'Swap two photos\' frames. Same page (default): their slots/
 tool('move_image_to_page', 'MOVE a photo from one page to another (the app\'s drag-a-photo-onto-another-page, dropped on empty space). The photo keeps its id and its WHOLE look (effects/filter/fade, border, shadow, shape mask, erase + filter-brush masks, opacity, flips, caption, crop pan/zoom, diagonal cut) and its size, and lands on top of toPage as a FRAMED (cover-fit) photo, centred at x,y (page px; default: page centre) — then kept wholly on the page (shifted inside; scaled down to fit with a small margin if larger than the page). Optional width rescales it proportionally. A free photo gets its own frame (a rotated free photo stays free); a parked (not placed) photo is placed at width (default 30% of the page width). It is removed from the source page. Refused for locked/background photos, spread (spanId) halves and locked pages.',
   schema({ ...projProp, ...pageProp, imageId: S.str, toPage: { ...S.integer, description: 'Target page index.' }, x: { ...S.num, description: 'Centre x on the target page (page px). Default: page centre.' }, y: { ...S.num, description: 'Centre y (page px). Default: page centre.' }, width: { ...S.num, description: 'New frame width (page px), height scales proportionally. Default: keep the size.' } }, ['project', 'page', 'imageId', 'toPage']),
   async ({ project, page, imageId, toPage, x, y, width }) => edit(project, (proj) => {
-    const from = getPage(proj, page); const to = getPage(proj, toPage);
+    const from = photoPage(proj, page); const to = photoPage(proj, toPage);
     const fi = proj.pages.indexOf(from); const ti = proj.pages.indexOf(to);
     if (from === to) throw new Error('toPage is the same page — use update_image to move a photo within its page.');
     const im = getImage(from, imageId);
@@ -2567,7 +2643,7 @@ tool('move_image_to_page', 'MOVE a photo from one page to another (the app\'s dr
 tool('unassign_image', 'Take a photo OFF its page and back to the album\'s "Unused" pool (the app\'s "Send to Unused" on a Not-placed tile / drop on the Images tray / Shift+Delete). Works for placed and parked (not placed) photos: the image object is removed from the page; the source file and the image registry entry are untouched, so the photo can be placed again anywhere (place_image). It only counts as unused if no other page uses the same file. Refused for spread (spanId) halves and locked pages.',
   schema({ ...projProp, ...pageProp, imageId: S.str }, ['project', 'page', 'imageId']),
   async ({ project, page, imageId }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const im = getImage(p, imageId); const pi = proj.pages.indexOf(p);
+    const p = photoPage(proj, page); const im = getImage(p, imageId); const pi = proj.pages.indexOf(p);
     if (im.spanId) throw new Error('Refused: this photo runs across a spread (spanId twin halves) — removing one half would break the twin.');
     if (p.locked) throw new Error(`Refused: page ${pi} is locked — unlock it first (update_page locked:false).`);
     p.images = p.images.filter((i) => i.id !== imageId);
@@ -2581,7 +2657,7 @@ tool('unassign_image', 'Take a photo OFF its page and back to the album\'s "Unus
 tool('move_image_to_slot', 'Move an existing image to a specific layout slot (cover-fits it there) without duplicating. If another image already occupies the target slot, the two swap slots. Revives the image if it was parked.',
   schema({ ...projProp, ...pageProp, imageId: S.str, slotId: S.str }, ['project', 'page', 'imageId', 'slotId']),
   async ({ project, page, imageId, slotId }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const im = getImage(p, imageId);
+    const p = photoPage(proj, page); const im = getImage(p, imageId);
     const layout = layoutById(p.layoutId); if (!layout) throw new Error(`Page layout "${p.layoutId}" is unknown.`);
     const slot = layout.slots.find((s) => s.id === slotId);
     if (!slot) throw new Error(`Slot "${slotId}" not in layout ${p.layoutId}. Slots: ${layout.slots.map((s) => s.id).join(', ')}`);
@@ -2604,8 +2680,8 @@ tool('move_image_to_slot', 'Move an existing image to a specific layout slot (co
 tool('copy_image_style', 'Copy the visual style (border, shadow, effects/filter, fit, focus + cover zoom) from one image to other images — to give a page or album a consistent look fast. Targets default to all OTHER visible images on the target page. Photo-specific masks are NOT copied: each target keeps its own eraseMask / filterMask (a Filter-brush mask is painted for one photo).',
   schema({ ...projProp, fromPage: S.integer, fromImageId: S.str, toPage: S.integer, toImageIds: { type: 'array', items: S.str } }, ['project', 'fromPage', 'fromImageId']),
   async ({ project, fromPage, fromImageId, toPage, toImageIds }) => edit(project, (proj) => {
-    const src = getImage(getPage(proj, fromPage), fromImageId);
-    const tp = getPage(proj, toPage ?? fromPage);
+    const src = getImage(photoPage(proj, fromPage), fromImageId);
+    const tp = photoPage(proj, toPage ?? fromPage);
     let targets = (tp.images || []).filter((im) => im.visible !== false && im.id !== fromImageId);
     if (toImageIds && toImageIds.length) targets = targets.filter((im) => toImageIds.includes(im.id));
     const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -2653,7 +2729,7 @@ tool('add_pattern', 'Add a decorative page pattern (drawn BEHIND the photos). pa
     UO.refreshUserOverlays(PATTERNS);
     const def = PATTERNS.find((p) => p.id === patternId);
     if (!def) throw new Error(`Unknown patternId "${patternId}". See list_catalog patterns.`);
-    const p = getPage(proj, page);
+    const p = photoPage(proj, page);
     const over = { opacity, color, finish, scale, positions };
     const existing = (p.decorations || []).find((d) => d.renderer === patternId);
     if (existing) {
@@ -2721,7 +2797,7 @@ const SHAPE_PROPS = {
 tool('add_shape', 'Add a LINE or SHAPE decoration — studio-album cross lines, dashed dividers, diagonal bands, accent bars, coloured stripe frames. kind: line {x1,y1,x2,y2, strokeWidth, color, dash ("dashed"|"dotted"|[on,off]), opacity} · band {x,y,width,height, rotation, color OR gradient {from,to,angle}, opacity} (a diagonal band: pass x1,y1,x2,y2 + strokeWidth as its thickness instead of a box) · rect_outline {x,y,width,height, strokeWidth, color, dash} (stroke drawn inside the box — e.g. a gold stripe frame 40px inside the page edge, or around a photo frame) · circle {x,y,width,height, color, fill:false+strokeWidth for a ring}. All px are page px; rotation is clockwise about the box top-left. behind:true puts it under the photos. Editable in the app (select / move / resize / rotate / delete / undo) and in update_decoration / remove_decoration. Returns the decoration id.',
   schema({ ...projProp, ...pageProp, ...SHAPE_PROPS }, ['project', 'page', 'kind']),
   async (a) => edit(a.project, (proj) => {
-    const p = getPage(proj, a.page); const m = proj.meta;
+    const p = photoPage(proj, a.page); const m = proj.meta;
     if (!SHAPE_KINDS.includes(a.kind)) throw new Error(`kind must be ${SHAPE_KINDS.join(' | ')}.`);
     const accent = themeById(m.theme)?.colors?.accent || '#B8945A';
     const sw = Number(a.strokeWidth) > 0 ? Number(a.strokeWidth) : (a.kind === 'band' ? Math.round(m.albumWidth * 0.04) : Math.max(3, Math.round(m.albumWidth * 0.003)));
@@ -2744,7 +2820,7 @@ tool('add_shape', 'Add a LINE or SHAPE decoration — studio-album cross lines, 
 tool('update_decoration', 'Update a sticker, pattern or SHAPE decoration by id (from get_page / add_sticker / add_pattern / add_shape). Shapes: any add_shape field (kind, x1..y2 for lines, x,y,width,height,rotation, color, strokeWidth, dash, gradient, fill, opacity, behind), scale (multiplies the size). Patterns: opacity (0..1), color (hex, or "theme" = follow the theme\'s art colour), finish ("foil" | "flat"), scale (multiplier on catalog size), positions (subset) — stored in `params` (null clears an override); x,y,size,rotation do not apply to full-page patterns. Stickers: opacity, x, y (top-left, album px), size (height, album px; width follows aspect), scale (multiplies current size), rotation (degrees clockwise about the top-left), and for tintable gold line art color (hex | "theme") + finish.',
   schema({ ...projProp, ...pageProp, decorationId: S.str, ...PATTERN_PARAM_PROPS, ...SHAPE_PROPS, color: PATTERN_PARAM_PROPS.color, opacity: PATTERN_PARAM_PROPS.opacity, scale: PATTERN_PARAM_PROPS.scale, size: { ...S.num, description: 'sticker: new height in album px (width keeps its aspect)' }, visible: S.bool }, ['project', 'page', 'decorationId']),
   async (a) => edit(a.project, (proj) => {
-    const p = getPage(proj, a.page); const d = (p.decorations || []).find((x) => x.id === a.decorationId);
+    const p = photoPage(proj, a.page); const d = (p.decorations || []).find((x) => x.id === a.decorationId);
     if (!d) throw new Error(`Decoration "${a.decorationId}" not found.`);
     if (a.visible !== undefined) d.visible = !!a.visible;
     if (d.type === 'shape') {
@@ -2795,7 +2871,7 @@ tool('add_sticker', 'Add a sticker (in FRONT of the photos). Provide svg (an SVG
     let cw = 100; let ch = 100;
     if (custom) { const meta = await sharp(custom).metadata(); cw = meta.width || 100; ch = meta.height || 100; }
     return edit(project, (proj) => {
-      const p = getPage(proj, page); const m = proj.meta;
+      const p = photoPage(proj, page); const m = proj.meta;
       if (!svg && !emoji && !custom) throw new Error('Provide svg (sticker id), emoji, or file (custom sticker).');
       let w; let h;
       if (custom) { h = size || Math.round(m.albumHeight * 0.22); w = Math.round(h * (cw / ch)); }
@@ -2880,7 +2956,7 @@ function stickerDims(id) {
 
 tool('remove_decoration', 'Remove a decoration or sticker by its id (from get_page).', schema({ ...projProp, ...pageProp, decorationId: S.str }, ['project', 'page', 'decorationId']),
   async ({ project, page, decorationId }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const n = p.decorations.length;
+    const p = photoPage(proj, page); const n = p.decorations.length;
     p.decorations = p.decorations.filter((d) => d.id !== decorationId);
     if (p.decorations.length === n) throw new Error(`Decoration "${decorationId}" not found.`);
     return [txt('Removed decoration.')];
@@ -2937,7 +3013,7 @@ const TEXT_TRANSFORM_PROP = { type: 'string', enum: TEXT_TRANSFORMS, description
 tool('add_text', 'Add a text block. type: custom|title|caption|date|proverb. Style with fontFamily (see catalog fonts), fontSize, color, align, italic, bold, fontWeight (100–900 or "normal"/"bold"; overrides bold), textTransform (none|uppercase|lowercase|capitalize — stored on the block; render_page applies it), letterSpacing (em/100 per unit: 10 ≈ 0.1em), lineHeight, rotation, curve (curved/bent text: −100..100, + arcs up, − arcs down, ±100 ≈ full circle), position x,y,width (album px); the block height is computed from fontSize × wrapped lines × lineHeight. Returns the new text id. Over a photo, set captionSafe:true for a guaranteed-readable look (white text + dark plate + outline + shadow) — or tune background (plate colour), strokeWidth+strokeColor (outline), shadow:true individually.',
   schema({ ...projProp, ...pageProp, content: S.str, type: S.str, x: S.num, y: S.num, width: S.num, fontFamily: S.str, fontSize: S.num, color: S.str, align: S.str, italic: S.bool, bold: S.bool, letterSpacing: S.num, lineHeight: S.num, rotation: S.num, fontWeight: TEXT_WEIGHT_PROP, textTransform: TEXT_TRANSFORM_PROP, curve: { ...S.num, description: 'Curved text bend −100..100 (0 = straight)' }, captionSafe: S.bool, background: S.str, strokeWidth: S.num, strokeColor: S.str, shadow: S.bool }, ['project', 'page', 'content']),
   async (a) => edit(a.project, (proj) => {
-    const p = getPage(proj, a.page); const tb = makeTextBlock(proj, a); p.textBlocks.push(tb);
+    const p = photoPage(proj, a.page); const tb = makeTextBlock(proj, a); p.textBlocks.push(tb);
     if (a.curve !== undefined) tb.style.curve = clamp(a.curve, -100, 100);
     return [txt(`Added ${tb.type} text (id ${tb.id}), box ${Math.round(tb.position.width)}×${tb.position.height} px at (${Math.round(tb.position.x)}, ${Math.round(tb.position.y)}).`)];
   }));
@@ -2945,23 +3021,23 @@ tool('add_text', 'Add a text block. type: custom|title|caption|date|proverb. Sty
 tool('add_proverb', 'Add a movable proverb text block to a page (a styled text block of type "proverb").',
   schema({ ...projProp, ...pageProp, text: S.str }, ['project', 'page', 'text']),
   async ({ project, page, text }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const tb = makeTextBlock(proj, { content: text, type: 'proverb', italic: true });
+    const p = photoPage(proj, page); const tb = makeTextBlock(proj, { content: text, type: 'proverb', italic: true });
     p.textBlocks.push(tb);
     return [txt(`Added proverb (id ${tb.id}).`)];
   }));
 
 tool('set_page_proverb', 'Set the page-level proverb text (auto-renders centred near the bottom). It is suppressed if the page has a proverb text block — for a movable/styled quote use add_proverb instead.',
   schema({ ...projProp, ...pageProp, text: S.str }, ['project', 'page', 'text']),
-  async ({ project, page, text }) => edit(project, (proj) => { getPage(proj, page).proverb = text; return [txt('Page proverb set.')]; }));
+  async ({ project, page, text }) => edit(project, (proj) => { photoPage(proj, page).proverb = text; return [txt('Page proverb set.')]; }));
 
 tool('clear_proverb', 'Clear the page-level proverb field (does not touch proverb text blocks — remove those with remove_text).',
   schema({ ...projProp, ...pageProp }, ['project', 'page']),
-  async ({ project, page }) => edit(project, (proj) => { getPage(proj, page).proverb = undefined; return [txt('Page proverb cleared.')]; }));
+  async ({ project, page }) => edit(project, (proj) => { photoPage(proj, page).proverb = undefined; return [txt('Page proverb cleared.')]; }));
 
 tool('update_text', 'Update a text block by id. Any of: content, fontFamily, fontSize, color, align, italic, bold, fontWeight (100–900 | normal | bold), textTransform (none|uppercase|…), letterSpacing, lineHeight, opacity(0–1), rotation, x, y, width, curve (curved/bent text −100..100, 0 = straight). The box height is recomputed from fontSize × lines × lineHeight. Legibility: background (plate colour, "" to clear), strokeWidth+strokeColor (outline; width 0 clears), shadow(true/false).',
   schema({ ...projProp, ...pageProp, textId: S.str, content: S.str, fontFamily: S.str, fontSize: S.num, color: S.str, align: S.str, italic: S.bool, bold: S.bool, letterSpacing: S.num, lineHeight: S.num, opacity: S.num, rotation: S.num, x: S.num, y: S.num, width: S.num, fontWeight: TEXT_WEIGHT_PROP, textTransform: TEXT_TRANSFORM_PROP, curve: { ...S.num, description: 'Curved text bend −100..100 (0 = straight)' }, captionSafe: S.bool, background: S.str, strokeWidth: S.num, strokeColor: S.str, shadow: S.bool }, ['project', 'page', 'textId']),
   async (a) => edit(a.project, (proj) => {
-    const p = getPage(proj, a.page); const tb = (p.textBlocks || []).find((t) => t.id === a.textId);
+    const p = photoPage(proj, a.page); const tb = (p.textBlocks || []).find((t) => t.id === a.textId);
     if (!tb) throw new Error(`Text "${a.textId}" not found.`);
     if (a.content !== undefined) tb.content = a.content;
     if (a.fontFamily !== undefined) tb.style.fontFamily = a.fontFamily;
@@ -2987,7 +3063,7 @@ tool('update_text', 'Update a text block by id. Any of: content, fontFamily, fon
 
 tool('remove_text', 'Remove a text block by id.', schema({ ...projProp, ...pageProp, textId: S.str }, ['project', 'page', 'textId']),
   async ({ project, page, textId }) => edit(project, (proj) => {
-    const p = getPage(proj, page); const n = p.textBlocks.length;
+    const p = photoPage(proj, page); const n = p.textBlocks.length;
     p.textBlocks = p.textBlocks.filter((t) => t.id !== textId);
     if (p.textBlocks.length === n) throw new Error(`Text "${textId}" not found.`);
     return [txt('Removed text.')];

@@ -22,6 +22,9 @@ import { ART_GOLD, stickerTint, themeArtColor, type ArtFinish } from '@/config/a
 import { borderFrameArt, getBorderFrame } from './borderFrames';
 import { blendThroughMask } from './maskBlend';
 import { ensureFontsLoaded } from './fontLoader';
+// Video pages (add-on): the still uses the playback compositor.
+import { firstFrame, videoLook } from './videoPages';
+import { stillCanvas } from './videoCompositor';
 
 /** Loader that turns a project-relative filename into a data URL. */
 export type ImageLoader = (filename: string) => Promise<string>;
@@ -972,6 +975,8 @@ export function buildTextObject(tb: TextBlock): FabricObject {
 export async function renderPageStatic(
   page: AlbumPage, meta: AlbumMeta, theme: Theme, load: ImageLoader, dpiScale = 1,
 ): Promise<string> {
+  // Video pages (add-on): their own, separate drawing — page look + first frame + texts.
+  if (page.type === 'video') return renderVideoPageStatic(page, meta, theme, load, dpiScale);
   await ensureFontsLoaded();
   // ⚠ Scale via the VIEWPORT TRANSFORM (exactly like the interactive editor),
   // NOT via a toDataURL `multiplier`. A fractional multiplier does not scale
@@ -1065,6 +1070,97 @@ export async function renderPageStatic(
   canvas.renderAll();
   // Canvas is already at the target pixel size via the viewport transform, so no
   // multiplier here (which would re-introduce the clipPath-scaling bug).
+  const url = canvas.toDataURL({ format: 'png', multiplier: 1 });
+  canvas.dispose();
+  return url;
+}
+
+// ── Video pages (add-on; contract src/types/video.types.ts) ──────────────────────
+// A video page's still = the FIRST FRAME of its first kept part (its stabilized copy when that
+// part uses it), drawn by the same 2D compositor as playback (videoCompositor.ts: background
+// colour, Fit / Fill, rotation, mirror, the part's filter) over the whole page. The frame comes
+// from the main process (window.pebble.videoFrame: a cached JPEG); the poster stands in when it
+// can't be made.
+const stillPaths = new Map<string, Promise<string>>();
+/** The still's path (relative to the photo folder): the first part's first frame, else the poster. */
+export function videoStillPath(page: AlbumPage, meta: AlbumMeta): Promise<string> {
+  const v = page.video;
+  if (!v) return Promise.resolve('');
+  const ff = firstFrame(v);
+  const api = typeof window !== 'undefined' ? window.pebble : undefined;
+  if (!api?.videoFrame || !meta.sourceFolder) return Promise.resolve(v.poster);
+  const key = `${meta.sourceFolder}|${ff.file}|${ff.at.toFixed(3)}`;
+  let p = stillPaths.get(key);
+  if (!p) {
+    p = api.videoFrame(meta.sourceFolder, ff.file, ff.at).catch(() => { stillPaths.delete(key); return v.poster; });
+    stillPaths.set(key, p);
+  }
+  return p;
+}
+
+/**
+ * The video page's look as ONE non-interactive image covering the whole page (background +
+ * the still placed by the compositor). `url` = the still (data URL). Null without a video.
+ */
+export async function buildVideoPosterObject(page: AlbumPage, meta: AlbumMeta, url: string, maxW = 1600): Promise<FabricImage | null> {
+  const v = page.video;
+  if (!v) return null;
+  let img: HTMLImageElement | null = null;
+  if (url) {
+    img = new Image();
+    try { await new Promise<void>((res, rej) => { img!.onload = () => res(); img!.onerror = () => rej(new Error('still')); img!.src = url; }); } catch { img = null; }
+  }
+  const c = stillCanvas(meta.albumWidth, meta.albumHeight, maxW, videoLook(v), img, firstFrame(v).part?.filter);
+  const fi = new FabricImage(c);
+  fi.set({
+    left: 0, top: 0, scaleX: meta.albumWidth / c.width, scaleY: meta.albumHeight / c.height,
+    selectable: false, evented: false, hoverCursor: 'default', objectCaching: false,
+  });
+  (fi as unknown as { pebbleType: string }).pebbleType = 'video-poster';
+  return fi;
+}
+
+/** Legacy single proverb (older projects) as text — same look as on photo pages. */
+function legacyProverbBlock(page: AlbumPage, meta: AlbumMeta, theme: Theme): TextBlock | null {
+  if (!page.proverb || page.textBlocks.some((t) => t.type === 'proverb' && t.visible)) return null;
+  return {
+    id: `${page.id}-prov`, content: page.proverb, type: 'proverb',
+    position: { x: meta.albumWidth * 0.1, y: meta.albumHeight * 0.86, width: meta.albumWidth * 0.8, height: 80, rotation: 0 },
+    style: {
+      fontFamily: theme.fonts.display, fontSize: Math.round(meta.albumHeight * 0.03),
+      fontWeight: 'normal', fontStyle: 'italic', color: theme.colors.text, align: 'center',
+      letterSpacing: 0, lineHeight: 1.3, textTransform: 'none', opacity: 0.9,
+    },
+    zIndex: 200, visible: true, locked: false,
+  };
+}
+
+/**
+ * A video page as a still (page thumbnails, page-turn textures, Welcome card, and the printed
+ * page when meta.videoPagesInPrint = 'frame'): the page look with the first part's first frame
+ * (see videoStillPath), then the texts. The still is read through the caller's loader (a path
+ * relative to the photo folder, like a photo).
+ */
+async function renderVideoPageStatic(page: AlbumPage, meta: AlbumMeta, theme: Theme, load: ImageLoader, dpiScale: number): Promise<string> {
+  await ensureFontsLoaded();
+  const s = dpiScale > 0 ? dpiScale : 1;
+  const W = Math.max(1, Math.round(meta.albumWidth * s)); const H = Math.max(1, Math.round(meta.albumHeight * s));
+  const canvas = new StaticCanvas(undefined, { width: W, height: H, backgroundColor: videoLook(page.video).background });
+  if (s !== 1) canvas.setViewportTransform([s, 0, 0, s, 0, 0]);
+  if (page.video) {
+    let url = '';
+    try { url = await load(await videoStillPath(page, meta)); } catch {
+      try { url = await load(page.video.poster); } catch { /* none — background only */ }
+    }
+    try {
+      const still = await buildVideoPosterObject(page, meta, url, Math.max(W, 2)); // at output resolution
+      if (still) canvas.add(still);
+    } catch { /* background only */ }
+  }
+  for (const tb of page.textBlocks) if (tb.visible) canvas.add(buildTextObject(tb));
+  const prov = legacyProverbBlock(page, meta, theme);
+  if (prov) canvas.add(buildTextObject(prov));
+  canvas.renderAll();
   const url = canvas.toDataURL({ format: 'png', multiplier: 1 });
   canvas.dispose();
   return url;

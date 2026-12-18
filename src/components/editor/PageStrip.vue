@@ -21,11 +21,21 @@ import { usePageImageActions } from '@/composables/usePageImageActions';
 import { useHistoryStore } from '@/stores/historyStore';
 import type { AlbumPage } from '@shared/pebble.types';
 import AppIcon from '@/components/ui/AppIcon.vue';
+// Video pages (add-on): menu items, thumbnail badge, no photo drops.
+import { useVideoPageActions } from '@/components/video/useVideoPageActions';
+import { isVideoPage, canBecomeVideoPage, fmtTime, videoOutputLength, videoLook, firstFrame } from '@/engine/videoPages';
+import type { PageVideo } from '@shared/video.types';
+/** What a video page's thumbnail shows: the page look + the first part's first frame (and its filter). */
+const videoStillKey = (v: PageVideo) => { const f = firstFrame(v); return JSON.stringify([videoLook(v), f.file, f.at, f.part?.filter ?? null]); };
+import { pageThumbs } from '@/components/video/videoState';
+import { useAppStore } from '@/stores/appStore';
 
 const project = useProjectStore();
 const editor = useEditorStore();
 const actions = usePageImageActions();
 const history = useHistoryStore();
+const videoActions = useVideoPageActions();
+const app = useAppStore();
 /** Hover time over a page thumbnail (while dragging a photo) before it opens. */
 const DWELL_MS = 450;
 const dragFrom = ref<number | null>(null);
@@ -34,13 +44,13 @@ const dropTarget = ref<number | null>(null);
  *  never clipped by the page-strip's scroll container). */
 const menu = ref<{ x: number; y: number; index: number } | null>(null);
 function openMenu(e: MouseEvent, i: number) {
-  menu.value = { x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 170), index: i };
+  menu.value = { x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 200), index: i };
 }
 function closeMenu() { menu.value = null; }
 function toggleLock(i: number) { const p = project.pages[i]; if (p) { p.locked = !p.locked; project.markDirty(); editor.requestRender(); } }
 
 const badge: Record<string, string> = {
-  cover: 'Cover', back_cover: 'Back', spread: 'Spread', single: 'Single', divider: 'Divider',
+  cover: 'Cover', back_cover: 'Back', spread: 'Spread', single: 'Single', divider: 'Divider', video: 'Video',
 };
 
 /** Count of images assigned to a page but not placed in its layout. */
@@ -50,6 +60,7 @@ function unplacedCount(p: AlbumPage): number {
 
 // --- Live page thumbnails (rendered at low resolution) ----------------------
 const thumbs = reactive<Record<string, string>>({});
+pageThumbs.value = thumbs; // shared with the Audio tab's page blocks (add-on)
 const queue: number[] = [];
 let running = false;
 async function renderThumb(i: number) {
@@ -102,6 +113,15 @@ watch(() => project.project, (now, before) => {
   const old = new Map(before.pages.map((p) => [p.id, JSON.stringify(p)]));
   now.pages.forEach((p, i) => { if (all || old.get(p.id) !== JSON.stringify(p) || !thumbs[p.id]) enqueue(i); });
 });
+// Video pages: their video / poster / type / look / first frame changed (incl. undo of a
+// conversion on another page) → re-thumbnail those pages.
+watch(
+  () => project.pages.map((p) => `${p.id}\n${p.type}|${p.video?.poster ?? ''}|${p.video?.width ?? ''}|${p.video ? videoStillKey(p.video) : ''}`),
+  (now, before) => {
+    const prev = new Map((before ?? []).map((k) => [k.slice(0, k.indexOf('\n')), k]));
+    now.forEach((k, i) => { const old = prev.get(k.slice(0, k.indexOf('\n'))); if (old !== undefined && old !== k) enqueue(i); });
+  },
+);
 // A theme change recolours every page (backgrounds + un-overridden decoration art).
 watch(() => project.meta?.theme, (n, o) => { if (o !== undefined && n !== o) project.pages.forEach((_, i) => enqueue(i)); });
 // Decoration art colour on ANY page (e.g. "Whole album", or its undo while
@@ -134,6 +154,7 @@ function stopDwell() { if (dwellTimer) clearTimeout(dwellTimer); dwellTimer = nu
 function onDragOver(e: DragEvent, i: number) {
   dropTarget.value = i;
   if (!isImageDrag(e)) return; // page reorder: no dwell
+  if (isVideoPage(project.pages[i])) return; // a video page takes no photos: don't open it
   lastOverAt = performance.now();
   if (dwellIndex === i) return;
   stopDwell();
@@ -155,6 +176,10 @@ function onDrop(e: DragEvent, to: number) {
   dropTarget.value = null;
   stopDwell();
   const move = movePayloadFromDrop(e);
+  if (move && isVideoPage(project.pages[to])) {
+    app.toast(`Page ${to + 1} is a video page — it holds a video and text, no photos.`, 'error', 3000);
+    return;
+  }
   if (move) {
     actions.assignToPage(move, to); // undoable; thumbnails refresh via maskSig
     return;
@@ -219,6 +244,11 @@ function addPage() {
              :style="{ background: p.backgroundColor || '#fff' }">
           <img v-if="thumbs[p.id]" :src="thumbs[p.id]" class="w-full h-full object-contain" :alt="`Page ${i + 1}`" />
           <AppIcon v-else name="image" :size="20" class="animate-pulse" />
+          <!-- Video page: film badge + length (or "no video yet"). -->
+          <span v-if="p.type === 'video'" class="absolute left-1 bottom-1 h-[18px] px-1 rounded bg-black/70 text-white text-2xs font-medium inline-flex items-center gap-1 tabular-nums"
+                :title="p.video ? `Video page · plays ${fmtTime(videoOutputLength(p.video))}` : 'Video page — no video yet'" data-video-badge>
+            <AppIcon name="film" :size="11" />{{ p.video ? fmtTime(videoOutputLength(p.video)) : '—' }}
+          </span>
           <!-- Warning badge: images assigned to this page but not placed in the layout. -->
           <span v-if="unplacedCount(p) > 0"
                 class="absolute top-1 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-pebble-warning text-pebble-on-warning text-2xs font-bold flex items-center justify-center"
@@ -252,6 +282,9 @@ function addPage() {
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="project.duplicatePage(menu.index); editor.requestRender(); closeMenu()"><AppIcon name="copy" :size="14" class="text-pebble-text-dim" />Duplicate page</button>
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="editor.setPage(menu.index); closeMenu()"><AppIcon name="arrow-right" :size="14" class="text-pebble-text-dim" />Go to page</button>
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="toggleLock(menu.index); closeMenu()"><AppIcon :name="project.pages[menu.index]?.locked ? 'unlock' : 'lock'" :size="14" class="text-pebble-text-dim" />{{ project.pages[menu.index]?.locked ? 'Unlock page' : 'Lock page' }}</button>
+          <!-- Video pages (add-on) -->
+          <button v-if="canBecomeVideoPage(project.pages[menu.index])" type="button" role="menuitem" data-menu="to-video" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="videoActions.convertToVideo(menu.index); closeMenu()"><AppIcon name="film" :size="14" class="text-pebble-text-dim" />Convert to video page</button>
+          <button v-else-if="isVideoPage(project.pages[menu.index])" type="button" role="menuitem" data-menu="to-photo" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="videoActions.convertToPhoto(menu.index); closeMenu()"><AppIcon name="image" :size="14" class="text-pebble-text-dim" />Convert to photo page</button>
           <div class="border-t border-pebble-border my-1" />
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded text-pebble-danger hover:bg-pebble-danger/15" @click="deletePageAt(menu.index); closeMenu()"><AppIcon name="trash" :size="14" />Delete page</button>
         </div>

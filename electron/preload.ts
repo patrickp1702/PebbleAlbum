@@ -148,6 +148,25 @@ const api: PebbleApi = {
     ipcRenderer.on('folderdup:progress', (_e, p) => cb(p));
   },
 
+  // Video pages (VideoApi — src/types/video.types.ts, electron/ipc/video.ipc.ts)
+  pickVideo: (sourceFolder) => ipcRenderer.invoke('video:pick', sourceFolder),
+  convertVideo: (sourceFolder, file) => ipcRenderer.invoke('video:convert', sourceFolder, file),
+  videoUrl: (sourceFolder, file) => ipcRenderer.invoke('video:url', sourceFolder, file),
+  readVideoPoster: (sourceFolder, poster) => ipcRenderer.invoke('video:poster', sourceFolder, poster),
+  onVideoConvertProgress: (cb) => {
+    const h = (_e: unknown, p: { file: string; pct: number }) => cb(p);
+    ipcRenderer.on('video:convertProgress', h);
+    return () => { ipcRenderer.removeListener('video:convertProgress', h); };
+  },
+  stabilizeVideo: (sourceFolder, file) => ipcRenderer.invoke('video:stabilize', sourceFolder, file),
+  cancelStabilize: (sourceFolder, file) => ipcRenderer.invoke('video:stabilizeCancel', sourceFolder, file),
+  onVideoStabilizeProgress: (cb) => {
+    const h = (_e: unknown, p: { file: string; pct: number }) => cb(p);
+    ipcRenderer.on('video:stabilizeProgress', h);
+    return () => { ipcRenderer.removeListener('video:stabilizeProgress', h); };
+  },
+  videoFrame: (sourceFolder, file, atSec) => ipcRenderer.invoke('video:frame', sourceFolder, file, atSec),
+
   // Album agent (AgentApi — src/types/agent.types.ts, electron/ipc/agent.ipc.ts)
   agentSettingsGet: () => ipcRenderer.invoke('agent:settingsGet'),
   agentSettingsSave: (s) => ipcRenderer.invoke('agent:settingsSave', s),

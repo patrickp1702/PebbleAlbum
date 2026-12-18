@@ -80,6 +80,13 @@ export const ICONS = {
   // --- media -----------------------------------------------------------------
   play: 'M6 4l14 8-14 8z',
   pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
+  // Video pages (add-on): the video's own sound.
+  volume: 'M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13',
+  'volume-x': 'M11 5 6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6',
+  // Video pages (add-on): part speed, stabilize, transition between parts.
+  gauge: 'M4.9 18a9 9 0 1 1 14.2 0M12 13l4-5M12 13h.01',
+  stabilize: `M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3${circle(12, 12, 3)}`,
+  transition: 'M3 5l9 7-9 7zM21 5l-9 7 9 7z',
   music: `M9 18V5l12-2v13${circle(6, 18, 3)}${circle(18, 16, 3)}`,
   film: `${rect(3, 5, 13, 14, 2)}M16 10l5-3v10l-5-3`,
   camera: `M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z${circle(12, 13.5, 3.5)}`,

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import ffmpegStatic from 'ffmpeg-static';
 import { libraryDir } from '../libraryDir';
+import { pebbleRoot } from './project.ipc';
 import type { MusicTrack } from '../../src/types/ipc.types';
 
 const AUDIO_EXT = new Set(['.mp3', '.m4a', '.aac', '.wav', '.ogg', '.flac']);
@@ -151,7 +152,8 @@ function transcodeToStandardMp4(input: string, output: string): Promise<boolean>
  * (no blocking dialog), then reveal it. Returns the written path.
  */
 export async function saveVideo(data: ArrayBuffer, defaultName: string): Promise<string | null> {
-  const dir = path.join(app.getPath('documents'), 'Pebble', 'exports');
+  // <pebbleRoot>/exports = ~/Documents/Pebble/exports (PEBBLE_HOME moves it for test instances).
+  const dir = path.join(pebbleRoot(), 'exports');
   await fs.mkdir(dir, { recursive: true });
   const wantMp4 = path.extname(defaultName).toLowerCase() === '.mp4';
   const stem = path.basename(defaultName, path.extname(defaultName)).replace(/[^a-z0-9_\- ]/gi, '') || 'slideshow';

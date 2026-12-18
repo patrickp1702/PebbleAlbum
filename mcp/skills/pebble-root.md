@@ -42,6 +42,7 @@ both skills, do the photo first, then the layout.
   is safer than `hard:true`.
 - If the request is unclear and a wrong guess would undo real work, ask one short
   question. Otherwise choose sensibly and say what you chose.
+- A video page (`type: "video"`) is not editable: leave it alone.
 
 ## If a tool you read about isn't in your list
 Skills serve several agents, and not all have every tool. Skip that step or use

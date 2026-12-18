@@ -291,6 +291,8 @@ async function albumInfo(projectPath, activePage) {
   return {
     name: m.name || path.basename(projectPath, '.pebble'), path: projectPath, pageCount, sourceFolder: m.sourceFolder || '',
     activePage: ap, width: m.albumWidth, height: m.albumHeight, theme: m.theme,
+    // Video pages (app add-on): the model is told to leave them alone (protocol.mjs albumLines).
+    videoPages: (Array.isArray(proj?.pages) ? proj.pages : []).map((p, i) => (p?.type === 'video' ? i : -1)).filter((i) => i >= 0),
   };
 }
 

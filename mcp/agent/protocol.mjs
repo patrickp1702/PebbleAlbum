@@ -21,6 +21,9 @@
  * other tools and rules, so the runner starts a new chat. Raise it when either changes.
  * 2 = AI pictures (enhance_photo / enhance_decide) + root skill; 1 / absent = before that.
  */
+// Video pages (app add-on) did NOT raise it: the tools are the same (they refuse a video page with
+// a clear error) and every message names the album's video pages (videoPagesLine) — so existing
+// chats, e.g. on photo-only albums, are not reset by that add-on.
 export const PROTOCOL_VERSION = 2;
 
 /**
@@ -150,8 +153,17 @@ const pageForUser = (i) => `page ${i + 1} (index ${i})`;
 /** The page-numbering rule, stated plainly in every user message (the app shows pages 1-based). */
 export const PAGE_RULE = 'The user numbers pages from 1 as shown in the app (cover = page 1). Tool `page` args are 0-based: user\'s page N = page index N-1.';
 
+/** "Page N is a video page …" (users count from 1), or '' when the album has none. */
+function videoPagesLine(album) {
+  const v = Array.isArray(album?.videoPages) ? album.videoPages.filter((i) => Number.isInteger(i) && i >= 0) : [];
+  if (!v.length) return '';
+  return v.length === 1
+    ? `Page ${v[0] + 1} is a video page: not editable, leave it alone.`
+    : `Pages ${v.map((i) => i + 1).join(', ')} are video pages: not editable, leave them alone.`;
+}
+
 /**
- * Album context lines. `album` = { name, pageCount, activePage, width, height, theme }.
+ * Album context lines. `album` = { name, pageCount, activePage, width, height, theme, videoPages? }.
  * The album's absolute path is NOT sent (privacy): every `project` argument is forced anyway.
  */
 function albumLines(album) {
@@ -162,6 +174,7 @@ function albumLines(album) {
     `- Pages: ${album.pageCount} (user's pages 1–${album.pageCount} = indexes 0–${Math.max(0, album.pageCount - 1)})`,
     `- The user is looking at: ${page}`,
     `- Album size: ${size}; theme: ${album.theme || 'default'}`,
+    ...(videoPagesLine(album) ? [`- ${videoPagesLine(album)}`] : []),
   ];
 }
 
@@ -215,6 +228,7 @@ export function buildFollowUpMessage({ album, text, maxCalls, isAnswer = false, 
     `(Pebble album agent — album "${album.name}", ${album.pageCount} pages${page}. Same protocol as before: reply with one JSON object in a \`\`\`json code block — calls (max ${maxCalls}), done or ask.)`,
     `(${PAGE_RULE})`,
     '(If this is a different kind of task, check pebble_guide for the skill to read.)',
+    ...(videoPagesLine(album) ? [`(${videoPagesLine(album)})`] : []), // video pages may have been added since the chat began
   ];
   if (undone) lines.push('(The user undid your last run: the album is back to how it was before it. Re-read it before you continue.)');
   else if (INTERRUPTED[interrupted]) lines.push(`(Your previous turn was interrupted: ${INTERRUPTED[interrupted]}. Its last tool calls may not have run; re-check with get_page before continuing.)`);

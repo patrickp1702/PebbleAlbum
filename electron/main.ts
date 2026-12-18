@@ -24,8 +24,12 @@ import { registerEnhanceJobIpc } from './ipc/enhanceJobs';
 import { registerBlendIpc } from './ipc/blend.ipc';
 import { registerSvgStudioIpc } from './ipc/svgStudio.ipc';
 import { registerAgentIpc } from './ipc/agent.ipc';
+import { registerVideoIpc, registerMediaScheme } from './ipc/video.ipc';
 
 const __dirnameLocal = path.dirname(fileURLToPath(import.meta.url));
+// Video pages: <video> streams album videos through pebble-media:// (Range requests
+// for seeking). A privileged scheme must be declared before the app is ready.
+registerMediaScheme();
 let mainWindow: BrowserWindow | null = null;
 
 // Dev/test only: PEBBLE_DEBUG_PORT=9223 exposes the Chrome DevTools protocol so
@@ -171,6 +175,7 @@ app.whenReady().then(() => {
   registerBlendIpc();
   registerSvgStudioIpc();
   registerAgentIpc();
+  registerVideoIpc(); // video pages (add-on): pick / convert / stream
   createWindow();
 
   app.on('activate', () => {

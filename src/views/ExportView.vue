@@ -10,10 +10,11 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useAppStore } from '@/stores/appStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { renderPageStatic } from '@/engine/pageRenderer';
-import { runExport, runPrintChecklist, ExportRequest, ExportFormat } from '@/engine/exportEngine';
+import { runExport, runPrintChecklist, ExportRequest, ExportFormat, videoPagesInRange } from '@/engine/exportEngine';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppDropdown from '@/components/ui/AppDropdown.vue';
 import AppSlider from '@/components/ui/AppSlider.vue';
+import AppSegmented from '@/components/ui/AppSegmented.vue';
 import AppProgress from '@/components/ui/AppProgress.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
@@ -28,6 +29,25 @@ const req = reactive<ExportRequest>({
   range: 'all', rangeStart: 1, rangeEnd: project.pages.length, outputDir: '', openAfter: true,
 });
 const busy = ref(false);
+// Video pages (add-on): left out of PDF / JPEG / PNG — say so, and count only printed pages.
+const currentIdx = computed(() => Math.min(editor.activePageIndex, project.pages.length - 1));
+const VIDEO_PRINT_OPTIONS = [
+  { value: 'skip' as const, label: 'Leave out', title: 'Video pages are not printed (they play in Save video)' },
+  { value: 'frame' as const, label: 'Print first frame', title: 'Print each video page as a normal page: the first frame of its first part, with its texts' },
+];
+const videoCount = computed(() => project.pages.filter((p) => p.type === 'video').length);
+/** Album-level (meta.videoPagesInPrint): leave video pages out (default) or print their first frame. */
+const videoPrint = computed<'skip' | 'frame'>({
+  get: () => (project.meta?.videoPagesInPrint === 'frame' ? 'frame' : 'skip'),
+  set: (v) => {
+    const m = project.meta;
+    if (!m || (m.videoPagesInPrint === 'frame') === (v === 'frame')) return;
+    if (v === 'frame') m.videoPagesInPrint = 'frame'; else delete m.videoPagesInPrint;
+    project.markDirty();
+  },
+});
+const videoSkipped = computed(() => (videoPrint.value === 'frame' ? 0 : videoPagesInRange(req, project.pages, currentIdx.value)));
+const printedPages = computed(() => (videoPrint.value === 'frame' ? project.pages.length : project.pages.filter((p) => p.type !== 'video').length));
 const progress = reactive({ pct: 0, step: '' });
 
 const warnings = computed(() => {
@@ -64,7 +84,8 @@ async function doExport() {
     app.toast('Export complete.', 'success');
     if (req.openAfter) await window.pebble.revealInExplorer(Array.isArray(result) ? result[0] : result);
   } catch (e) {
-    app.toast('Export failed.', 'error');
+    const m = String((e as Error)?.message ?? '');
+    app.toast(/video pages|Nothing to export/.test(m) ? m : 'Export failed.', 'error', 5000);
   } finally { busy.value = false; }
 }
 </script>
@@ -74,7 +95,7 @@ async function doExport() {
     <header class="pa-topbar">
       <AppIconButton icon="arrow-left" label="Back to the editor" @click="router.push('/editor')" />
       <h1 class="font-semibold">Export album</h1>
-      <span v-if="project.meta?.name" class="text-pebble-text-dim truncate">{{ project.meta.name }} · {{ project.pages.length }} page{{ project.pages.length === 1 ? '' : 's' }}</span>
+      <span v-if="project.meta?.name" class="text-pebble-text-dim truncate" data-export-count>{{ project.meta.name }} · {{ printedPages }} page{{ printedPages === 1 ? '' : 's' }}{{ printedPages !== project.pages.length ? ` (+${project.pages.length - printedPages} video)` : '' }}</span>
     </header>
 
     <main class="flex-1 overflow-auto">
@@ -96,6 +117,16 @@ async function doExport() {
               <label class="block"><span class="pa-label">From page</span><input type="number" v-model.number="req.rangeStart" class="pa-input w-full mt-1 tabular-nums" /></label>
               <label class="block"><span class="pa-label">To page</span><input type="number" v-model.number="req.rangeEnd" class="pa-input w-full mt-1 tabular-nums" /></label>
             </div>
+
+            <!-- Video pages (add-on): album-level choice, also used by Preview's Save PDF. -->
+            <div v-if="videoCount" class="flex items-center gap-3" data-export-video-print>
+              <span class="pa-label flex items-center gap-1.5 shrink-0"><AppIcon name="film" :size="14" />Video pages</span>
+              <AppSegmented v-model="videoPrint" :options="VIDEO_PRINT_OPTIONS" />
+            </div>
+            <p v-if="videoSkipped" class="flex items-start gap-1.5 text-xs text-pebble-text-dim" data-export-video-note>
+              <AppIcon name="film" :size="14" class="mt-px shrink-0" />
+              <span>{{ videoSkipped }} video page{{ videoSkipped === 1 ? ' is' : 's are' }} left out of PDF/JPEG/PNG; {{ videoSkipped === 1 ? 'it appears' : 'they appear' }} in Save video. Pages after {{ videoSkipped === 1 ? 'it' : 'them' }} move one side over in the printed book.</span>
+            </p>
 
             <AppSlider v-if="req.format === 'jpeg'" label="JPEG quality" :min="50" :max="100" v-model="req.quality" unit="%" :reset-to="95" />
           </section>

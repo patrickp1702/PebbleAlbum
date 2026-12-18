@@ -15,7 +15,7 @@
  *               page navigation stays usable (stores/agentStore.ts).
  * Implements the core keyboard shortcuts and the save/export actions.
  */
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import { useProjectStore } from '@/stores/projectStore';
 import { useEditorStore } from '@/stores/editorStore';
@@ -35,11 +35,14 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppTabs from '@/components/ui/AppTabs.vue';
+import type { IconName } from '@/components/ui/icons';
 import AppModal from '@/components/ui/AppModal.vue';
 import AiConnectModal from '@/components/editor/AiConnectModal.vue';
 import PhotoSelectionView from '@/components/editor/PhotoSelectionView.vue';
 import CutoutEditor from '@/components/editor/CutoutEditor.vue';
-import { SlideshowPlaylist, recordSlideshow, cancelRecording, slideshowTotalSec, pageDuration, type RecordProgress, type SceneHandle } from '@/engine/slideshowMedia';
+import { SlideshowPlaylist, recordSlideshow, cancelRecording, slideshowTotalSec, hasPlayableVideo, type RecordProgress, type SceneHandle } from '@/engine/slideshowMedia';
+import { showSlots, restAt, type ShowSlot } from '@/engine/showClock';
+import { AlbumAudio } from '@/engine/albumAudio';
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { runExport } from '@/engine/exportEngine';
 import type { MusicTrack } from '@shared/ipc.types';
@@ -55,6 +58,12 @@ import { MOD, isTextEntry, isRangeInput } from '@/composables/keyboard';
 import { useAgentStore } from '@/stores/agentStore';
 import AgentChatPanel from '@/components/agent/AgentChatPanel.vue';
 import AiSettingsModal from '@/components/ai/AiSettingsModal.vue';
+// ── Video pages (add-on, part A: editor only — panel + timeline swap, canvas rules) ──
+import VideoPanel from '@/components/video/VideoPanel.vue';
+import VideoTimeline from '@/components/video/VideoTimeline.vue';
+import AudioTimeline from '@/components/video/AudioTimeline.vue';
+import { isVideoPage } from '@/engine/videoPages';
+import { useVideoPageActions } from '@/components/video/useVideoPageActions';
 
 const router = useRouter();
 const project = useProjectStore();
@@ -100,15 +109,12 @@ const turnScene = ref<InstanceType<typeof PageTurnScene> | null>(null);
 const autoplay = ref(false);
 const loopShow = ref(true);
 const kenBurns = ref(true);
-let slideTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Album-wide default seconds per page (each page can override). Persisted. */
 const intervalSec = computed({
   get: () => project.meta?.slideshowInterval ?? 4,
   set: (v: number) => { if (project.meta && !locked.value) { project.meta.slideshowInterval = Math.max(1, v); project.markDirty(); } },
 });
-/** The active page's dwell time in the show (per-page override or default). */
-const currentPageSec = () => pageDuration(project.pages[editor.activePageIndex], project.meta);
 
 /** Named transition styles (persisted in meta.pageTurnStyle). */
 const TURN_STYLES = [
@@ -150,38 +156,137 @@ async function addMusicFiles() {
     if (added.length) { await loadMusicList(); app.toast(`Added ${added.length} track(s) to your music library.`, 'success'); }
   } catch { app.toast('Could not add music.', 'error'); }
 }
-async function startMusic() {
+// ── The show clock drives autoplay (add-on: src/engine/showClock.ts) ────────────
+// Every page has a slot (turn into it + its dwell; a video page: the length of its cuts).
+// A wall clock runs from the rest time of the page Play was pressed on; when it passes the
+// slot end of the page on screen, the page turns. The SAME slots place the album audio clips
+// (albumAudio.ts) and drive "Save video", so the file sounds like the preview. Manual turns
+// (arrows) re-anchor the clock on the new page. Albums without video pages or audio clips
+// just turn every page after its dwell, as before.
+let show: { slots: ShowSlot[]; t0: number; w0: number; expect: number; turningAt: number } | null = null;
+let showTimer: ReturnType<typeof setInterval> | null = null;
+let albumAudio: AlbumAudio | null = null;
+let lastAudioSync = 0;
+/** Show time now (seconds), or null when autoplay is off. */
+function showNow(): number | null { return show ? show.t0 + (performance.now() - show.w0) / 1000 : null; }
+/** Re-anchor the clock at page `i`'s rest time (+ `extra` seconds into it). */
+function anchorShow(i: number, extra = 0) {
+  const slots = showSlots(project.pages, project.meta);
+  const slot = slots[i];
+  if (!slot) { show = null; return; }
+  show = { slots, t0: restAt(slot) + Math.max(0, extra), w0: performance.now(), expect: i, turningAt: 0 };
+  albumAudio?.seek(show.t0);
+}
+async function startMusic(at: number) {
   stopMusic();
   const paths = selectedMusic.value;
+  const clips = project.meta?.audioClips ?? [];
+  if (clips.length) {
+    const aa = new AlbumAudio();
+    albumAudio = aa;
+    await aa.load(clips);
+    if (albumAudio !== aa) { aa.dispose(); return; } // stopped while loading
+    aa.start(showNow() ?? at);
+  }
   if (!paths.length) return;
-  playlist = new SlideshowPlaylist(true);
-  const n = await playlist.load(paths);
-  if (n) playlist.start(); else { playlist.dispose(); playlist = null; }
+  const pl = new SlideshowPlaylist(true);
+  playlist = pl;
+  const n = await pl.load(paths);
+  if (playlist !== pl) { pl.dispose(); return; } // stopped while loading
+  // Started mid-album: the (looping) playlist starts where it would be at this point of the show
+  // (`at` = where Play was pressed — on page 1 the music starts at its very beginning, as before,
+  // not skipped ahead by the time the tracks took to decode).
+  if (n) { pl.start(at); if (videoPlaying) pl.duck(true, 0.01); } else { pl.dispose(); playlist = null; }
 }
-function stopMusic() { if (playlist) { playlist.stop(0.6); const p = playlist; setTimeout(() => p.dispose(), 800); playlist = null; } }
+function stopMusic() {
+  if (playlist) { playlist.stop(0.6); const p = playlist; setTimeout(() => p.dispose(), 800); playlist = null; }
+  if (albumAudio) { albumAudio.stop(0.3); const a = albumAudio; setTimeout(() => a.dispose(), 400); albumAudio = null; }
+}
 
-function stopAutoplay() { if (slideTimer) { clearTimeout(slideTimer); slideTimer = null; } stopMusic(); }
-/** Per-page dwell chain: each page stays for ITS duration, then turns. */
-function scheduleNextTurn() {
-  if (slideTimer) clearTimeout(slideTimer);
-  slideTimer = setTimeout(() => {
-    if (!previewMode.value || !autoplay.value) return;
-    if (editor.activePageIndex < project.pages.length - 1) turnScene.value?.next();
-    else if (loopShow.value) editor.setPage(0);
-    else { autoplay.value = false; return; }
-    scheduleNextTurn();
-  }, currentPageSec() * 1000);
+function stopAutoplay() {
+  if (showTimer) { clearInterval(showTimer); showTimer = null; }
+  show = null;
+  turnScene.value?.setShowClock(null);
+  stopMusic();
 }
+/** Every 50 ms: turn the page when the clock passes its slot end (or loop / stop at the end). */
+function tickShow() {
+  const t = showNow();
+  if (!show || t === null || !previewMode.value || !autoplay.value) return;
+  const i = editor.activePageIndex;
+  const slot = show.slots[i];
+  if (!slot) return;
+  // Clips follow the wall clock (their own AudioContext drifts a little over minutes).
+  if (albumAudio?.playing && performance.now() - lastAudioSync > 1000) {
+    lastAudioSync = performance.now();
+    const p = albumAudio.position();
+    if (p !== null && Math.abs(p - t) > 0.15) albumAudio.seek(t);
+  }
+  if (show.turningAt && performance.now() - show.turningAt > (slot.turnIn + 5) * 1000) show.turningAt = 0; // a turn that never came
+  if (t < slot.end - 0.01 || show.turningAt) return;
+  if (i < project.pages.length - 1) {
+    show.expect = i + 1;
+    show.turningAt = performance.now();
+    turnScene.value?.next();
+  } else if (loopShow.value) {
+    show.expect = 0;
+    // A one-page album: setPage(0) changes nothing, so a video page would not play again.
+    if (editor.activePageIndex === 0 && isVideoPage(project.pages[0])) void turnScene.value?.jumpTo(0);
+    else editor.setPage(0);
+    anchorShow(0); // the playlist keeps playing (as before); clips start again at 0
+  } else {
+    autoplay.value = false;
+  }
+}
+// Video pages in the preview: the album music fades out under the video and back after it.
+let videoPlaying = false;
+function onVideoPlaying(on: boolean) {
+  videoPlaying = on;
+  playlist?.duck(on);
+}
+watch(previewMode, (on) => { if (!on) videoPlaying = false; });
 function startAutoplay() {
   stopAutoplay();
-  scheduleNextTurn();
-  void startMusic();
+  const i = editor.activePageIndex;
+  // Play pressed on a video page that is already playing: the clock continues from where it is.
+  const extra = isVideoPage(project.pages[i]) ? (turnScene.value?.liveOutTime() ?? 0) : 0;
+  anchorShow(i, extra);
+  if (!show) return;
+  const setClock = () => turnScene.value?.setShowClock(() => showNow() ?? 0);
+  // Entering Preview with Play still on: the scene mounts after this watcher — set it then.
+  if (turnScene.value) setClock(); else void nextTick(() => { if (show) setClock(); });
+  showTimer = setInterval(tickShow, 50);
+  void startMusic(show.t0);
 }
 watch([autoplay, () => previewMode.value], () => {
   if (previewMode.value && autoplay.value) startAutoplay(); else stopAutoplay();
 });
-// A manual page change while playing restarts the dwell for the new page.
-watch(() => editor.activePageIndex, () => { if (previewMode.value && autoplay.value) scheduleNextTurn(); });
+// "Every" (or the turn speed) changed while playing: the slots are cached at the anchor, so
+// re-anchor on the page on screen (same time into it) — the new timing applies from now on,
+// as it did before the show clock (not only after the next loop / manual turn).
+watch(() => [project.meta?.slideshowInterval, project.meta?.pageTurnSpeed], () => {
+  if (!show || !previewMode.value || !autoplay.value) return;
+  const i = editor.activePageIndex;
+  const t = showNow(); const old = show.slots[i];
+  anchorShow(i, t !== null && old ? t - restAt(old) : 0);
+});
+// A page change while playing: the clock's own turn (expected) carries on; a manual one
+// (arrows, page buttons) re-anchors the clock at the new page.
+watch(() => editor.activePageIndex, (i) => {
+  if (!show || !previewMode.value || !autoplay.value) return;
+  if (i === show.expect) {
+    show.turningAt = 0;
+    // No album audio clips and no video to keep in step with: as before the show clock, the
+    // page rests its whole dwell from the moment its turn ended (a slow turn — big pages to
+    // render — does not eat into it). Shift the clock back by how late the turn ended.
+    const slot = show.slots[i]; const t = showNow();
+    if (slot && t !== null && !project.meta?.audioClips?.length && !project.pages.some(hasPlayableVideo) && t > restAt(slot)) {
+      show.w0 += (t - restAt(slot)) * 1000;
+    }
+    return;
+  }
+  anchorShow(i);
+});
 
 // --- Download slideshow as video ---------------------------------------------
 const recording = ref<null | RecordProgress>(null);
@@ -246,16 +351,40 @@ async function downloadPdf() {
 }
 
 const pageLabel = computed(() => `Page ${editor.activePageIndex + 1} of ${project.pages.length}`);
-const BOTTOM_TABS = [
+// Bottom tray tabs. Audio (add-on) is album-wide: the audio timeline over every page.
+// On a video page, Images / Themes make way for its Video tab (cutting, its own sound).
+type TrayTab = 'images' | 'themes' | 'audio' | 'video';
+const BOTTOM_TABS: readonly { id: TrayTab; label: string; icon: IconName }[] = [
   { id: 'images', label: 'Images', icon: 'images' },
   { id: 'themes', label: 'Themes', icon: 'palette' },
-] as const;
+  { id: 'audio', label: 'Audio', icon: 'music' },
+];
+const VIDEO_TRAY_TABS: readonly { id: TrayTab; label: string; icon: IconName }[] = [
+  { id: 'video', label: 'Video', icon: 'film' },
+  { id: 'audio', label: 'Audio', icon: 'music' },
+];
 
 // --- Insert bar (above the canvas) -------------------------------------------
 /** Add photo: the ONE shared implementation (also used by PagePanel / Pixart). */
 const { adding, addPhotos } = useAddPhoto();
 const pageImageActions = usePageImageActions();
 const activePage = computed(() => project.pages[editor.activePageIndex]);
+
+// ── Video pages (add-on, part A: editor side only) ──────────────────────────────
+// A video page swaps the photo tray for the audio TIMELINE and the page panel for
+// the VIDEO panel; Photo / Sticker are off there (Text still works). Undo / redo of
+// a video edit re-renders the canvas.
+const isVideoActive = computed(() => isVideoPage(activePage.value));
+/** Remount the timeline per page + video (its <video> element is bound to one mixer). */
+const timelineKey = computed(() => `${activePage.value?.id ?? ''}|${activePage.value?.video?.file ?? ''}`);
+const VIDEO_HINT = 'This is a video page — it holds a video and text only';
+const videoActions = useVideoPageActions();
+/** Insert-bar Text: on a video page it adds a text block right away (the Video panel's Add text). */
+function insertText() {
+  if (isVideoActive.value) videoActions.addText(editor.activePageIndex);
+  else openPageTab('proverb');
+}
+watch(() => project.videoRevision, () => editor.requestRender());
 /** The page panel's active tab is owned here so the insert bar can open one. */
 const pageTab = ref<'layers' | 'layout' | 'design' | 'proverb' | 'settings'>('layers');
 /** Show the page panel on `tab` (leaves any selection panel, like its Back button). */
@@ -286,7 +415,7 @@ const stats = computed(() => {
 /** Re-flow the WHOLE album with the smart layout engine (album-wide action). */
 function regenerateAlbum() {
   // eslint-disable-next-line no-alert
-  if (!window.confirm('Re-generate all pages with smart layouts? Images are kept; the arrangement is replaced.')) return;
+  if (!window.confirm(`Re-generate all pages with smart layouts? Images are kept; the arrangement is replaced.${project.videoPageCount ? ` Video pages are kept (${project.videoPageCount}), at the same places in the album.` : ''}`)) return;
   const n = project.regenerate();
   history.clear();
   editor.setPage(0);
@@ -374,20 +503,28 @@ watch(previewMode, (on) => { if (on) pokeChrome(); else if (chromeTimer) clearTi
 const rightPanel = useResizablePanel();
 const trayCollapsed = useUiPref<boolean>('albumTrayCollapsed', false);
 const { gridOnDrag, smartGuides } = useCanvasGuides();
-function pickTrayTab(v: string) { editor.bottomPanel = v as typeof editor.bottomPanel; trayCollapsed.value = false; }
+/** The Audio tab is open (album-wide; stays open across page changes, also onto / off video pages). */
+const audioTab = ref(false);
+const trayTab = computed<TrayTab>(() => (audioTab.value ? 'audio' : isVideoActive.value ? 'video' : editor.bottomPanel === 'themes' ? 'themes' : 'images'));
+const trayTabs = computed(() => (isVideoActive.value ? VIDEO_TRAY_TABS : BOTTOM_TABS));
+function pickTrayTab(v: string) {
+  audioTab.value = v === 'audio';
+  if (v === 'images' || v === 'themes') editor.bottomPanel = v;
+  trayCollapsed.value = false;
+}
 
 // --- Tray as a drop zone when the Images strip itself isn't showing ----------
 // (collapsed, or on the Themes tab). The Images strip has its own drop overlay;
 // this covers the bar: highlight, dwell-to-expand, and drop → Unused.
 const TRAY_DWELL_MS = 450;
-const stripTrayVisible = computed(() => !trayCollapsed.value && editor.bottomPanel === 'images');
+const stripTrayVisible = computed(() => !trayCollapsed.value && trayTab.value === 'images');
 const trayHtmlHover = ref(false);
 const trayDropActive = computed(() => trayHtmlHover.value || !!editor.crossDrag?.overTray);
 let trayDwell: ReturnType<typeof setTimeout> | null = null;
 watch(trayDropActive, (on) => {
   if (trayDwell) { clearTimeout(trayDwell); trayDwell = null; }
   if (on && !stripTrayVisible.value) {
-    trayDwell = setTimeout(() => { trayDwell = null; if (trayDropActive.value) { editor.bottomPanel = 'images'; trayCollapsed.value = false; } }, TRAY_DWELL_MS);
+    trayDwell = setTimeout(() => { trayDwell = null; if (trayDropActive.value) { editor.bottomPanel = 'images'; audioTab.value = false; trayCollapsed.value = false; } }, TRAY_DWELL_MS);
   }
 });
 function onTrayBarDragOver(e: DragEvent) {
@@ -547,15 +684,15 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
         <!-- Insert bar: everything you can ADD to the page, plus the page stepper -->
         <div class="h-10 shrink-0 flex items-center gap-1.5 px-2 bg-pebble-surface border-b border-pebble-border">
           <span class="pa-section mr-1 hidden lg:inline">Add</span>
-          <button type="button" class="pa-btn !h-7" :disabled="adding || !!activePage?.locked || locked"
-                  :title="locked ? LOCK_HINT : activePage?.locked ? 'Page is locked — unlock it (right-click the page) to add photos' : 'Add photos from your computer on top of this page'"
+          <button type="button" class="pa-btn !h-7" :disabled="adding || !!activePage?.locked || locked || isVideoActive"
+                  :title="locked ? LOCK_HINT : isVideoActive ? VIDEO_HINT : activePage?.locked ? 'Page is locked — unlock it (right-click the page) to add photos' : 'Add photos from your computer on top of this page'"
                   @click="addPhotos">
             <AppIcon name="image-plus" :size="15" />{{ adding ? 'Adding…' : 'Photo' }}
           </button>
-          <button type="button" class="pa-btn !h-7" :disabled="locked" title="Add text or a proverb — opens the Text tab" @click="openPageTab('proverb')">
+          <button type="button" class="pa-btn !h-7" :disabled="locked" title="Add text or a proverb — opens the Text tab" @click="insertText">
             <AppIcon name="type" :size="15" />Text
           </button>
-          <button type="button" class="pa-btn !h-7" :disabled="locked" title="Add a sticker or pattern — opens the Design tab" @click="openPageTab('design')">
+          <button type="button" class="pa-btn !h-7" :disabled="locked || isVideoActive" :title="isVideoActive ? VIDEO_HINT : 'Add a sticker or pattern — opens the Design tab'" @click="openPageTab('design')">
             <AppIcon name="sticker" :size="15" />Sticker
           </button>
           <div class="flex-1" />
@@ -569,7 +706,8 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
         <!-- Album-wide tray. The WHOLE tray (incl. its header bar, so also when
              collapsed or on Themes) is a drop zone for page photos → Unused;
              hovering it while collapsed expands it after a short dwell. -->
-        <div :inert="locked" :class="['relative shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : 'h-48',
+        <!-- (Add-on) Audio tab = the album's audio timeline; on a video page the tabs are Video | Audio. -->
+        <div :inert="locked" :class="['relative shrink-0 bg-pebble-surface border-t border-pebble-border flex flex-col', trayCollapsed ? '' : trayTab === 'audio' ? 'h-60' : 'h-48',
                       trayDropActive && !stripTrayVisible ? 'ring-2 ring-inset ring-pebble-accent bg-pebble-accent/10' : '']"
              data-tray-drop
              @dragover="onTrayBarDragOver" @dragleave="onTrayBarDragLeave" @drop="onTrayBarDrop">
@@ -579,17 +717,21 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
             <AppIcon name="arrow-down" :size="13" />Drop: back to Unused
           </div>
           <div class="flex items-center border-b border-pebble-border shrink-0">
-            <span class="pa-section pl-3 pr-1">Album</span>
-            <AppTabs :model-value="editor.bottomPanel ?? 'images'" :tabs="BOTTOM_TABS" class="!border-b-0" @update:model-value="pickTrayTab" />
-            <button type="button" class="pa-btn !h-7 ml-auto mr-2"
+            <span class="pa-section pl-3 pr-1">{{ isVideoActive && trayTab === 'video' ? 'Page' : 'Album' }}</span>
+            <AppTabs :model-value="trayTab" :tabs="trayTabs" class="!border-b-0" @update:model-value="pickTrayTab" />
+            <div class="flex-1" />
+            <button v-if="trayTab === 'images' || trayTab === 'themes'" type="button" class="pa-btn !h-7 mr-2"
                     title="Re-flow every page with smart layouts (asks first)" @click="regenerateAlbum">
               <AppIcon name="sparkles" :size="14" />Re-generate album
             </button>
             <AppIconButton class="mr-1.5 shrink-0" size="sm" :icon="trayCollapsed ? 'chevron-up' : 'chevron-down'" :label="trayCollapsed ? 'Show album tray' : 'Hide album tray'" placement="top" @click="trayCollapsed = !trayCollapsed" />
           </div>
           <div v-show="!trayCollapsed" class="flex-1 overflow-hidden">
-            <ImageStrip v-if="editor.bottomPanel === 'images'" />
-            <ThemePanel v-else-if="editor.bottomPanel === 'themes'" />
+            <AudioTimeline v-if="trayTab === 'audio'" :active="!previewMode" />
+            <!-- Not during Preview / Save video: each video page passed would load its video + grab its frames. -->
+            <VideoTimeline v-else-if="trayTab === 'video' && !previewMode" :key="timelineKey" :active="!previewMode" />
+            <ImageStrip v-else-if="trayTab === 'images'" />
+            <ThemePanel v-else-if="trayTab === 'themes'" />
           </div>
         </div>
 
@@ -611,6 +753,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
         <PanelResizeHandle :panel="rightPanel" />
         <TextPropertiesPanel v-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'text'" />
         <PropertiesPanel v-else-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'image'" />
+        <VideoPanel v-else-if="isVideoActive" /><!-- video page (add-on) -->
         <PagePanel v-else v-model:tab="pageTab" />
         <div v-if="locked" class="absolute inset-0 z-30 bg-pebble-bg/45 cursor-not-allowed" :title="LOCK_HINT"
              @pointerdown.stop.prevent @contextmenu.stop.prevent />
@@ -624,7 +767,8 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
     <div v-if="previewMode" class="fixed inset-0 z-[80] bg-black flex flex-col" :class="chromeVisible ? '' : 'cursor-none'"
          @pointermove="pokeChrome" @pointerdown="pokeChrome" @focusin="pokeChrome">
       <PageTurnScene ref="turnScene" class="flex-1 min-h-0" :page-index="editor.activePageIndex"
-                     :ken-burns="kenBurns" @page-changed="editor.setPage($event)" />
+                     :ken-burns="kenBurns" @page-changed="editor.setPage($event)"
+                     @video-playing="onVideoPlaying" />
       <button type="button" :class="chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'" class="transition-opacity duration-300 absolute top-4 right-4 h-8 pl-2 pr-3 inline-flex items-center gap-1.5 rounded-md bg-pebble-surface-2/90 border border-pebble-border-strong/50 text-pebble-text text-xs font-medium hover:bg-pebble-hover"
               title="Exit preview (Esc)" @click="previewMode = false"><AppIcon name="x" :size="15" />Exit preview</button>
       <button type="button" :class="chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'" class="absolute inset-y-0 left-0 flex items-center px-3 text-white/60 hover:text-white transition-[color,opacity] duration-300" title="Previous page (←)" aria-label="Previous page" @click="turnScene?.prev()"><AppIcon name="chevron-left" :size="36" /></button>

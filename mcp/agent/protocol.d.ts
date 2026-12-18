@@ -1,6 +1,6 @@
 import type { AgentReply, AgentToolCall } from '../../src/types/agent.types';
 import type { McpToolInfo } from '../../src/types/ipc.types';
-export interface AgentAlbumContext { name: string; path?: string; sourceFolder?: string; pageCount: number; activePage: number | null; width?: number; height?: number; theme?: string }
+export interface AgentAlbumContext { name: string; path?: string; sourceFolder?: string; pageCount: number; activePage: number | null; width?: number; height?: number; theme?: string; videoPages?: number[] }
 export interface AgentCallResult { id: string; tool: string; ok: boolean; text: string; attached?: number[]; dropped?: number; droppedReason?: string }
 export function isDeniedTool(name: string): boolean;
 export function isReadOnlyTool(name: string): boolean;

@@ -34,8 +34,13 @@ import {
   buildImageObject, buildBorderRect, buildBorderFrameImage, buildTextObject, buildBackgroundDataUrl, buildStickerObjectAsync,
   buildSvgOverlayObjects, buildSvgBackgroundObjects, buildThemeBackground, buildPageBackgroundDataUrl, computeImagePlacement,
   buildVignetteOverlay, applyEffects, applyFiltersSafe, displayRectOf, loadEraseMask, loadFilterMask, displayText,
-  buildImageClip,
+  buildImageClip, buildVideoPosterObject, videoStillPath,
 } from '@/engine/pageRenderer';
+// Video pages (add-on): poster on black, texts editable, no photo drops.
+import { isVideoPage, videoLook } from '@/engine/videoPages';
+import { useVideoPageActions } from '@/components/video/useVideoPageActions';
+import { useCanvasVideo } from '@/components/video/useCanvasVideo';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import { defaultEffects } from '@/engine/collageComposer';
 import { buildShapeObject, shapesOf, shapeParams } from '@/engine/shapeDecorations';
 import { normalizeFade } from '@/engine/photoFade';
@@ -68,6 +73,11 @@ let canvas: Canvas | null = null;
 const loadingCount = ref(0);
 
 const page = computed(() => project.pages[editor.activePageIndex]);
+const videoActions = useVideoPageActions();
+/** Video page playing (Video / Audio tab): the live <video> is drawn in place of the poster. */
+const liveVideo = useCanvasVideo(() => canvas, () => page.value, () => project.meta, () => editor.requestRender());
+/** An empty video page: the canvas shows an "Add a video" call to action. */
+const emptyVideoPage = computed(() => isVideoPage(page.value) && !page.value?.video);
 
 /** Display loader: medium base64 thumbnail via the shared cache. */
 async function loadDisplayImage(filename: string): Promise<string> {
@@ -107,7 +117,7 @@ async function render() {
 
   const objs: FabricObject[] = [];
   const newMap = new Map<string, ObjRefs>();
-  const bgColor = page.value.backgroundColor || project.theme.colors.background;
+  const bgColor = isVideoPage(page.value) ? videoLook(page.value.video).background : page.value.backgroundColor || project.theme.colors.background;
 
   // Page background: per-page gradient/texture overrides the theme background.
   {
@@ -146,6 +156,19 @@ async function render() {
   }
   // Lines & shapes flagged `behind`: on the page art, under the photos.
   for (const d of shapesOf(page.value.decorations, true)) objs.push(interactiveShape(d));
+
+  // Video page: its still (first frame of the first part, page look) — never selectable or movable.
+  if (isVideoPage(page.value) && page.value.video) {
+    try {
+      const pv = page.value;
+      let still = '';
+      try { still = await loadDisplayImage(await videoStillPath(pv, project.meta)); } catch { still = pv.video?.poster ? await loadDisplayImage(pv.video.poster) : ''; }
+      if (stale()) return done();
+      const po = await buildVideoPosterObject(pv, project.meta, still);
+      if (stale()) return done();
+      if (po) objs.push(po);
+    } catch { /* poster missing: black page */ }
+  }
 
   // Crop/adjust mode chrome (off-page dim, photo ghost, cell outline) is drawn
   // ABOVE everything else so the whole photo and all its handles are reachable.
@@ -324,6 +347,7 @@ async function render() {
   }
   canvas.renderAll();
   suppressSel = false;
+  liveVideo.apply(); // video page playing: the fresh poster object shows the live video again
   done();
 }
 
@@ -1349,6 +1373,7 @@ function onDrop(e: DragEvent) {
   const move = movePayloadFromDrop(e);
   const pg = page.value;
   if (!move || !pg) return;
+  if (isVideoPage(pg)) { app.toast('This is a video page — it holds a video and text, no photos.', 'error', 3000); return; }
   if (pg.locked) { app.toast('This page is locked — unlock it (right-click the page) to drop photos here.', 'error', 3500); return; }
   const src = move.fromImageId ? project.findImage(move.fromImageId) : null;
   if (src) {
@@ -1584,6 +1609,7 @@ function onXdMove(e: PointerEvent) {
 function openPageDuringDrag(idx: number) {
   const xd = editor.crossDrag;
   if (!xd || idx === editor.activePageIndex || !project.pages[idx]) return;
+  if (isVideoPage(project.pages[idx])) return; // a video page takes no photos
   const found = project.findImage(xd.imageId);
   // Photos that can't leave their page don't open others (say why, once).
   const why = found ? moveRefusal(found.image, found.page, undefined) : null;
@@ -1751,6 +1777,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', applyZoom);
   window.removeEventListener('keydown', onDecoDeleteKey, true);
   resizeObs?.disconnect(); resizeObs = null;
+  liveVideo.dispose();
   canvas?.dispose();
 });
 
@@ -1840,6 +1867,15 @@ watch(() => editor.compareOriginal, (on) => {
       {{ editor.regionPick.hint }} · <button type="button" class="underline" @click="editor.regionPick?.resolve(null)">Cancel (Esc)</button>
     </div>
     <div v-if="loadingCount > 0" class="absolute top-4 left-1/2 -translate-x-1/2 pa-chip">Rendering…</div>
+    <!-- Video page without a video: centred call to action (over the black page). -->
+    <div v-if="emptyVideoPage && !editor.regionPick" class="absolute inset-0 z-10 flex items-center justify-center pointer-events-none" data-video-cta>
+      <button type="button" class="pointer-events-auto flex flex-col items-center gap-2 px-6 py-5 rounded-xl border border-dashed border-white/30 text-white/85 hover:text-white hover:border-white/60 hover:bg-white/5 transition-colors"
+              :disabled="!!videoActions.busy.value || page?.locked" @click="videoActions.chooseVideo(editor.activePageIndex)">
+        <AppIcon name="film" :size="30" />
+        <span class="text-sm font-medium">{{ videoActions.busy.value === 'pick' ? 'Adding video…' : 'Add a video' }}</span>
+        <span class="text-2xs text-white/55">MP4, MOV, M4V or WebM — from any folder</span>
+      </button>
+    </div>
     <div v-if="!page" class="text-pebble-text-dim">No page selected</div>
     <!-- Cross-page drag ghost (follows the cursor; never intercepts the pointer). -->
     <Teleport to="body">

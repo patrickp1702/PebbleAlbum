@@ -14,15 +14,38 @@
  *    reliable (the previous implementation broke after the first turn).
  *  - Other styles (hard / slide / fade) animate a simple textured plane.
  *  Speed: slow 1.2s · normal 0.6s · fast 0.3s.
+ *
+ * VIDEO PAGES (add-on, src/types/video.types.ts): a video page at rest shows the
+ * LIVE video — each frame is composited into a 2D canvas (videoCompositor.ts: the
+ * page look, the parts' filters and transitions — as in the editor — then the
+ * page's text layer from renderPageStatic) used as a CanvasTexture. It plays its
+ * PARTS (videoPartsPlayer.ts: speeds, stabilized copies, transitions); its own
+ * sound goes through the shared VideoMixer (videoMix.ts). Turning away uses the current
+ * frame; turning to it uses the poster (static render) while the video loads in
+ * the background, and playback starts when the turn ends — lined up with the
+ * show clock when one is set (setShowClock: Preview autoplay, Save video), so it
+ * starts at its slot's rest time. No Ken Burns on video pages.
+ * Photo pages take exactly the code paths they always did.
  */
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue';
 import * as THREE from 'three';
 import { useProjectStore } from '@/stores/projectStore';
 import { renderPageStatic } from '@/engine/pageRenderer';
 import { loadImageDataUrl } from '@/engine/imageLoader';
+import { PartsPlayer } from '@/engine/videoPartsPlayer';
+import { drawVideoFrame } from '@/engine/videoCompositor';
+import { videoLook, type VideoLook } from '@/engine/videoPages';
+import { showSlots, restAt } from '@/engine/showClock';
+import type { VideoRoute } from '@/engine/slideshowMedia';
 
 const props = withDefaults(defineProps<{ pageIndex: number; kenBurns?: boolean }>(), { kenBurns: true });
-const emit = defineEmits<{ (e: 'pageChanged', index: number): void }>();
+const emit = defineEmits<{
+  (e: 'pageChanged', index: number): void;
+  /** A video page's video started (true) / stopped or was left (false). */
+  (e: 'videoPlaying', on: boolean, index: number): void;
+  /** A video page's video reached its end. */
+  (e: 'videoEnded', index: number): void;
+}>();
 const project = useProjectStore();
 let kbStart = performance.now(); // Ken Burns animation clock, reset per page
 
@@ -73,6 +96,8 @@ const CURL_FRAG = `
 
 async function makeTexture(index: number): Promise<THREE.Texture | null> {
   const page = project.pages[index];
+  // A video page renders as A's static page (black + poster + texts) — the live
+  // frame is swapped in by startLive() once the page is at rest.
   if (!page || !project.meta || !project.theme) return null;
   // Use the shared ≤1600px thumbnail loader (same as the editor): EXIF-normalised,
   // cached, and small enough that Fabric's WebGL filter backend never truncates it.
@@ -103,17 +128,23 @@ function disposeMesh(m: THREE.Mesh | null) {
 
 /** Build a single flat page (the resting state). */
 async function buildStatic(index: number) {
-  if (!scene) return;
+  if (!scene || !alive) return;
+  stopLive();
   const tex = await makeTexture(index);
+  // Unmounted meanwhile (Preview closed during a turn / the first render): do not bring a
+  // video page to life — its sound would play on, out of sight, with nothing to stop it.
+  if (!alive) { tex?.dispose(); return; }
   disposeMesh(over); disposeMesh(under); under = null;
   const mat = new THREE.MeshBasicMaterial({ map: tex ?? undefined, side: THREE.DoubleSide });
   over = new THREE.Mesh(geometry(false), mat);
   scene.add(over);
   kbStart = performance.now(); // restart Ken Burns drift for the new page
+  liveStart = isVideoPage(index) ? startLive(index, over) : Promise.resolve(null);
 }
 
 /** Apply a subtle Ken Burns pan/zoom to the resting page (cinematic life). */
 function applyKenBurns(now: number) {
+  if (over && !busy && isVideoPage(shownIndex)) { over.scale.setScalar(1); over.position.set(0, 0, 0); return; } // never on video pages
   if (!over || busy || !props.kenBurns) { if (over && !busy) over.scale.setScalar(1); return; }
   const e = (now - kbStart) / 1000;
   const z = 1 + 0.05 * (0.5 - 0.5 * Math.cos(e * 0.22)); // 1.00 → 1.05, slow ease
@@ -168,7 +199,14 @@ async function turn(dir: 1 | -1) {
 
   const overIndex = dir > 0 ? shownIndex : target; // page that turns
   const underIndex = dir > 0 ? target : shownIndex; // page revealed
-  const [overTex, underTex] = await Promise.all([makeTexture(overIndex), makeTexture(underIndex)]);
+  // Turning to a video page: start loading its video now, so it plays as the turn ends.
+  if (isVideoPage(target)) prepareLive(target);
+  // Leaving a live video page: freeze its current frame for the turn, silence it now.
+  const snapIndex = live?.index ?? -1;
+  const snap = snapIndex === shownIndex ? snapshotTexture() : null;
+  stopLive();
+  const tex = (i: number) => (snap && i === snapIndex ? Promise.resolve(snap) : makeTexture(i));
+  const [overTex, underTex] = await Promise.all([tex(overIndex), tex(underIndex)]);
 
   disposeMesh(over); disposeMesh(under);
   // Under page sits flat, slightly behind.
@@ -215,6 +253,7 @@ async function finish(target: number) {
 
 function render() {
   applyKenBurns(performance.now());
+  drawLive();
   if (renderer && scene && camera) renderer.render(scene, camera);
   raf = requestAnimationFrame(render);
 }
@@ -271,7 +310,11 @@ function resetSize() {
   onResize();
 }
 
-defineExpose({ next: () => turn(1), prev: () => turn(-1), turnAndWait, jumpTo, canvasEl, setExportSize, resetSize });
+defineExpose({
+  next: () => turn(1), prev: () => turn(-1), turnAndWait, jumpTo, canvasEl, setExportSize, resetSize,
+  // video pages (slideshow recorder / preview)
+  setVideoRoute, setShowClock, liveVideo: () => liveStart, playVideo, stopVideo, liveOutTime,
+});
 
 onMounted(async () => {
   if (!host.value) return;
@@ -293,11 +336,214 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  alive = false;
   cancelAnimationFrame(raf);
+  stopLive();
+  dropPrepared();
+  if (previewAudio) { void previewAudio.close().catch(() => {}); previewAudio = null; }
   window.removeEventListener('resize', onResize);
   disposeMesh(over); disposeMesh(under);
   renderer?.dispose();
 });
+
+// ── Video pages ──────────────────────────────────────────────────────────────
+function isVideoPage(i: number): boolean { return project.pages[i]?.type === 'video'; }
+
+/** Where a video page's sound goes (VideoRoute, slideshowMedia.ts). null = preview: own context, speakers, autoplay. */
+let route: VideoRoute | null = null;
+let previewAudio: AudioContext | null = null;
+function setVideoRoute(r: VideoRoute | null) { route = r; }
+/** The show clock (seconds) to line a video page's start up with (Preview autoplay / Save video). */
+let showClock: (() => number) | null = null;
+function setShowClock(c: (() => number) | null) { showClock = c; }
+
+interface Live {
+  index: number;
+  canvas: HTMLCanvasElement;
+  g: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture | null;
+  player: PartsPlayer;
+  look: VideoLook;
+  text: HTMLImageElement | null;
+  lastKey: string;
+  playing: boolean;
+}
+let live: Live | null = null;
+let liveToken = 0;
+/** False once unmounted: nothing may start a video (or its AudioContext) after that. */
+let alive = true;
+let liveStart: Promise<HTMLVideoElement | null> = Promise.resolve(null);
+
+/** Size of the composited frame: the page aspect, ≤ 1920 wide. */
+function liveSize(): { w: number; h: number } {
+  const aw = project.meta?.albumWidth ?? 3600; const ah = project.meta?.albumHeight ?? 2400;
+  const w = Math.min(1920, Math.max(960, Math.round(aw * 0.5)));
+  return { w, h: Math.max(2, Math.round((w * ah) / aw)) };
+}
+
+/** The page's texts only, on a transparent background — same engine as the editor. */
+async function textLayer(index: number, w: number): Promise<HTMLImageElement | null> {
+  const page = project.pages[index];
+  if (!page || !project.meta || !project.theme) return null;
+  if (!page.textBlocks.some((t) => t.visible) && !page.proverb) return null;
+  const textOnly = {
+    ...page, type: 'single' as const, images: [], decorations: [],
+    backgroundColor: 'rgba(0,0,0,0)', backgroundGradient: undefined, backgroundPattern: undefined,
+    video: undefined, audioClips: undefined,
+  };
+  try {
+    const url = await renderPageStatic(textOnly, project.meta, project.theme, () => Promise.reject(new Error('no images')), w / project.meta.albumWidth);
+    const img = new Image();
+    await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error('text layer')); img.src = url; });
+    return img;
+  } catch { return null; }
+}
+
+/** The page look + the frame(s) (videoCompositor: same drawing as the editor), the texts on top. */
+function composite(l: Live, force = false) {
+  const f = l.player.frame();
+  const key = `${l.player.frameKey()}|${l.player.outTime.toFixed(3)}`;
+  if (!f || (!force && key === l.lastKey)) return;
+  l.lastKey = key;
+  drawVideoFrame(l.g, l.canvas.width, l.canvas.height, l.look, f);
+  if (l.text) l.g.drawImage(l.text, 0, 0, l.canvas.width, l.canvas.height);
+  if (l.texture) l.texture.needsUpdate = true;
+}
+
+/** Per animation frame: repaint the live texture when the video moved. */
+function drawLive() {
+  const l = live;
+  if (!l || !l.texture) return;
+  composite(l);
+}
+
+/** A frozen copy of the live frame (for the turn away from it). */
+function snapshotTexture(): THREE.Texture | null {
+  const l = live;
+  if (!l || !l.texture) return null;
+  const c = document.createElement('canvas');
+  c.width = l.canvas.width; c.height = l.canvas.height;
+  c.getContext('2d')?.drawImage(l.canvas, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** A video page's parts player, loaded and parked on its first frame, + its text layer. */
+interface Loaded { player: PartsPlayer; text: HTMLImageElement | null }
+async function loadVideoEl(index: number): Promise<Loaded | null> {
+  const page = project.pages[index];
+  const meta = project.meta;
+  if (!page?.video || !meta || !alive) return null; // no video yet: the static page + texts stays up
+  let player: PartsPlayer | null = null;
+  try {
+    if (!route && !previewAudio) previewAudio = new AudioContext();
+    player = new PartsPlayer(meta.sourceFolder, page.video, {
+      sound: route ? { context: route.context, output: route.output, audible: route.audible } : { context: previewAudio!, audible: true },
+    });
+    const [ok, text] = await Promise.all([player.ready, textLayer(index, liveSize().w)]);
+    if (!ok) throw new Error(player.error || 'video load error');
+    return { player, text };
+  } catch (e) {
+    console.warn('[PageTurnScene] video page', e);
+    player?.dispose();
+    return null;
+  }
+}
+/** Loading ahead during the turn into a video page (consumed by startLive). */
+let prepared: { index: number; pageId: string; p: Promise<Loaded | null> } | null = null;
+function prepareLive(index: number) {
+  if (!alive) return;
+  const id = project.pages[index]?.id ?? '';
+  if (prepared && prepared.index === index && prepared.pageId === id) return;
+  dropPrepared();
+  prepared = { index, pageId: id, p: loadVideoEl(index) };
+}
+function dropPrepared() {
+  const p = prepared;
+  prepared = null;
+  if (p) void p.p.then((l) => { l?.player.dispose(); });
+}
+
+/**
+ * Bring a video page to life on `mesh` (the resting page showing its still):
+ * load the player (or take the one loaded during the turn), swap the texture to the live
+ * composite, play. Resolves with its element, or null (no video / failed / superseded).
+ */
+async function startLive(index: number, mesh: THREE.Mesh): Promise<HTMLVideoElement | null> {
+  if (!alive) return null;
+  const token = ++liveToken;
+  const page = project.pages[index];
+  if (!page?.video || !project.meta) return null;
+  const pv = page.video;
+  let pending: Promise<Loaded | null>;
+  if (prepared && prepared.index === index && prepared.pageId === page.id) { pending = prepared.p; prepared = null; }
+  else { dropPrepared(); pending = loadVideoEl(index); }
+  const loaded = await pending;
+  if (!loaded) return null;
+  const { player, text } = loaded;
+  if (token !== liveToken || !alive) { player.dispose(); return null; }
+  const { w, h } = liveSize();
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const g = canvas.getContext('2d');
+  if (!g) { player.dispose(); return null; }
+  const l: Live = { index, canvas, g, texture: null, player, look: videoLook(pv), text, lastKey: '', playing: false };
+  player.onEnd(() => {
+    if (live !== l) return;
+    if (l.playing) { l.playing = false; emit('videoPlaying', false, index); }
+    emit('videoEnded', index);
+  });
+  composite(l, true);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  l.texture = tex;
+  const mat = mesh.material as THREE.MeshBasicMaterial;
+  mat.map?.dispose();
+  mat.map = tex;
+  mat.needsUpdate = true;
+  live = l;
+  if (route?.autoPlay !== false) await playVideo();
+  return player.el;
+}
+
+/**
+ * Play the live video's parts (the recorder calls this once it is recording). With a show clock,
+ * a late start (slow load) skips ahead so the video stays where the clock says it is.
+ */
+async function playVideo(): Promise<void> {
+  const l = live;
+  if (!l) return;
+  let from: number | undefined;
+  const clock = showClock?.();
+  if (clock !== undefined && clock !== null && project.meta) {
+    const slot = showSlots(project.pages, project.meta)[l.index];
+    const late = slot ? clock - restAt(slot) : 0;
+    if (late > 0.25) {
+      if (late >= l.player.length - 0.05) return; // its slot is (nearly) over: nothing to play
+      from = late;
+    }
+  }
+  const ok = await l.player.play(from);
+  if (ok && live === l && !l.playing) { l.playing = true; emit('videoPlaying', true, l.index); }
+}
+
+/** Where the live video is, in seconds of its parts (null: no live video). */
+function liveOutTime(): number | null { return live ? live.player.outTime : null; }
+
+/** Stop the live video and its sound NOW (turns, Esc, leaving preview). */
+function stopLive() {
+  liveToken += 1;
+  const l = live;
+  live = null;
+  liveStart = Promise.resolve(null);
+  if (!l) return;
+  l.player.dispose();
+  if (l.playing) emit('videoPlaying', false, l.index);
+  // The texture stays on its mesh until that mesh is disposed (it shows the last frame).
+}
+/** External stop (recorder cleanup): also any video loading ahead. */
+function stopVideo() { stopLive(); dropPrepared(); }
 
 // External page changes (e.g. jumping pages) rebuild the resting page.
 watch(() => props.pageIndex, (i) => { if (!busy && i !== shownIndex) { shownIndex = i; void buildStatic(i); } });

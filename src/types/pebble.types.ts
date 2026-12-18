@@ -8,6 +8,7 @@
  *
  * These types are shared between the Electron main process and the Vue renderer.
  */
+import type { VideoPageFields, AlbumAudioFields } from './video.types';
 
 /** Sizing buckets parsed from filename labels, mapped to relative slot sizes. */
 export type SlotSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'xxl';
@@ -136,7 +137,8 @@ export type Orientation = 'landscape' | 'portrait' | 'square';
 export type PageTurnStyle = 'curl' | 'slide' | 'fade' | 'hard' | 'push' | 'zoom' | 'flip_up';
 export type PageTurnSpeed = 'slow' | 'normal' | 'fast';
 
-export interface AlbumMeta {
+/** (+ AlbumAudioFields: meta.audioClips, the album's audio timeline — add-on, src/types/video.types.ts.) */
+export interface AlbumMeta extends AlbumAudioFields {
   name: string;
   /** Earlier names (oldest first) and when each ended: AI versions made / decided under them still count. */
   formerNames?: { name: string; until: string }[];
@@ -192,10 +194,11 @@ export interface PageNumberConfig {
   startAt: number;
 }
 
-export type PageType = 'cover' | 'back_cover' | 'spread' | 'single' | 'divider';
+/** 'video' = a video page (src/types/video.types.ts): opt-in, never made by scanning or generation. */
+export type PageType = 'cover' | 'back_cover' | 'spread' | 'single' | 'divider' | 'video';
 export type ProverbPosition = 'standalone' | 'overlay' | 'sidebar' | 'footer';
 
-export interface AlbumPage {
+export interface AlbumPage extends VideoPageFields {
   id: string;
   index: number;
   type: PageType;

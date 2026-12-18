@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   extractReplyObject, parseAgentReply, summariseArgs, PAGE_RULE, jsonCandidates, compactCatalogue, toolSignature, firstSentence, typeOf,
-  describeTools, buildResultsMessage, buildFirstMessage, buildFollowUpMessage, forceProjectArg, isDeniedTool, isReadOnlyTool, LIMITS,
+  describeTools, buildResultsMessage, buildFirstMessage, buildFollowUpMessage, forceProjectArg, isDeniedTool, isReadOnlyTool, LIMITS, PROTOCOL_VERSION,
 } from './protocol.mjs';
 import { normaliseSettings, toView, saveAgentSettings, getAgentSettings, agentPresets, keyHint, transportKey, settingsForTest } from './settings.mjs';
 
@@ -125,6 +125,17 @@ t('describe_tools: full description + nested schema; unknown/denied → error en
 
 // ── messages ──
 const album = { name: 'A', path: '/h/A.pebble', pageCount: 3, activePage: 1, width: 3600, height: 2400, theme: 'white_gold' };
+t('video pages are named in the album lines, briefly (users count from 1)', () => {
+  assert.doesNotMatch(buildFirstMessage({ album, catalogue: 'X', text: 'x', maxCalls: 4 }), /video page/i);
+  const one = buildFirstMessage({ album: { ...album, videoPages: [2] }, catalogue: 'X', text: 'x', maxCalls: 4 });
+  assert.match(one, /^- Page 3 is a video page: not editable, leave it alone\.$/m);
+  const m = buildFirstMessage({ album: { ...album, videoPages: [1, 4] }, catalogue: 'X', text: 'x', maxCalls: 4 });
+  assert.match(m, /^- Pages 2, 5 are video pages: not editable, leave them alone\.$/m);
+  // Follow-ups too (a video page may have been added since the chat began); photo-only albums: unchanged.
+  assert.doesNotMatch(buildFollowUpMessage({ album, text: 'x', maxCalls: 4 }), /video page/i);
+  assert.match(buildFollowUpMessage({ album: { ...album, videoPages: [2] }, text: 'x', maxCalls: 4 }), /^\(Page 3 is a video page: not editable, leave it alone\.\)$/m);
+  assert.equal(PROTOCOL_VERSION, 2, 'video pages do not reset existing chats');
+});
 t('first + follow-up messages', () => {
   const m = buildFirstMessage({ album, catalogue: 'X', text: 'do it', maxCalls: 12 });
   assert.match(m, /^You are the Pebble album agent/);

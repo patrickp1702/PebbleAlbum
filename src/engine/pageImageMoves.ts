@@ -95,6 +95,7 @@ export function moveRefusal(img: PageImage, from: AlbumPage | undefined, to: Alb
   if (img.locked) return 'This photo is locked — unlock it first to move it.';
   if (img.spanId) return 'This photo runs across the spread (two linked halves) — it can only be moved on its own spread.';
   if (from?.locked) return 'This page is locked — unlock it to move its photos.';
+  if (to?.type === 'video') return `${toLabel[0].toUpperCase()}${toLabel.slice(1)} is a video page — it holds a video and text, no photos.`; // video pages (add-on)
   if (to?.locked) return `${toLabel[0].toUpperCase()}${toLabel.slice(1)} is locked — unlock it (right-click the page) to drop photos there.`;
   return null;
 }

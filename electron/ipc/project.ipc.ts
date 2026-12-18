@@ -13,6 +13,7 @@ import sharp from 'sharp';
 import type { PebbleProject } from '../../src/types/pebble.types';
 import type { RecentProject } from '../../src/types/editor.types';
 import { isAgentRunning } from '../../mcp/agent/runner';
+import { rememberAlbumFolder } from './video.ipc';
 
 /**
  * Projects live in the user's Documents folder: ~/Documents/Pebble.
@@ -128,11 +129,17 @@ const saveTarget = (project: PebbleProject, savePath?: string): string =>
 export function registerProjectIpc(): void {
   ipcMain.handle('project:save', (_e, project: PebbleProject, savePath?: string) => {
     refuseWhileAgentRuns(saveTarget(project, savePath));
+    rememberAlbumFolder(project?.meta?.sourceFolder); // video pages may stream from it
     return saveProject(project, savePath);
   });
-  ipcMain.handle('project:load', (_e, filePath: string) => loadProject(filePath));
+  ipcMain.handle('project:load', async (_e, filePath: string) => {
+    const p = await loadProject(filePath);
+    rememberAlbumFolder(p?.meta?.sourceFolder); // video pages may stream from it
+    return p;
+  });
   ipcMain.handle('project:autosave', (_e, project: PebbleProject) => {
     refuseWhileAgentRuns(saveTarget(project));
+    rememberAlbumFolder(project?.meta?.sourceFolder);
     return saveProject(project);
   });
 
