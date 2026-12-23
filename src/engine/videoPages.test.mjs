@@ -2,11 +2,13 @@
 // Run: node --experimental-strip-types --no-warnings --test src/engine/videoPages.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import {
   MIN_CUT, sanitizeCuts, videoCuts, cutsLength, videoOutputLength, cutOffsets, cutIndexAt, outToSrc, srcToOut,
   splitCutsAt, trimCut, trimBounds, deleteCut, storedCuts, placeNewClip, applyClipPatch, splitClip,
   partSpeed, partOutLen, partLevel, duplicateCut, patchParts, transitionAt, transitionWindow, sanitizeTransition, sanitizeFilter,
   videoLook, storeLook, lookSize, firstFrame, SOUND_MAX_SPEED,
+  clipLen, clipEnd, clipSpeed, normalizeClip, laneGaps, pickAfterSplit, fitInLane,
 } from './videoPages.ts';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} ≈ ${b}`);
@@ -226,4 +228,166 @@ test('page look: defaults, validation, stored without defaults; rotated size; fi
   assert.deepEqual(firstFrame({ ...v, cuts: [{ from: 2, to: 4, stabilize: true }], stabFile: 's.mp4' }), { file: 's.mp4', at: 2, part: { from: 2, to: 4, stabilize: true } });
   assert.equal(firstFrame({ ...v, cuts: [{ from: 2, to: 4, stabilize: true }] }).file, 'a.mp4'); // no copy yet
   assert.equal(firstFrame(v).at, 0);
+});
+
+// ── Album audio: speed ─────────────────────────────────────────────────────────
+
+test('audio speed: show length, clamp, stored only when ≠ 1 (old clips unchanged)', () => {
+  near(clipLen(clip({ speed: 2 })), 2.5);
+  near(clipLen(clip({ speed: 0.5 })), 10);
+  near(clipSpeed(clip()), 1);
+  near(clipSpeed(clip({ speed: 0.1 })), 0.25);
+  near(clipSpeed(clip({ speed: 10 })), 4);
+  near(clipSpeed(clip({ speed: NaN })), 1);
+  assert.deepEqual(normalizeClip(clip()), clip()); // no speed key appears
+  assert.ok(!('speed' in normalizeClip(clip({ speed: 1 }))));
+  assert.equal(normalizeClip(clip({ speed: 2.5 })).speed, 2.5);
+  assert.equal(normalizeClip(clip({ speed: 0.333 })).speed, 0.33);
+  // fades are show seconds: capped by the SHOW length
+  const f = normalizeClip(clip({ speed: 2, fadeIn: 2, fadeOut: 2 })); // 2.5 s long
+  near(f.fadeIn + f.fadeOut, 2.5, 1e-3);
+});
+
+test('audio speed: setting it keeps the start; slower runs to the next clip / the show end, then is shortened', () => {
+  const clips = [clip({ at: 0, from: 0, to: 4 }), clip({ id: 'b', at: 6, from: 0, to: 4 })];
+  const fast = applyClipPatch(clips, 'a', { speed: 2 }, 60);
+  near(fast.at, 0); near(fast.from, 0); near(fast.to, 4); near(clipLen(fast), 2); assert.equal(fast.speed, 2);
+  const slow = applyClipPatch(clips, 'a', { speed: 0.5 }, 60); // would be 8 s: next clip at 6
+  near(slow.at, 0); near(slow.to, 3); near(clipEnd(slow), 6); // shortened (3 s of track at 0.5× = 6 s)
+  const end = applyClipPatch(clips, 'b', { speed: 0.25 }, 12); // would end at 22: the show ends at 12
+  near(end.at, 6); near(clipEnd(end), 12); near(end.to, 1.5);
+  const back = applyClipPatch([fast, clips[1]], 'a', { speed: 1 }, 60);
+  assert.ok(!('speed' in back)); near(clipLen(back), 4);
+  // nothing overlaps afterwards
+  for (const r of [fast, slow]) {
+    const list = [r, clips[1]];
+    near(laneGaps(list, 0, 60).reduce((a, [x, y]) => a + (y - x), 0), 60 - clipLen(r) - clipLen(clips[1]), 1e-6);
+  }
+  // a speed that makes it too short is refused
+  assert.equal(applyClipPatch([clip({ to: 0.5 })], 'a', { speed: 4 }, 60), null);
+});
+
+test('audio speed: split at the SOURCE point; both halves keep the speed; they touch exactly', () => {
+  const c = clip({ at: 2, from: 10, to: 16, speed: 2 }); // show 2..5
+  const [l, r] = splitClip(c, 3.5, 'z'); // 1.5 show s in = 3 s of track
+  near(l.from, 10); near(l.to, 13); near(r.from, 13); near(r.to, 16); near(r.at, 3.5);
+  assert.equal(l.speed, 2); assert.equal(r.speed, 2);
+  near(clipEnd(l), r.at, 1e-9); near(clipEnd(r), 5, 1e-9);
+  const s = clip({ at: 1.234, from: 0.5, to: 7.77, speed: 0.3 });
+  const [l2, r2] = splitClip(s, 9.8765, 'y');
+  near(clipEnd(l2), r2.at, 1e-8); near(clipEnd(r2), clipEnd(s), 1e-8);
+  near(r2.from, 0.5 + (9.8765 - 1.234) * 0.3, 1e-8);
+  // the right half can still be trimmed / moved in its lane (no hair-overlap with the left)
+  const list = [l2, r2];
+  assert.ok(applyClipPatch(list, 'y', { to: r2.to - 0.5 }, 100));
+  assert.ok(applyClipPatch(list, 'a', { from: l2.from + 0.2, at: l2.at + 0.2 / 0.3 }, 100));
+  assert.equal(splitClip(c, 2.1, 'q'), null); // too close to the start (show seconds)
+  assert.equal(splitClip(c, 4.9, 'q'), null);
+});
+
+test('audio speed: a snug move of a sped clip never overlaps its neighbour', () => {
+  const a = clip({ id: 'a', at: 0, from: 0, to: 1 }); // 0..1
+  const b = clip({ id: 'b', at: 5, from: 0, to: 1.001, speed: 0.3 }); // 3.3367 s long
+  const c = clip({ id: 'c', at: 1 + 3.3367, from: 0, to: 2 });
+  const at = fitInLane([a, b, c], 0, 0.5, clipLen(b), 100, 'b'); // dropped near the start
+  assert.ok(at !== null);
+  const moved = { ...b, at };
+  assert.ok(at >= clipEnd(a) - 1e-9 && clipEnd(moved) <= c.at + 1e-9, `${at} fits between`);
+});
+
+test('after a split: the right half, or the piece between two cuts', () => {
+  const c = clip({ at: 0, from: 0, to: 10 });
+  const [l, r] = splitClip(c, 3, 'r');
+  let list = [l, r];
+  assert.equal(pickAfterSplit(list, l.id, r.id), 'r'); // first split → right half
+  const [l2, r2] = splitClip(r, 6, 'r2'); // second split, later: the middle is the LEFT half
+  list = [l, l2, r2];
+  assert.equal(pickAfterSplit(list, l2.id, r2.id), 'r');
+  // the other order: split at 6 first, then at 3 → the middle is the RIGHT half
+  const [m1, m2] = splitClip(c, 6, 'm2');
+  const [m1a, m1b] = splitClip(m1, 3, 'mid');
+  assert.equal(pickAfterSplit([m1a, m1b, m2], m1a.id, m1b.id), 'mid');
+});
+
+// ── The old "Background" playlist → Audio-tab clips (src/engine/playlistClips.ts) ──────────
+// playlistClips.ts imports './videoPages' without an extension (Vite style): let node try `.ts`.
+register(`data:text/javascript,${encodeURIComponent(`
+export async function resolve(spec, ctx, next) {
+  try { return await next(spec, ctx); } catch (e) {
+    if (/^\\.\\.?\\//.test(spec) && !/\\.[cm]?[jt]s$/.test(spec)) return next(spec + '.ts', ctx);
+    throw e;
+  }
+}`)}`);
+const { playlistToClips, PLAYLIST_END_FADE, PLAYLIST_MAX_CLIPS } = await import('./playlistClips.ts');
+
+const ids = () => { let n = 0; return () => `p${++n}`; };
+const T = (path, dur) => ({ path, name: path.toUpperCase(), dur });
+const ac = (o) => ({ id: 'x', track: '/m/x.mp3', name: 'x', lane: 0, at: 0, from: 0, to: 5, volume: 1, fadeIn: 0, fadeOut: 0, ...o });
+const noOverlap = (list) => {
+  for (let l = 0; l < 3; l += 1) {
+    const ln = list.filter((c) => c.lane === l).sort((a, b) => a.at - b.at);
+    for (let i = 1; i < ln.length; i += 1) assert.ok(ln[i].at >= clipEnd(ln[i - 1]) - 1e-9, `lane ${l}: clip ${i} overlaps`);
+  }
+};
+
+test('playlist → clips: tracks end to end from 0, looping until the show ends; the last trimmed with a fade-out', () => {
+  const r = playlistToClips([], [T('a', 10), T('b', 4)], 30, ids());
+  const out = r.clips;
+  assert.deepEqual(out.map((c) => [c.track, c.at, c.from, c.to, c.lane]), [
+    ['a', 0, 0, 10, 0], ['b', 10, 0, 4, 0], ['a', 14, 0, 10, 0], ['b', 24, 0, 4, 0], ['a', 28, 0, 2, 0],
+  ]);
+  assert.deepEqual(out.map((c) => c.fadeOut), [0, 0, 0, 0, 1]); // trimmed by the show end: min(1.5, len / 2)
+  assert.equal(r.covered, 30);
+  assert.equal(r.reason, undefined);
+  assert.equal(out[0].name, 'A');
+  assert.deepEqual(out.map((c) => c.id), ['p1', 'p2', 'p3', 'p4', 'p5']);
+  for (const c of out) { assert.equal(c.volume, 1); assert.equal(c.fadeIn, 0); }
+  near(clipEnd(out.at(-1)), 30);
+  const long = playlistToClips([], [T('a', 100)], 30, ids()).clips;
+  assert.equal(long.length, 1);
+  assert.equal(long[0].to, 30);
+  assert.equal(long[0].fadeOut, PLAYLIST_END_FADE);
+  assert.equal(playlistToClips([], [T('a', 15)], 30, ids()).clips.at(-1).fadeOut, 0); // exactly fits: no fade
+});
+
+test('playlist → clips: odd lengths floored to the ms, clips never overlap, never past the track', () => {
+  const out = playlistToClips([], [T('a', 3.33337), T('b', 2.0009)], 20, ids()).clips;
+  noOverlap(out);
+  for (const c of out) assert.ok(c.to <= (c.track === 'a' ? 3.33337 : 2.0009));
+  assert.equal(out[0].to, 3.333);
+  assert.ok(clipEnd(out.at(-1)) <= 20 + 1e-9);
+  assert.ok(clipEnd(out.at(-1)) > 20 - MIN_CUT);
+});
+
+test('playlist → clips: fills the free gaps of the lanes, trimmed to fit, staying in time with the playlist', () => {
+  // Lane 0 busy 5..8, lanes 1 and 2 busy 6..7. Each clip takes the free gap that reaches furthest
+  // (lane 1: 0..6 beats lane 0: 0..5), 6..7 has no free lane (skipped, the music keeps its place
+  // in time), then lane 1 again to the track's end, then the loop on lane 0 (first on a tie).
+  const busy = [ac({ id: 'b0', lane: 0, at: 5, to: 3 }), ac({ id: 'b1', lane: 1, at: 6, to: 1 }), ac({ id: 'b2', lane: 2, at: 6, to: 1 })];
+  const r = playlistToClips(busy, [T('a', 10)], 12, ids());
+  assert.deepEqual(r.clips.map((c) => [c.lane, c.at, c.from, c.to, c.fadeOut]), [
+    [1, 0, 0, 6, 0], // trimmed to its gap
+    [1, 7, 7, 10, 0], // mid-track: the same place in the song as the playlist had at 7 s
+    [0, 10, 0, 2, 1], // looped; cut by the show's end: fade-out
+  ]);
+  noOverlap([...busy, ...r.clips]);
+  assert.equal(r.covered, 11); // 6..7 had no free lane
+  // A lane busy only in the middle: the music goes around it on another lane, not dropped.
+  const mid = playlistToClips([ac({ lane: 0, at: 10, to: 2 })], [T('a', 40)], 30, ids());
+  assert.equal(mid.covered, 30);
+  noOverlap([ac({ lane: 0, at: 10, to: 2 }), ...mid.clips]);
+});
+
+test('playlist → clips: nothing placed → a reason', () => {
+  const full = [ac({ lane: 0, to: 30 }), ac({ lane: 1, to: 30 }), ac({ lane: 2, to: 30 })];
+  assert.deepEqual(playlistToClips(full, [T('a', 10)], 30, ids()), { clips: [], covered: 0, reason: 'no-room' });
+  assert.equal(playlistToClips([], [], 30, ids()).reason, 'no-tracks');
+  assert.equal(playlistToClips([], [T('a', 0), T('b', NaN), T('c', 0.1)], 30, ids()).reason, 'no-tracks'); // undecodable / too short
+  assert.equal(playlistToClips([], [T('a', 10)], 0, ids()).reason, 'too-short');
+  // Too-short tracks are skipped, the rest loops.
+  assert.deepEqual(playlistToClips([], [T('a', 0.05), T('b', 6)], 12, ids()).clips.map((c) => c.track), ['b', 'b']);
+});
+
+test('playlist → clips: capped (a very long show with short tracks never loops forever)', () => {
+  assert.equal(playlistToClips([], [T('a', 0.3)], 1e6, ids()).clips.length, PLAYLIST_MAX_CLIPS);
 });

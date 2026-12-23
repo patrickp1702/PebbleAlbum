@@ -27,7 +27,10 @@ function newestMtime(p: string): number {
 }
 
 function isStale(studio: string, entry: string): boolean {
-  if (!fs.existsSync(entry)) return true;
+  // A build that stopped half-way (main + preload written, renderer missing) must be redone:
+  // otherwise the studio starts with no page and nothing appears.
+  const parts = [entry, path.join(studio, 'out', 'preload', 'index.cjs'), path.join(studio, 'out', 'renderer', 'index.html')];
+  if (parts.some((p) => !fs.existsSync(p))) return true;
   const built = fs.statSync(entry).mtimeMs;
   const src = ['electron', 'src', 'shared', 'index.html'].map((s) => newestMtime(path.join(studio, s)));
   // Pebble's AI provider modules are bundled into the studio too.

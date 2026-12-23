@@ -248,6 +248,12 @@ export interface PebbleApi extends AgentApi, VideoApi {
   addMusic: () => Promise<MusicTrack[]>;
   /** Read a library track as a data URL (for WebAudio playback/recording). */
   readMusicBase64: (path: string) => Promise<string>;
+  /**
+   * A pitch-kept time-stretched copy of SOURCE seconds from..to (whole seconds) of a library
+   * track at `speed` (0.25–4): ffmpeg atempo, cached under <library>/.pebble_cache/audio-speed/.
+   * For album audio clips with a speed (src/engine/videoMix.ts stretchTrack).
+   */
+  stretchMusic: (path: string, speed: number, from: number, to: number) => Promise<MusicStretchResult>;
   /** Save a recorded slideshow video via a Save dialog. Returns path or null. */
   saveVideo: (data: ArrayBuffer, defaultName: string) => Promise<string | null>;
   /** Look for the user's yt-dlp (PATH, /opt/homebrew/bin, /usr/local/bin, ~/.local/bin). */
@@ -517,6 +523,16 @@ export interface EnhanceJobState {
   tasks: EnhanceJobTask[];
   startedAt: string;
   endedAt: string | null;
+}
+
+/** music:stretch result: FLAC bytes whose time t' is source time `from` + t' × `speed`. */
+export interface MusicStretchResult {
+  ok: boolean;
+  data?: Uint8Array;
+  from?: number;
+  to?: number;
+  speed?: number;
+  error?: string;
 }
 
 /** A slideshow music track (bundled default or user library). */

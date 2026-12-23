@@ -18,7 +18,7 @@
  */
 import type { AlbumMeta, AlbumPage } from '@shared/pebble.types';
 import type { AlbumAudioClip } from '@shared/video.types';
-import { videoOutputLength, normalizeClip, fitInLane, MAX_LANES } from './videoPages';
+import { videoOutputLength, normalizeClip, fitInLane, clipLen, MAX_LANES } from './videoPages';
 
 const DEFAULT_PAGE_SEC = 4;
 
@@ -99,7 +99,7 @@ export function migrateV1PageAudio(p: { pages?: AlbumPage[]; meta?: AlbumMeta })
     const base = restAt(slots[i]);
     for (const c of pg.audioClips ?? []) {
       const moved = normalizeClip({ ...c, at: c.at + base });
-      const len = moved.to - moved.from;
+      const len = clipLen(moved);
       const limit = Infinity;
       let placed: AlbumAudioClip | null = null;
       for (let k = 0; k < MAX_LANES && !placed; k += 1) {

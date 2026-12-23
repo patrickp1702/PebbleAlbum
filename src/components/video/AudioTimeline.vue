@@ -8,11 +8,17 @@
  *  • a ruler (show time) and up to 3 audio lanes: "+ Audio" (music library / from computer /
  *    YouTube link) drops a clip at the playhead on the first free lane. Drag a clip to move it
  *    (in time or to another lane); drag its edges to trim the track region (the left edge moves
- *    `from` and `at` together so the audio stays aligned). A selected clip: volume, fades,
- *    split at the playhead, delete. Zoom fit / in / out; Space = play, Delete = remove the clip.
+ *    `from` and `at` together so the audio stays aligned). A selected clip: volume, fades.
+ *  • Toolbar, like the Video tab: Split (scissors, S) · Delete (Del) · Speed (0.25–4×, presets +
+ *    custom, pitch kept) act on the selected clip — or, with none selected, on the clip under the
+ *    playhead (first lane), which they select. After a split the right half is selected (the
+ *    piece between two cuts after a second split), so split · split · Delete cuts a middle out.
+ *    Zoom fit / in / out; Space = play.
  *  • Play = the show from the playhead, as Preview will sound: the editor canvas follows the page
  *    under the playhead, video pages play IN THE PAGE (their cuts and own sound), the timeline
- *    clips play (albumAudio.ts), and the slideshow playlist plays (ducked under video pages).
+ *    clips play (albumAudio.ts). The clips are the album's only music (the old looping
+ *    "Background" playlist, meta.slideshowMusic, is converted into clips when the album opens —
+ *    engine/playlistClips.ts).
  * Clips live in meta.audioClips; every edit is one undo step (projectStore.*AlbumAudioClip).
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
@@ -23,15 +29,19 @@ import { useAgentStore } from '@/stores/agentStore';
 import type { MusicTrack } from '@shared/ipc.types';
 import type { AlbumAudioClip } from '@shared/video.types';
 import { AlbumAudio } from '@/engine/albumAudio';
-import { trackDuration, trackPeaks } from '@/engine/videoMix';
-import { SlideshowPlaylist, hasPlayableVideo } from '@/engine/slideshowMedia';
+import { trackDuration, trackPeaks, stretchState, onStretchChange } from '@/engine/videoMix';
+import { hasPlayableVideo } from '@/engine/slideshowMedia';
 import { showSlots, showTotal, slotAt, restAt } from '@/engine/showClock';
-import { applyClipPatch, clipLen, fmtTime, MAX_LANES, MIN_CLIP } from '@/engine/videoPages';
+import {
+  applyClipPatch, clipLen, clipEnd, clipSpeed, clipSrcLen, fmtTime, MAX_LANES, MIN_CLIP, SPEED_PRESETS, SPEED_MIN, SPEED_MAX,
+} from '@/engine/videoPages';
 import { isTextEntry } from '@/composables/keyboard';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppSlider from '@/components/ui/AppSlider.vue';
 import YouTubeAudioModal from '@/components/editor/YouTubeAudioModal.vue';
+import VideoPop from './VideoPop.vue';
+import { useTrayPopover } from './trayPopover';
 import { createEditorVideoPlayer, type EditorVideoPlayer } from './editorVideoPlayer';
 import { pageThumbs } from './videoState';
 
@@ -51,7 +61,6 @@ const locked = computed(() => agent.locked);
 // ── The show from the playhead ──────────────────────────────────────────────────
 // `audio` also decodes tracks for lengths and waveforms (shared cache, videoMix.ts).
 let audio: AlbumAudio | null = null;
-let playlist: SlideshowPlaylist | null = null;
 const t = ref(0);
 const playing = ref(false);
 let clock: { t0: number; w0: number } | null = null;
@@ -74,7 +83,7 @@ function makeVp(i: number): Vp | null {
   return v;
 }
 function dropVp(which: 'cur' | 'next' | 'all' = 'all') {
-  if (which !== 'next' && vp) { vp.p.dispose(); vp = null; playlist?.duck(false); }
+  if (which !== 'next' && vp) { vp.p.dispose(); vp = null; }
   if (which !== 'cur' && nextVp) { nextVp.p.dispose(); nextVp = null; }
 }
 /** The player for page `i` (taken from the one loaded ahead, else new). */
@@ -102,7 +111,7 @@ function follow(tt: number) {
       if (!v.started) {
         v.started = true;
         v.p.showInCanvas(true);
-        if (want < v.p.cuts.length - 0.05) { void v.p.cuts.play(want > 0.25 ? want : 0); playlist?.duck(true); }
+        if (want < v.p.cuts.length - 0.05) void v.p.cuts.play(want > 0.25 ? want : 0);
       } else if (v.p.cuts.playing && performance.now() - lastSync > 500) {
         lastSync = performance.now();
         if (Math.abs(v.p.cuts.outTime - want) > 0.4) v.p.cuts.seekOut(want); // seams / stalls: stay on the clock
@@ -132,7 +141,7 @@ function tick() {
   raf = requestAnimationFrame(tick);
 }
 
-async function play() {
+function play() {
   if (playing.value || !project.meta) return;
   if (t.value >= total.value - 0.05) t.value = 0;
   selectClip(null);
@@ -142,26 +151,16 @@ async function play() {
   audio?.update(clips.value);
   audio?.start(t.value);
   raf = requestAnimationFrame(tick);
-  // The slideshow playlist (Preview's "Music"), from where the show is.
-  const paths = project.meta.slideshowMusic ?? [];
-  if (paths.length) {
-    const pl = new SlideshowPlaylist(true);
-    playlist = pl;
-    const n = await pl.load(paths);
-    if (playlist !== pl || !playing.value) { pl.dispose(); return; }
-    if (n) { pl.start(now()); if (vp?.p.cuts.playing) pl.duck(true, 0.01); } else { pl.dispose(); playlist = null; }
-  }
 }
 function stop() {
   playing.value = false;
   clock = null;
   if (raf) cancelAnimationFrame(raf); raf = 0;
   audio?.stop(0.08);
-  if (playlist) { const pl = playlist; playlist = null; pl.stop(0.3); setTimeout(() => pl.dispose(), 400); }
   if (vp) { vp.p.cuts.pause(); vp.started = false; } // the frame stays in the page
   dropVp('next');
 }
-function togglePlay() { if (playing.value) stop(); else void play(); }
+function togglePlay() { if (playing.value) stop(); else play(); }
 
 /** Move the playhead (playing: the show jumps there). */
 function seek(sec: number) {
@@ -170,8 +169,7 @@ function seek(sec: number) {
   if (playing.value) {
     clock = { t0: s, w0: performance.now() };
     audio?.seek(s);
-    playlist?.seek(s);
-    if (vp) { vp.p.cuts.pause(); vp.started = false; playlist?.duck(false); }
+    if (vp) { vp.p.cuts.pause(); vp.started = false; }
     follow(s);
   } else showStill(s);
 }
@@ -321,15 +319,16 @@ function clipMove(e: PointerEvent) {
   const dx = (e.clientX - d.x0) / pps.value; const dy = e.clientY - d.y0;
   d.moved = d.moved || Math.abs(e.clientX - d.x0) > 3 || Math.abs(dy) > 3;
   const o = d.orig; const trackDur = trackInfo[o.track]?.dur ?? 0;
+  const sp = clipSpeed(o); // dx is show time; from / to are SOURCE time (× speed)
   if (d.mode === 'move') {
     d.patch = { at: Math.max(0, o.at + dx), lane: Math.max(0, Math.min(MAX_LANES - 1, o.lane + Math.round(dy / (LANE_H + GAP)))) };
   } else if (d.mode === 'left') {
-    let from = Math.max(0, Math.min(o.to - MIN_CLIP, o.from + dx));
-    let at = o.at + (from - o.from);
-    if (at < 0) { from -= at; at = 0; }
+    let from = Math.max(0, Math.min(o.to - MIN_CLIP * sp, o.from + dx * sp));
+    let at = o.at + (from - o.from) / sp;
+    if (at < 0) { from -= at * sp; at = 0; }
     d.patch = { from, at };
   } else {
-    d.patch = { to: Math.max(o.from + MIN_CLIP, Math.min(trackDur > 0 ? trackDur : Infinity, o.to + dx)) };
+    d.patch = { to: Math.max(o.from + MIN_CLIP * sp, Math.min(trackDur > 0 ? trackDur : Infinity, o.to + dx * sp)) };
   }
 }
 function clipUp() {
@@ -351,7 +350,7 @@ function shown(c: AlbumAudioClip): AlbumAudioClip & { invalid?: boolean } {
 }
 const clipStyle = (c: AlbumAudioClip) => ({ left: `${PAD + c.at * pps.value}px`, width: `${Math.max(6, clipLen(c) * pps.value)}px`, top: `${laneTop(c.lane)}px`, height: `${LANE_H}px` });
 
-// ── Selected clip: volume, fades, split, delete ─────────────────────────────────
+// ── Selected clip: volume, fades ────────────────────────────────────────────────
 const edit = (patch: Partial<AlbumAudioClip>, coalesce: string, description: string) => {
   const c = selected.value;
   if (c && !locked.value) project.updateAlbumAudioClip(c.id, patch, { trackDuration: trackInfo[c.track]?.dur ?? 0, coalesce, description });
@@ -360,19 +359,82 @@ const volPct = computed({ get: () => Math.round((selected.value?.volume ?? 1) * 
 const fadeIn = computed({ get: () => selected.value?.fadeIn ?? 0, set: (v: number) => edit({ fadeIn: v }, 'fadeIn', 'Audio fade in') });
 const fadeOut = computed({ get: () => selected.value?.fadeOut ?? 0, set: (v: number) => edit({ fadeOut: v }, 'fadeOut', 'Audio fade out') });
 const fadeMax = computed(() => Math.max(0.1, Math.min(10, Math.floor((selected.value ? clipLen(selected.value) : 1) * 10) / 10)));
-const canSplit = computed(() => { const c = selected.value; return !!c && t.value > c.at + MIN_CLIP && t.value < c.at + clipLen(c) - MIN_CLIP; });
-function splitSelected() {
-  const c = selected.value;
-  if (!c || locked.value) return;
+
+// ── Toolbar: split · delete · speed (the selected clip, else the clip under the playhead) ──
+/** Clips under the playhead, first lane first. */
+const underPlayhead = computed(() => clips.value
+  .filter((c) => t.value >= c.at - 1e-6 && t.value < clipEnd(c) - 1e-6)
+  .sort((a, b) => a.lane - b.lane));
+/** What Delete and Speed act on. */
+const target = computed<AlbumAudioClip | null>(() => selected.value ?? underPlayhead.value[0] ?? null);
+/** What Split acts on: the selected clip when the playhead is on it, else the clip under the playhead (its lane first). */
+const splitTarget = computed<AlbumAudioClip | null>(() => {
+  const s = selected.value; const under = underPlayhead.value;
+  if (s && under.some((c) => c.id === s.id)) return s;
+  return (s ? under.find((c) => c.lane === s.lane) : undefined) ?? under[0] ?? null;
+});
+const canSplit = computed(() => { const c = splitTarget.value; return !!c && t.value > c.at + MIN_CLIP && t.value < clipEnd(c) - MIN_CLIP; });
+const splitHint = computed(() => (locked.value ? 'The AI agent is editing this album'
+  : !clips.value.length ? 'Add audio first (+ Audio)'
+  : !splitTarget.value ? 'Put the playhead on a clip to split it there'
+  : 'Too close to the clip’s edge — move the playhead further in'));
+const targetHint = computed(() => (locked.value ? 'The AI agent is editing this album' : !clips.value.length ? 'Add audio first (+ Audio)' : 'Click a clip, or put the playhead on one'));
+function splitAtPlayhead() {
+  const c = splitTarget.value;
+  if (!c || locked.value || !canSplit.value) return;
   const id = project.splitAlbumAudioClip(c.id, t.value);
-  if (id) selectedId.value = id;
+  if (!id) return;
+  selectClip(id);
+  // The cut is stored on the ms grid: put a stopped playhead exactly on it, so the clip under the
+  // playhead is the right-hand piece (not a hair before it).
+  const cut = clips.value.find((o) => o.id !== c.id && o.lane === c.lane && Math.abs(o.at - t.value) < 0.002);
+  if (cut && !playing.value) t.value = cut.at;
 }
-function deleteSelected() {
-  const c = selected.value;
+function deleteTarget() {
+  const c = target.value;
   if (!c || locked.value) return;
   project.removeAlbumAudioClip(c.id);
   selectedId.value = null;
 }
+// Speed (same presets / range as video parts; pitch kept)
+const speedPop = ref(false);
+const speedAnchor = ref<HTMLElement | null>(null);
+const speedNow = computed(() => (target.value ? clipSpeed(target.value) : 1));
+const speedLabel = (v: number) => `${+v.toFixed(2)}×`;
+const customSpeed = ref('');
+watch(target, (c) => { if (!c) speedPop.value = false; });
+function setSpeed(v: number) {
+  const c = target.value;
+  if (!c || locked.value || !Number.isFinite(v)) return;
+  const sp = Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(v * 100) / 100));
+  selectClip(c.id);
+  if (Math.abs(sp - clipSpeed(c)) < 1e-6) return;
+  const dur = trackInfo[c.track]?.dur ?? 0;
+  // Keeps its start; slower = longer: up to the next clip in its lane / the album end, then shortened.
+  const next = applyClipPatch(clips.value, c.id, { speed: sp }, total.value, dur);
+  if (!next) { app.toast(`Can’t play this clip at ${sp}× here — it would be too short.`, 'info', 2600); return; }
+  if (!project.updateAlbumAudioClip(c.id, { speed: sp }, { trackDuration: dur, description: `Audio speed ${sp}×` })) return;
+  if (clipSrcLen(next) < Math.min(clipSrcLen(c), dur > 0 ? dur - c.from : Infinity) - 0.01) {
+    app.toast(clipEnd(next) >= total.value - 0.01
+      ? `At ${sp}× it was longer than the album: shortened to end with the last page.`
+      : `At ${sp}× it ran into the next clip in its lane: shortened to stop there.`, 'info', 3800);
+  }
+}
+function applyCustom() {
+  const v = Number(String(customSpeed.value).replace(',', '.').replace(/[x×]/gi, '').trim());
+  if (Number.isFinite(v) && v > 0) setSpeed(v);
+  customSpeed.value = '';
+}
+// The selected clip's pitch-kept copy (made in the background; until then it plays pitch-shifted).
+const stretchRev = ref(0);
+const offStretch = onStretchChange(() => { stretchRev.value += 1; });
+const pitch = computed(() => {
+  void stretchRev.value;
+  const c = selected.value;
+  if (!c || clipSpeed(c) === 1) return null;
+  const dur = trackInfo[c.track]?.dur;
+  return stretchState(c.track, clipSpeed(c), c.from, dur ? Math.min(c.to, dur) : c.to);
+});
 /** Which page a show time falls on (for the inspector). */
 const pageOf = (s: number) => slotAt(slots.value, s) + 1;
 
@@ -380,8 +442,12 @@ const pageOf = (s: number) => slotAt(slots.value, s) + 1;
 const pickerOpen = ref(false);
 const tracks = ref<MusicTrack[]>([]);
 const showYouTube = ref(false);
+// The tray clips its content: the menu is teleported to <body> and placed above the button.
+const addBtn = ref<HTMLElement | null>(null);
+const picker = useTrayPopover(addBtn, 256);
 async function openPicker() {
   pickerOpen.value = !pickerOpen.value;
+  if (pickerOpen.value) picker.place();
   if (pickerOpen.value) { try { tracks.value = await window.pebble.listMusic(); } catch { tracks.value = []; } }
 }
 async function addTrack(tr: MusicTrack) {
@@ -402,12 +468,13 @@ async function fromComputer() {
 }
 function fromYouTube() { pickerOpen.value = false; showYouTube.value = true; }
 
-// ── Keys: Space = play/stop, Delete = remove the selected clip ──────────────────
+// ── Keys: Space = play/stop, Delete = remove the selected clip, S = split at the playhead ──
 function onKey(e: KeyboardEvent) {
   if (!props.active || isTextEntry(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
   if (editor.cutoutRequest) return;
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-  else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId.value && !editor.hasSelection) { e.preventDefault(); deleteSelected(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId.value && !editor.hasSelection) { e.preventDefault(); deleteTarget(); }
+  else if ((e.key === 's' || e.key === 'S') && !e.repeat && clips.value.length) { e.preventDefault(); splitAtPlayhead(); }
   else if (e.key === 'Escape' && selectedId.value) selectedId.value = null;
 }
 
@@ -425,6 +492,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
+  offStretch();
   stop();
   ro?.disconnect();
   dropVp('all'); // the page shows its poster again
@@ -441,11 +509,12 @@ defineExpose({ togglePlay, seek });
       <span class="text-xs tabular-nums text-pebble-text-dim w-24 shrink-0" data-at-time>{{ fmtTime(t, true) }} / {{ fmtTime(total, true) }}</span>
       <div class="w-px h-5 bg-pebble-border mx-1" />
       <div class="relative">
-        <button type="button" class="pa-btn !h-7 !px-2" :disabled="locked" title="Add music at the playhead (up to 3 layers, over any pages)" data-at-add @click="openPicker">
+        <button ref="addBtn" type="button" class="pa-btn !h-7 !px-2" :disabled="locked" title="Add music at the playhead (up to 3 layers, over any pages)" data-at-add @click="openPicker">
           <AppIcon name="music" :size="14" />+ Audio
         </button>
+        <Teleport to="body">
         <div v-if="pickerOpen" class="fixed inset-0 z-[60]" @click="pickerOpen = false" />
-        <div v-if="pickerOpen" class="absolute bottom-full mb-1 left-0 z-[61] w-64 max-h-64 overflow-auto p-1 rounded-lg bg-pebble-surface-2 border border-pebble-border-strong/50 shadow-pop text-xs" role="menu" data-at-picker>
+        <div v-if="pickerOpen" :style="picker.style.value" class="z-[61] w-64 overflow-auto p-1 rounded-lg bg-pebble-surface-2 border border-pebble-border-strong/50 shadow-pop text-xs" role="menu" data-at-picker>
           <button v-for="tr in tracks" :key="tr.path" type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" :title="tr.path" @click="addTrack(tr)">
             <AppIcon name="music" :size="13" class="text-pebble-text-dim shrink-0" /><span class="truncate flex-1">{{ tr.name }}</span>
             <span v-if="tr.source === 'bundled'" class="text-2xs text-pebble-text-off">built-in</span>
@@ -455,15 +524,41 @@ defineExpose({ togglePlay, seek });
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="fromComputer"><AppIcon name="folder" :size="13" class="text-pebble-text-dim" />From computer…</button>
           <button type="button" role="menuitem" class="flex items-center gap-2 w-full text-left px-2 h-7 rounded hover:bg-pebble-hover" @click="fromYouTube"><AppIcon name="link" :size="13" class="text-pebble-text-dim" />From YouTube link…</button>
         </div>
+        </Teleport>
       </div>
+      <div class="w-px h-5 bg-pebble-border mx-1" />
+      <!-- Clip tools (like the Video tab): the selected clip, else the clip under the playhead -->
+      <AppIconButton size="sm" icon="scissors" :label="splitTarget ? `Split “${splitTarget.name}” at the playhead` : 'Split at the playhead'" shortcut="S" placement="top"
+                     :disabled="!canSplit || locked" :disabled-hint="splitHint" data-at-split @click="splitAtPlayhead" />
+      <AppIconButton size="sm" icon="trash" :label="target ? `Delete “${target.name}”` : 'Delete the clip'" shortcut="Del" placement="top"
+                     :disabled="!target || locked" :disabled-hint="targetHint" data-at-delete @click="deleteTarget" />
+      <span ref="speedAnchor" class="inline-flex">
+        <button type="button" class="pa-iconbtn !h-7 !w-auto px-1.5 gap-1 text-2xs tabular-nums" :class="speedPop || (target && speedNow !== 1) ? '!text-pebble-accent-soft' : ''"
+                :disabled="!target || locked" :title="!target || locked ? targetHint : `Speed of “${target.name}” (pitch kept)`" aria-label="Speed" data-at-speed @click="speedPop = !speedPop">
+          <AppIcon name="gauge" :size="15" />{{ speedLabel(speedNow) }}
+        </button>
+      </span>
       <span class="flex-1 min-w-0 truncate text-2xs text-pebble-text-off ml-1 hidden lg:inline">
-        {{ clips.length }} clip{{ clips.length === 1 ? '' : 's' }} · {{ project.pages.length }} pages · {{ project.meta?.slideshowMusic?.length ? 'Preview music plays under it' : 'no Preview music' }} · drag a clip to move it, its edges to trim
+        {{ clips.length }} clip{{ clips.length === 1 ? '' : 's' }} · drag a clip to move it, its edges to trim
       </span>
       <div class="flex-1 lg:hidden" />
       <AppIconButton size="sm" icon="zoom-out" label="Zoom out" placement="top" :disabled="zoomK <= 1" @click="zoom(1 / 1.6)" />
       <AppIconButton size="sm" icon="maximize" label="Fit the whole album" placement="top" @click="zoom(0)" />
       <AppIconButton size="sm" icon="zoom-in" label="Zoom in" placement="top" data-at-zoomin @click="zoom(1.6)" />
     </div>
+    <VideoPop v-if="speedPop && target" :anchor="speedAnchor" :title="`Speed · ${target.name}`" :width="252" @close="speedPop = false">
+      <div class="grid grid-cols-4 gap-1" data-at-speed-pop>
+        <button v-for="p in SPEED_PRESETS" :key="p" type="button" class="pa-btn !h-7 !px-0 justify-center tabular-nums"
+                :class="Math.abs(speedNow - p) < 1e-6 ? '!border-pebble-accent !text-pebble-accent-soft' : ''"
+                :disabled="locked" :data-speed="p" @click="setSpeed(p)">{{ p }}×</button>
+      </div>
+      <form class="flex items-center gap-1.5" @submit.prevent="applyCustom">
+        <input v-model="customSpeed" class="pa-input h-7 !py-0 w-20 text-xs tabular-nums" :placeholder="`${SPEED_MIN}–${SPEED_MAX}`" inputmode="decimal" aria-label="Custom speed" :disabled="locked" data-at-speed-custom />
+        <button type="submit" class="pa-btn !h-7 !px-2" :disabled="locked" data-at-speed-set>Set</button>
+        <span class="text-2xs text-pebble-text-dim">custom ×</span>
+      </form>
+      <p class="text-2xs text-pebble-text-dim leading-snug">Keeps its pitch. The clip keeps its start; slower makes it longer — up to the next clip in its lane or the album’s end.</p>
+    </VideoPop>
 
     <div class="flex-1 flex min-h-0">
       <!-- Timeline -->
@@ -494,8 +589,9 @@ defineExpose({ togglePlay, seek });
           <div v-for="c0 in clips" :key="c0.id"
                class="absolute rounded-md overflow-hidden border select-none touch-none"
                :class="[shown(c0).invalid ? 'border-pebble-danger bg-pebble-danger/25' : selectedId === c0.id ? 'border-pebble-accent bg-pebble-accent/35 z-10' : 'border-pebble-accent/50 bg-pebble-accent/20',
+                        !selectedId && !playing && target?.id === c0.id ? 'ring-1 ring-pebble-accent/70' : '',
                         locked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing', c0.at >= total ? 'opacity-40' : '']"
-               :style="clipStyle(shown(c0))" :data-clip-id="c0.id" :title="`${c0.name} — drag to move, drag the edges to trim`"
+               :style="clipStyle(shown(c0))" :data-clip-id="c0.id" :data-clip-speed="clipSpeed(c0)" :title="`${c0.name}${clipSpeed(c0) !== 1 ? ` · ${speedLabel(clipSpeed(c0))}` : ''} — drag to move, drag the edges to trim`"
                @pointerdown="clipDown($event, c0, 'move')" @pointermove="clipMove" @pointerup="clipUp" @pointercancel="clipUp">
             <svg class="absolute inset-0 w-full h-full pointer-events-none text-pebble-accent-soft" :viewBox="`0 0 ${wavePath(shown(c0)).n} 1`" preserveAspectRatio="none" aria-hidden="true">
               <path :d="wavePath(shown(c0)).d" stroke="currentColor" stroke-width="1.2" vector-effect="non-scaling-stroke" opacity="0.75" />
@@ -503,7 +599,7 @@ defineExpose({ togglePlay, seek });
             <!-- fades: shaded ramps (InShot-style) -->
             <div v-if="c0.fadeIn > 0" class="absolute left-0 top-0 h-full bg-black/50 pointer-events-none" style="clip-path: polygon(0 0, 100% 0, 0 100%)" :style="{ width: c0.fadeIn * pps + 'px' }" data-fade="in" />
             <div v-if="c0.fadeOut > 0" class="absolute right-0 top-0 h-full bg-black/50 pointer-events-none" style="clip-path: polygon(0 0, 100% 0, 100% 100%)" :style="{ width: c0.fadeOut * pps + 'px' }" data-fade="out" />
-            <span class="absolute left-2 top-0.5 right-2 truncate text-2xs font-medium text-white drop-shadow pointer-events-none">{{ c0.name }}</span>
+            <span class="absolute left-2 top-0.5 right-2 truncate text-2xs font-medium text-white drop-shadow pointer-events-none"><span v-if="clipSpeed(c0) !== 1" class="px-1 mr-1 rounded bg-black/70 text-[9px] leading-[13px] tabular-nums" data-speed-badge>{{ speedLabel(clipSpeed(c0)) }}</span>{{ c0.name }}</span>
             <div v-if="!locked" class="absolute left-0 top-0 h-full w-2 cursor-ew-resize bg-white/0 hover:bg-white/30" data-edge="left"
                  @pointerdown="clipDown($event, c0, 'left')" @pointermove="clipMove" @pointerup="clipUp" @pointercancel="clipUp" />
             <div v-if="!locked" class="absolute right-0 top-0 h-full w-2 cursor-ew-resize bg-white/0 hover:bg-white/30" data-edge="right"
@@ -522,17 +618,24 @@ defineExpose({ togglePlay, seek });
           <div class="flex items-center gap-1 mb-1">
             <AppIcon name="music" :size="13" class="text-pebble-text-dim shrink-0" />
             <span class="font-medium truncate flex-1" :title="selected.track">{{ selected.name }}</span>
-            <AppIconButton size="sm" icon="scissors" label="Split at playhead" placement="top" :disabled="!canSplit || locked" disabled-hint="Put the playhead inside this clip to split it" data-at-split @click="splitSelected" />
-            <AppIconButton size="sm" icon="trash" label="Delete clip" shortcut="Del" placement="top" :disabled="locked" data-at-delete @click="deleteSelected" />
           </div>
-          <div class="text-2xs text-pebble-text-dim tabular-nums mb-1">at {{ fmtTime(selected.at, true) }} (page {{ pageOf(selected.at) }}) · {{ fmtTime(clipLen(selected), true) }} long · track {{ fmtTime(selected.from, true) }}–{{ fmtTime(selected.to, true) }} · lane {{ selected.lane + 1 }}</div>
+          <div class="text-2xs text-pebble-text-dim tabular-nums mb-1">at {{ fmtTime(selected.at, true) }} (page {{ pageOf(selected.at) }}) · {{ fmtTime(clipLen(selected), true) }} long{{ clipSpeed(selected) !== 1 ? ` at ${speedLabel(clipSpeed(selected))}` : '' }} · track {{ fmtTime(selected.from, true) }}–{{ fmtTime(selected.to, true) }} · lane {{ selected.lane + 1 }}</div>
+          <div v-if="pitch && pitch.state !== 'ready'" class="text-2xs leading-snug mb-1" :class="pitch.state === 'failed' ? 'text-pebble-warning' : 'text-pebble-text-dim'" :data-at-pitch="pitch.state">
+            <template v-if="pitch.state === 'failed'">Plays with a pitch change: {{ pitch.error }}</template>
+            <template v-else>Keeping the pitch… (pitch-shifted until ready)</template>
+          </div>
           <AppSlider v-model="volPct" label="Volume" :min="0" :max="100" :step="1" unit="%" :reset-to="100" :disabled="locked" />
           <AppSlider v-model="fadeIn" label="Fade in" :min="0" :max="fadeMax" :step="0.1" unit="s" :reset-to="0" :disabled="locked" />
           <AppSlider v-model="fadeOut" label="Fade out" :min="0" :max="fadeMax" :step="0.1" unit="s" :reset-to="0" :disabled="locked" />
         </template>
-        <p v-else class="pa-hint">Music for the whole album, placed on the show’s time line (each page: its turn + its time on screen). Click a page or the ruler to move the playhead; “+ Audio” adds music there. Play to hear it as in Preview.</p>
+        <p v-else class="pa-hint">Music for the whole album, placed on the show’s time line (each page: its turn + its time on screen). Click a page or the ruler to move the playhead; “+ Audio” adds music there (a song can span many pages). Split (S), Delete and Speed in the toolbar act on the selected clip, or the one under the playhead. Play to hear it as in Preview.</p>
       </div>
     </div>
-    <YouTubeAudioModal v-model:open="showYouTube" @use="addTrack" />
+    <!-- The modal fills its positioned parent: give it the whole window (the tray clips). -->
+    <Teleport to="body">
+      <div v-if="showYouTube" class="fixed inset-0 z-[90]">
+        <YouTubeAudioModal v-model:open="showYouTube" @use="addTrack" />
+      </div>
+    </Teleport>
   </div>
 </template>

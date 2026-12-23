@@ -47,6 +47,12 @@ import DecorationPanel from '@/components/editor/DecorationPanel.vue';
 import ProverbPanel from '@/components/editor/ProverbPanel.vue';
 import ShapePropertiesPanel from '@/components/editor/ShapePropertiesPanel.vue';
 import StickerPropertiesPanel from '@/components/editor/StickerPropertiesPanel.vue';
+import MotionPanel from '@/components/motion/MotionPanel.vue';
+import PageScopeSwitch from '@/components/editor/PageScopeSwitch.vue';
+import { useAllPagesEdit, scopeCountText } from '@/components/editor/useAllPagesEdit';
+import {
+  applyBackgroundAll, applyDurationAll, backgroundTargets, durationTargets, hasOwnBackground, hasOwnDuration, type BackgroundPatch,
+} from '@/engine/allPages';
 import { isTintableDecoration } from '@/engine/artTint';
 
 const project = useProjectStore();
@@ -55,17 +61,21 @@ const page = computed(() => project.pages[editor.activePageIndex]);
 /** A selected line / shape decoration shows its properties in this panel. */
 const selectedShape = computed(() => (editor.propertiesOpen && editor.selectedType === 'decoration' && editor.selectedObjectId
   ? page.value?.decorations.find((d) => d.id === editor.selectedObjectId && d.type === 'shape') ?? null : null));
-/** Selected tintable line-art sticker(s) (multi-selection included) → colour panel. */
+/** Selected sticker(s) (multi-selection included) → the sticker panel (colour for tintable
+ *  line art; Animation for every sticker — page motion add-on). */
 const selectedArt = computed(() => {
   if (!editor.propertiesOpen || editor.selectedType !== 'decoration' || !page.value) return [];
   const ids = new Set([editor.selectedObjectId, ...editor.selectedIds]);
-  return page.value.decorations.filter((d) => ids.has(d.id) && d.type === 'sticker' && isTintableDecoration(d));
+  return page.value.decorations.filter((d) => ids.has(d.id) && d.type === 'sticker' && (isTintableDecoration(d) || withMotion.value));
 });
 
-type PageTab = 'layers' | 'layout' | 'design' | 'proverb' | 'settings' | 'faces';
-const props = withDefaults(defineProps<{ variant?: 'album' | 'photo'; tab?: PageTab }>(), { variant: 'album' });
+type PageTab = 'layers' | 'layout' | 'design' | 'proverb' | 'motion' | 'settings' | 'faces';
+/** `motion`: the album editor only (page motion add-on) — the Collage Creator (also variant
+ *  'album', in memory, never writes to disk, no Preview) and the photo editor have no Motion tab. */
+const props = withDefaults(defineProps<{ variant?: 'album' | 'photo'; tab?: PageTab; motion?: boolean }>(), { variant: 'album', motion: false });
 const emit = defineEmits<{ (e: 'update:tab', v: PageTab): void }>();
 const isAlbum = computed(() => props.variant === 'album');
+const withMotion = computed(() => isAlbum.value && props.motion);
 
 /** Active tab: host-owned when `tab` is bound (v-model:tab), else local. */
 const localTab = ref<PageTab>('layers');
@@ -78,11 +88,12 @@ const ALL_TABS: { id: PageTab; label: string; icon: IconName }[] = [
   { id: 'layout', label: 'Layout', icon: 'layout' },
   { id: 'design', label: 'Design', icon: 'palette' },
   { id: 'proverb', label: 'Text', icon: 'type' },
+  { id: 'motion', label: 'Motion', icon: 'motion' }, // page motion (add-on)
   { id: 'settings', label: 'Page', icon: 'page' },
   { id: 'faces', label: 'Faces', icon: 'smile' },
 ];
 // Photo editor: no layouts; a Faces tab (photos kept only to take faces from).
-const tabs = computed(() => (isAlbum.value ? ALL_TABS.filter((t) => t.id !== 'faces') : ALL_TABS.filter((t) => t.id !== 'layout')));
+const tabs = computed(() => (isAlbum.value ? ALL_TABS.filter((t) => t.id !== 'faces' && (t.id !== 'motion' || withMotion.value)) : ALL_TABS.filter((t) => t.id !== 'layout' && t.id !== 'motion')));
 
 const recByPath = computed(() => {
   const m = new Map<string, ImageRecord>();
@@ -138,7 +149,58 @@ function dropReorder(to: number) {
   project.markDirty(); editor.requestRender();
 }
 
-function setBg(color: string) { if (page.value) { page.value.backgroundColor = color; project.markDirty(); editor.requestRender(); } }
+// ── Page options: "This page | All pages" (album editor; engine/allPages.ts) ─────────────
+// This page: edits the page (its background gets the `ownBackground` mark; its time on screen
+// is its own durationSec). All pages: one undo step over every page; "Override" (off by
+// default, not saved) also replaces the pages' own values. Locked pages are left alone.
+/** The scope switch: the album editor only (`motion` prop — not the Collage Creator, not the photo
+ *  editor), with more than one page. */
+const showScope = computed(() => withMotion.value && project.pages.length > 1);
+const scope = ref<'page' | 'all'>('page');
+const override = ref(false);
+const allMode = computed(() => showScope.value && scope.value === 'all');
+const allEdit = useAllPagesEdit();
+const lockedCount = computed(() => project.pages.filter((p) => p.locked).length);
+const photoPages = computed(() => project.pages.filter((p) => !p.locked && p.type !== 'video'));
+const bgCount = computed(() => scopeCountText(backgroundTargets(project.pages, override.value).length, photoPages.value.length,
+  photoPages.value.filter(hasOwnBackground).length, override.value, 'background'));
+const durCount = computed(() => scopeCountText(durationTargets(project.pages, override.value).length, photoPages.value.length,
+  photoPages.value.filter(hasOwnDuration).length, override.value, 'time'));
+/** All pages: the background being set (starts as this page's, when switching to All pages). */
+const allBg = reactive<{ color: string; gradient?: { from: string; to: string; angle: number }; pattern: string }>({ color: '#ffffff', pattern: '' });
+watch(allMode, (on) => {
+  if (!on || !page.value) return;
+  allBg.color = page.value.backgroundColor || '#ffffff';
+  allBg.gradient = page.value.backgroundGradient ? { ...page.value.backgroundGradient } : undefined;
+  allBg.pattern = page.value.backgroundPattern || '';
+});
+/** Shown values: this page's, or (All pages) the ones being set. */
+const bgColor = computed(() => (allMode.value ? allBg.color : page.value?.backgroundColor || '#ffffff'));
+const bgGradient = computed(() => (allMode.value ? allBg.gradient : page.value?.backgroundGradient));
+const bgPattern = computed(() => (allMode.value ? allBg.pattern : page.value?.backgroundPattern || ''));
+function bgAll(patch: BackgroundPatch, description: string, coalesce?: string) {
+  if (patch.backgroundColor !== undefined) allBg.color = patch.backgroundColor;
+  if ('backgroundGradient' in patch) allBg.gradient = patch.backgroundGradient ? { ...patch.backgroundGradient } : undefined;
+  if ('backgroundPattern' in patch) allBg.pattern = patch.backgroundPattern ?? '';
+  const ov = override.value;
+  allEdit.run(description, (_m, pages) => { applyBackgroundAll(pages, patch, ov); }, coalesce ? `bg|${coalesce}|${ov}` : undefined);
+}
+/** A background edit on THIS page: it now has its own background (kept by All pages without Override). */
+function ownBg() { if (page.value && withMotion.value) page.value.ownBackground = true; }
+
+function setBg(color: string) {
+  if (allMode.value) { bgAll({ backgroundColor: color }, 'Background colour (all pages)', 'color'); return; }
+  if (page.value) { page.value.backgroundColor = color; ownBg(); project.markDirty(); editor.requestRender(); }
+}
+
+/** All pages: every page stays `raw` seconds (album default; Override also clears the pages' own). */
+function setAllDuration(el: HTMLInputElement) {
+  const raw = el.value;
+  const v = Number(raw);
+  const ov = override.value;
+  if (raw && !Number.isNaN(v) && v > 0) allEdit.run('Time on screen (all pages)', (m, pages) => { applyDurationAll(m, pages, v, ov); });
+  el.value = String(project.meta?.slideshowInterval ?? 4); // the value it got (clamped 1–60), or back to it
+}
 
 /** Per-page slideshow dwell time; empty input returns to the album default. */
 function setPageDuration(raw: string) {
@@ -151,19 +213,32 @@ function setPageDuration(raw: string) {
 
 const TEXTURE_PATTERNS = [{ value: '', label: 'None' }, ...PATTERNS.filter((p) => p.type === 'canvas_draw').map((p) => ({ value: p.id, label: p.label }))];
 function toggleBgGradient(on: boolean) {
+  if (allMode.value) {
+    bgAll({ backgroundGradient: on ? { from: allBg.color, to: project.theme?.colors.accent || '#cccccc', angle: 135 } : undefined },
+      on ? 'Gradient background (all pages)' : 'No gradient (all pages)');
+    return;
+  }
   if (!page.value) return;
   page.value.backgroundGradient = on
     ? { from: page.value.backgroundColor || '#ffffff', to: project.theme?.colors.accent || '#cccccc', angle: 135 }
     : undefined;
-  project.markDirty(); editor.requestRender();
+  ownBg(); project.markDirty(); editor.requestRender();
 }
 function setBgGradient(part: 'from' | 'to' | 'angle', val: string | number) {
+  if (allMode.value) {
+    const g = allBg.gradient ?? { from: '#ffffff', to: '#cccccc', angle: 135 };
+    bgAll({ backgroundGradient: { ...g, [part]: val } as { from: string; to: string; angle: number } }, 'Gradient (all pages)', `grad-${part}`);
+    return;
+  }
   if (!page.value) return;
   const g = page.value.backgroundGradient ?? { from: '#ffffff', to: '#cccccc', angle: 135 };
   page.value.backgroundGradient = { ...g, [part]: val } as { from: string; to: string; angle: number };
-  project.markDirty(); editor.requestRender();
+  ownBg(); project.markDirty(); editor.requestRender();
 }
-function setBgPattern(id: string | number) { if (page.value) { page.value.backgroundPattern = String(id) || undefined; project.markDirty(); editor.requestRender(); } }
+function setBgPattern(id: string | number) {
+  if (allMode.value) { bgAll({ backgroundPattern: String(id) || undefined }, 'Background texture (all pages)'); return; }
+  if (page.value) { page.value.backgroundPattern = String(id) || undefined; ownBg(); project.markDirty(); editor.requestRender(); }
+}
 
 function fitAll(mode: 'cover' | 'contain') {
   if (!page.value) return;
@@ -217,7 +292,7 @@ const { adding, addPhotos } = useAddPhoto();
 
 <template>
   <ShapePropertiesPanel v-if="page && selectedShape" />
-  <StickerPropertiesPanel v-else-if="page && selectedArt.length" :decos="selectedArt" />
+  <StickerPropertiesPanel v-else-if="page && selectedArt.length" :decos="selectedArt" :anim="withMotion" />
   <div v-else-if="page" class="flex flex-col h-full">
     <!-- What you are looking at -->
     <div class="px-3 h-12 flex flex-col justify-center border-b border-pebble-border shrink-0">
@@ -309,26 +384,31 @@ const { adding, addPhotos } = useAddPhoto();
       <!-- TEXT: proverbs / text blocks (per-page) -->
       <ProverbPanel v-else-if="tab === 'proverb'" />
 
+      <!-- MOTION (add-on): overlays, camera, animated stickers -->
+      <MotionPanel v-else-if="tab === 'motion'" />
+
       <!-- FACES (photo editor): photos kept only to take faces from -->
       <FacePhotosPanel v-else-if="tab === 'faces'" />
 
       <!-- PAGE SETTINGS -->
-      <div v-else class="p-3 space-y-5">
-        <section class="space-y-2.5">
+      <div v-else class="p-3 space-y-5" data-page-settings>
+        <PageScopeSwitch v-if="showScope" v-model:scope="scope" v-model:override="override" what="background and time on screen" :locked="lockedCount" />
+        <section class="space-y-2.5" data-bg-section>
           <div class="pa-section">Background</div>
-          <AppColorPicker label="Colour" :model-value="page.backgroundColor || '#ffffff'" @update:model-value="setBg" />
+          <p v-if="allMode" class="pa-hint" data-scope-count="background">{{ bgCount }}<template v-if="project.videoPageCount"> Video pages keep their video’s background.</template></p>
+          <AppColorPicker label="Colour" :model-value="bgColor" @update:model-value="setBg" />
           <label class="flex items-center justify-between text-xs h-7 cursor-pointer">
             <span>Gradient background</span>
-            <input type="checkbox" :checked="!!page.backgroundGradient" @change="toggleBgGradient(($event.target as HTMLInputElement).checked)" />
+            <input type="checkbox" :checked="!!bgGradient" data-bg-gradient @change="toggleBgGradient(($event.target as HTMLInputElement).checked)" />
           </label>
-          <template v-if="page.backgroundGradient">
-            <AppColorPicker label="From" :model-value="page.backgroundGradient.from" @update:model-value="v => setBgGradient('from', v)" />
-            <AppColorPicker label="To" :model-value="page.backgroundGradient.to" @update:model-value="v => setBgGradient('to', v)" />
-            <AppSlider label="Angle" :min="0" :max="360" :model-value="page.backgroundGradient.angle" unit="°" @update:model-value="v => setBgGradient('angle', v)" />
+          <template v-if="bgGradient">
+            <AppColorPicker label="From" :model-value="bgGradient.from" @update:model-value="v => setBgGradient('from', v)" />
+            <AppColorPicker label="To" :model-value="bgGradient.to" @update:model-value="v => setBgGradient('to', v)" />
+            <AppSlider label="Angle" :min="0" :max="360" :model-value="bgGradient.angle" unit="°" @update:model-value="v => setBgGradient('angle', v)" />
           </template>
-          <AppDropdown label="Texture" :model-value="page.backgroundPattern || ''" :options="TEXTURE_PATTERNS" @update:model-value="setBgPattern" />
+          <AppDropdown label="Texture" :model-value="bgPattern" :options="TEXTURE_PATTERNS" data-bg-texture @update:model-value="setBgPattern" />
         </section>
-        <section class="space-y-2">
+        <section v-if="!allMode" class="space-y-2">
           <div class="pa-section">Photos</div>
           <div class="pa-label">Fit all photos to their frames</div>
           <div class="flex gap-2">
@@ -338,10 +418,19 @@ const { adding, addPhotos } = useAddPhoto();
         </section>
         <section v-if="isAlbum" class="space-y-2.5">
           <div class="pa-section">Slideshow</div>
-          <label class="block">
+          <label v-if="allMode" class="block">
+            <span class="pa-label">Every page stays on screen (seconds)</span>
+            <div class="flex items-center gap-2 mt-1">
+              <input type="number" min="1" max="60" step="0.5" class="pa-input w-24 h-8 !py-0" data-all-duration
+                     :value="project.meta?.slideshowInterval ?? 4"
+                     @change="setAllDuration($event.target as HTMLInputElement)" />
+            </div>
+            <span class="pa-hint block mt-1" data-scope-count="duration">{{ durCount }}<template v-if="project.videoPageCount"> Video pages last as long as their video.</template></span>
+          </label>
+          <label v-else class="block">
             <span class="pa-label">This page stays on screen (seconds)</span>
             <div class="flex items-center gap-2 mt-1">
-              <input type="number" min="1" max="60" step="0.5" class="pa-input w-24 h-8 !py-0"
+              <input type="number" min="1" max="60" step="0.5" class="pa-input w-24 h-8 !py-0" data-page-duration
                      :value="page.durationSec ?? ''" :placeholder="String(project.meta?.slideshowInterval ?? 4)"
                      @input="setPageDuration(($event.target as HTMLInputElement).value)" />
               <button v-if="page.durationSec" type="button" class="text-2xs text-pebble-accent-soft hover:underline"

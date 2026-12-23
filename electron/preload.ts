@@ -129,6 +129,7 @@ const api: PebbleApi = {
   listMusic: () => ipcRenderer.invoke('music:list'),
   addMusic: () => ipcRenderer.invoke('music:add'),
   readMusicBase64: (p) => ipcRenderer.invoke('music:readBase64', p),
+  stretchMusic: (p, speed, from, to) => ipcRenderer.invoke('music:stretch', p, speed, from, to),
   saveVideo: (data, defaultName) => ipcRenderer.invoke('video:save', data, defaultName),
   ytDlpStatus: () => ipcRenderer.invoke('youtube:status'),
   youtubeAudioDownload: (url) => ipcRenderer.invoke('youtube:download', url),

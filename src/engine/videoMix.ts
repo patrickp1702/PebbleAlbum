@@ -6,6 +6,10 @@
  *    videoMix.test.mjs and used by the album audio engine (albumAudio.ts), whose clips sit on
  *    the SHOW CLOCK (showClock.ts).
  *  • The decoded-track cache (by path, shared, LRU-bounded) + waveform peaks / track length.
+ *  • The TIME-STRETCHED copies of clips with a speed ≠ 1 (pitch kept): made once in the main
+ *    process (ffmpeg `atempo`, music.ipc.ts `music:stretch`, cached on disk), decoded here and
+ *    kept in a second LRU. Until one is ready a clip plays from the plain track with
+ *    playbackRate = speed (pitch shifts) — never silent, never out of place.
  *  • The VIDEO-PAGE MIXER (`VideoMixer`): ONLY the video's own sound — each of the page
  *    player's <video> elements (videoPartsPlayer.ts: the part playing + the next one) through
  *    its own gain — routed through WebAudio so "Save video" can record it. ONE implementation
@@ -28,6 +32,7 @@
  *   otherwise Chromium feeds the graph silence.
  */
 import type { AlbumAudioClip, VideoMixer } from '@shared/video.types';
+import { clipLen, clipSpeed } from './videoPages';
 
 type VideoAudioClip = AlbumAudioClip;
 
@@ -35,9 +40,9 @@ type VideoAudioClip = AlbumAudioClip;
 // Pure scheduling math (no WebAudio) — exported for tests.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Seconds of source audio a clip plays (to − from, never negative). */
-export function clipLength(c: Pick<VideoAudioClip, 'from' | 'to'>): number {
-  return Math.max(0, c.to - c.from);
+/** Seconds a clip lasts on the SHOW clock: (to − from) / speed, never negative (videoPages.clipLen). */
+export function clipLength(c: Pick<VideoAudioClip, 'from' | 'to' | 'speed'>): number {
+  return clipLen(c);
 }
 
 /** Gain of a clip at timeline time t (volume × fade-in ramp × fade-out ramp; 0 outside the clip). */
@@ -64,8 +69,12 @@ export interface ClipStart {
   delay: number;
   /** Offset into the source track (seconds of track). */
   offset: number;
-  /** Seconds of track to play from `offset`. */
+  /** Seconds of track to play from `offset` (SOURCE seconds: `length` × speed). */
   duration: number;
+  /** The clip's speed (source seconds per show second; 1 = as recorded). */
+  speed: number;
+  /** Show seconds it plays from its start (= duration / speed). */
+  length: number;
   /** Gain breakpoints, linear between them: dt = context seconds from now. First point = start. */
   envelope: { dt: number; gain: number }[];
 }
@@ -87,6 +96,7 @@ export function clipPlan(
     if (L <= 0.001 || (c.volume ?? 1) <= 0) continue;
     const end = c.at + L;
     if (t >= end - 0.001) continue; // already over
+    const sp = clipSpeed(c);
     const u0 = Math.max(0, t - c.at); // clip-local start (video seconds)
     const startT = c.at + u0; // video time it starts at (≥ t)
     // Breakpoints of the piecewise-linear gain: start, fade-in end, fade-out start, end,
@@ -100,8 +110,10 @@ export function clipPlan(
       id: c.id,
       track: c.track,
       delay: (startT - t) / r,
-      offset: c.from + u0,
-      duration: L - u0,
+      offset: c.from + u0 * sp,
+      duration: (L - u0) * sp,
+      speed: sp,
+      length: L - u0,
       // No fade-out: the volume holds to the end and the source just stops there.
       envelope: us.map((u) => ({ dt: (c.at + u - t) / r, gain: localGain(c, L, u) })),
     });
@@ -156,6 +168,97 @@ export function decodeTrack(ctx: BaseAudioContext, path: string): Promise<AudioB
 /** The track's buffer if it is decoded already (no waiting) — schedulers only use those. */
 export function decodedTrack(path: string): AudioBuffer | undefined { return decodedNow.get(path); }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Time-stretched copies (speed ≠ 1, pitch kept) — made by the main process
+// ─────────────────────────────────────────────────────────────────────────────
+// A copy covers SOURCE seconds [from, to] of a track at one speed: whole seconds with 1 s of
+// padding around the clip, so a split, or a small trim, reuses the copy. Its time t' maps to
+// source time from + t' × speed.
+
+export interface StretchedCopy { track: string; speed: number; from: number; to: number; buf: AudioBuffer; bytes: number }
+const STRETCH_BUDGET = 384 * 1024 * 1024;
+let stretched: StretchedCopy[] = []; // LRU: most recently used last
+const stretchJobs = new Map<string, Promise<StretchedCopy | null>>();
+/** Requests the main process refused (ffmpeg missing, too long, bad file…): not retried this session.
+ * (A failed IPC / decode — e.g. the asking player was closed meanwhile — is NOT remembered: retried.) */
+const stretchFailed = new Map<string, string>();
+const stretchListeners = new Set<() => void>();
+const spKey = (sp: number) => sp.toFixed(2);
+/** The padded whole-second region requested for source from..to. */
+export function stretchRegion(from: number, to: number): { from: number; to: number } {
+  return { from: Math.max(0, Math.floor(from) - 1), to: Math.ceil(to) + 1 };
+}
+const regionKey = (track: string, sp: number, r: { from: number; to: number }) => `${track}|${spKey(sp)}|${r.from}|${r.to}`;
+function notifyStretch(): void { for (const f of stretchListeners) { try { f(); } catch { /* noop */ } } }
+/** Called whenever a copy becomes ready / fails / starts (UI status). Returns an unsubscribe. */
+export function onStretchChange(cb: () => void): () => void { stretchListeners.add(cb); return () => { stretchListeners.delete(cb); }; }
+
+/** A ready copy of `track` at `speed` covering source from..to (no waiting), or undefined. */
+export function stretchedFor(track: string, speed: number, from: number, to: number): StretchedCopy | undefined {
+  const k = spKey(speed);
+  for (let i = stretched.length - 1; i >= 0; i -= 1) {
+    const s = stretched[i];
+    if (s.track === track && spKey(s.speed) === k && s.from <= from + 1e-6 && s.to >= to - 1e-6) {
+      if (i !== stretched.length - 1) { stretched.splice(i, 1); stretched.push(s); } // LRU touch
+      return s;
+    }
+  }
+  return undefined;
+}
+
+/** Where a clip's pitch-kept copy is: ready / being made / failed (with why) / not needed. */
+export function stretchState(track: string, speed: number, from: number, to: number): { state: 'none' | 'ready' | 'pending' | 'failed'; error?: string } {
+  if (!track || Math.abs(speed - 1) < 1e-6) return { state: 'none' };
+  if (stretchedFor(track, speed, from, to)) return { state: 'ready' };
+  const key = regionKey(track, speed, stretchRegion(from, to));
+  if (stretchJobs.has(key)) return { state: 'pending' };
+  if (stretchFailed.has(key)) return { state: 'failed', error: stretchFailed.get(key) };
+  return { state: 'pending' }; // about to be asked for
+}
+
+/**
+ * Make (or reuse) the pitch-kept copy of `track` at `speed` covering source from..to. Resolves
+ * null when it can't be made (the clip then keeps playing with playbackRate = speed).
+ */
+export function stretchTrack(ctx: BaseAudioContext, track: string, speed: number, from: number, to: number): Promise<StretchedCopy | null> {
+  if (!track || !(to > from) || Math.abs(speed - 1) < 1e-6) return Promise.resolve(null);
+  const hit = stretchedFor(track, speed, from, to);
+  if (hit) return Promise.resolve(hit);
+  const r = stretchRegion(from, to);
+  const key = regionKey(track, speed, r);
+  if (stretchFailed.has(key)) return Promise.resolve(null);
+  const running = stretchJobs.get(key);
+  if (running) return running;
+  const p = (async (): Promise<StretchedCopy | null> => {
+    try {
+      const res = await window.pebble.stretchMusic(track, Number(spKey(speed)), r.from, r.to);
+      if (!res?.ok || !res.data) { stretchFailed.set(key, res?.error || 'Could not make the pitch-kept copy.'); return null; }
+      const bytes = res.data;
+      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      // Decode on a throwaway offline context at the caller's rate: the caller's own context may be
+      // closed meanwhile (a player disposed while ffmpeg ran), and a buffer is usable by any context.
+      const buf = await new OfflineAudioContext(1, 1, ctx.sampleRate).decodeAudioData(ab);
+      const covered = buf.duration * speed;
+      // Shorter than asked by more than atempo's tail loss: the track ended inside the region.
+      const end = covered < (r.to - r.from) - 0.5 ? Infinity : r.from + covered;
+      const copy: StretchedCopy = { track, speed, from: r.from, to: end, buf, bytes: buf.length * buf.numberOfChannels * 4 };
+      stretched.push(copy);
+      let total = stretched.reduce((a, s) => a + s.bytes, 0);
+      while (total > STRETCH_BUDGET && stretched.length > 1) { total -= stretched[0].bytes; stretched.shift(); }
+      return copy;
+    } catch (e) {
+      console.warn('[videoMix] pitch-kept copy', (e as Error)?.message); // not remembered: asked again next time
+      return null;
+    } finally {
+      stretchJobs.delete(key);
+      notifyStretch();
+    }
+  })();
+  stretchJobs.set(key, p);
+  notifyStretch();
+  return p;
+}
+
 /** Track length in seconds (decoded). */
 export async function trackDuration(ctx: BaseAudioContext, track: string): Promise<number> {
   return (await decodeTrack(ctx, track)).duration;
@@ -185,7 +288,10 @@ export async function trackPeaks(ctx: BaseAudioContext, track: string, from: num
 }
 
 /** Forget every decoded track (e.g. after the music library changed on disk). */
-export function clearTrackCache(): void { trackCache.clear(); trackBytes.clear(); decodedNow.clear(); }
+export function clearTrackCache(): void {
+  trackCache.clear(); trackBytes.clear(); decodedNow.clear();
+  stretched = []; stretchFailed.clear(); notifyStretch();
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The video-page mixer: the video's own sound only (its player's elements)

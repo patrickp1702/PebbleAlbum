@@ -146,6 +146,10 @@ export const ICONS = {
   send: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
   stop: rect(6, 6, 12, 12, 2),
   message: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+
+  // --- Page motion (add-on) ----------------------------------------------------
+  /** Motion: drifting particles over a wave. */
+  motion: `M3 16c2.5-2.5 4.5-2.5 7 0s4.5 2.5 7 0 3-2 4-2${circle(6, 6, 1.2)}${circle(12, 4, 1.2)}${circle(18, 8, 1.2)}${circle(9, 10, 0.8)}`,
 } as const;
 
 export type IconName = keyof typeof ICONS;

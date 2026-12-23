@@ -22,7 +22,7 @@ import { useAppStore } from '@/stores/appStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import type { AlbumAudioClip, PageVideo, VideoCut } from '@shared/video.types';
 import {
-  VIDEO_LAYOUT_ID, isVideoPage, canBecomeVideoPage, applyClipPatch, placeNewClip, splitClip, normalizeClip, storedCuts, sanitizeCuts, storeLook,
+  VIDEO_LAYOUT_ID, isVideoPage, canBecomeVideoPage, applyClipPatch, placeNewClip, splitClip, pickAfterSplit, normalizeClip, storedCuts, sanitizeCuts, storeLook,
 } from '@/engine/videoPages';
 import { migrateV1PageAudio, showSlots, showTotal } from '@/engine/showClock';
 
@@ -399,10 +399,10 @@ export const useProjectStore = defineStore('project', () => {
    */
   interface VideoSnap {
     type: AlbumPage['type']; layoutId: string; images: PageImage[]; decorations: AlbumPage['decorations'];
-    backgroundColor?: string; backgroundGradient?: AlbumPage['backgroundGradient']; backgroundPattern?: string; backgroundTexture?: string;
+    backgroundColor?: string; backgroundGradient?: AlbumPage['backgroundGradient']; backgroundPattern?: string; backgroundTexture?: string; ownBackground?: true;
     video?: PageVideo;
   }
-  const OPTIONAL_SNAP_KEYS = ['backgroundColor', 'backgroundGradient', 'backgroundPattern', 'backgroundTexture', 'video'] as const;
+  const OPTIONAL_SNAP_KEYS = ['backgroundColor', 'backgroundGradient', 'backgroundPattern', 'backgroundTexture', 'ownBackground', 'video'] as const;
   /** A copy of a page video that shares nothing with it (its parts and their settings too). */
   const copyVideo = (v: PageVideo | undefined): PageVideo | undefined => (v ? JSON.parse(JSON.stringify(v)) as PageVideo : undefined);
   function snapVideoFields(pg: AlbumPage): VideoSnap {
@@ -410,7 +410,7 @@ export const useProjectStore = defineStore('project', () => {
       type: pg.type, layoutId: pg.layoutId, images: [...pg.images], decorations: [...pg.decorations],
       backgroundColor: pg.backgroundColor,
       backgroundGradient: pg.backgroundGradient ? { ...pg.backgroundGradient } : undefined,
-      backgroundPattern: pg.backgroundPattern, backgroundTexture: pg.backgroundTexture,
+      backgroundPattern: pg.backgroundPattern, backgroundTexture: pg.backgroundTexture, ownBackground: pg.ownBackground,
       video: copyVideo(pg.video),
     };
   }
@@ -424,7 +424,7 @@ export const useProjectStore = defineStore('project', () => {
       type: s.type, layoutId: s.layoutId, images: [...s.images], decorations: [...s.decorations],
       video: copyVideo(s.video),
       backgroundColor: s.backgroundColor, backgroundGradient: s.backgroundGradient ? { ...s.backgroundGradient } : undefined,
-      backgroundPattern: s.backgroundPattern, backgroundTexture: s.backgroundTexture,
+      backgroundPattern: s.backgroundPattern, backgroundTexture: s.backgroundTexture, ownBackground: s.ownBackground,
     });
     for (const k of OPTIONAL_SNAP_KEYS) if (pg[k] === undefined) delete pg[k]; // keep the saved JSON as before
     syncUsage(p);
@@ -483,7 +483,7 @@ export const useProjectStore = defineStore('project', () => {
       pg.images = [];
       pg.decorations = [];
       pg.backgroundColor = '#000000';
-      delete pg.backgroundGradient; delete pg.backgroundPattern; delete pg.backgroundTexture;
+      delete pg.backgroundGradient; delete pg.backgroundPattern; delete pg.backgroundTexture; delete pg.ownBackground;
       return true;
     }, undefined, side);
   }
@@ -494,6 +494,7 @@ export const useProjectStore = defineStore('project', () => {
       pg.type = 'spread';
       pg.layoutId = 'two_equal';
       pg.backgroundColor = project.value?.meta.pageBackgroundColor;
+      delete pg.ownBackground; // back to following the album's All-pages background edits
       delete pg.video; delete pg.audioClips;
       return true;
     });
@@ -620,17 +621,52 @@ export const useProjectStore = defineStore('project', () => {
     if (!audioClips.value.some((c) => c.id === id)) return false;
     return audioEdit('Delete audio clip', (list) => list.filter((c) => c.id !== id));
   }
-  /** Split clip `id` at show time `t` (both halves keep the track aligned). Returns the new clip id. */
+  /**
+   * Split clip `id` at show time `t` (both halves keep the track aligned and the speed; the cut is
+   * at source from + (t − at) × speed). One undo step. Returns the id of the half to select next:
+   * the right half, or the piece between two cuts (so split, split, Delete removes a middle part).
+   */
   function splitAlbumAudioClip(id: string, t: number): string | null {
     const clip = audioClips.value.find((c) => c.id === id);
     if (!clip) return null;
     const parts = splitClip(clip, t, uuid());
     if (!parts) return null;
-    audioEdit('Split audio clip', (list) => {
+    let after: AlbumAudioClip[] = [];
+    const ok = audioEdit('Split audio clip', (list) => {
       const i = list.findIndex((c) => c.id === id);
-      return i < 0 ? null : [...list.slice(0, i), parts[0], parts[1], ...list.slice(i + 1)];
+      if (i < 0) return null;
+      after = [...list.slice(0, i), parts[0], parts[1], ...list.slice(i + 1)];
+      return after;
     });
-    return parts[1].id;
+    return ok ? pickAfterSplit(after, parts[0].id, parts[1].id) : null;
+  }
+
+  /**
+   * The old "Background" playlist (meta.slideshowMusic) → Audio-tab clips: append `added`
+   * (engine/playlistClips.ts) as ONE undo step and delete the playlist (for good: undo only
+   * removes the clips). `p` = the project the
+   * clips were made for (a newer album / reload from disk meanwhile → nothing happens).
+   */
+  function adoptPlaylistClips(p: PebbleProject, added: AlbumAudioClip[]): boolean {
+    const m = project.value?.meta;
+    if (project.value !== p || !m || !added.length) return false;
+    const before = (m.audioClips ?? []).map((c) => ({ ...c }));
+    const after = [...before, ...added].map((c) => ({ ...c }));
+    // The playlist is gone for good (it is no longer played or shown anywhere): undo removes
+    // the clips but does not bring it back; redo adds the clips again.
+    delete m.slideshowMusic;
+    const apply = (clips: AlbumAudioClip[]) => {
+      const meta = project.value?.meta;
+      if (!meta) return;
+      delete meta.slideshowMusic;
+      setAudioList(clips); // marks dirty
+    };
+    useHistoryStore().run({
+      type: 'audio', description: 'Background music → audio clips',
+      execute: () => apply(after), undo: () => apply(before),
+    });
+    lastAudioEdit = null;
+    return true;
   }
 
   // Keep the dirty flag in sync with deep mutations of the project tree.
@@ -646,6 +682,6 @@ export const useProjectStore = defineStore('project', () => {
     // Video pages (add-on)
     videoPageCount, videoRevision, convertToVideoPage, convertToPhotoPage, setPageVideo, setVideoVolume, setVideoCuts, editPageVideo,
     // Album audio timeline (add-on)
-    audioClips, audioRevision, addAlbumAudioClip, updateAlbumAudioClip, removeAlbumAudioClip, splitAlbumAudioClip,
+    audioClips, audioRevision, addAlbumAudioClip, updateAlbumAudioClip, removeAlbumAudioClip, splitAlbumAudioClip, adoptPlaylistClips,
   };
 });

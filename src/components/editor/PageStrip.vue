@@ -28,6 +28,8 @@ import type { PageVideo } from '@shared/video.types';
 /** What a video page's thumbnail shows: the page look + the first part's first frame (and its filter). */
 const videoStillKey = (v: PageVideo) => { const f = firstFrame(v); return JSON.stringify([videoLook(v), f.file, f.at, f.part?.filter ?? null]); };
 import { pageThumbs } from '@/components/video/videoState';
+// Page motion (add-on): thumbnails show the first frame (overlays at frame 0) + a motion badge.
+import { withOverlaysFrame0, pageUsesMotion } from '@/engine/motion/motionCompositor';
 import { useAppStore } from '@/stores/appStore';
 
 const project = useProjectStore();
@@ -67,10 +69,11 @@ async function renderThumb(i: number) {
   const page = project.pages[i];
   if (!page || !project.meta || !project.theme) return;
   try {
-    thumbs[page.id] = await renderPageStatic(
+    const url = await renderPageStatic(
       page, project.meta, project.theme,
       (f) => loadImageDataUrl(project.meta!.sourceFolder, f, 600), 0.12,
     );
+    thumbs[page.id] = page.motion?.overlays?.length ? await withOverlaysFrame0(url, page, project.meta) : url;
   } catch { /* leave previous thumb */ }
 }
 function enqueue(i: number) { if (!queue.includes(i)) queue.push(i); void pump(); }
@@ -117,6 +120,14 @@ watch(() => project.project, (now, before) => {
 // conversion on another page) → re-thumbnail those pages.
 watch(
   () => project.pages.map((p) => `${p.id}\n${p.type}|${p.video?.poster ?? ''}|${p.video?.width ?? ''}|${p.video ? videoStillKey(p.video) : ''}`),
+  (now, before) => {
+    const prev = new Map((before ?? []).map((k) => [k.slice(0, k.indexOf('\n')), k]));
+    now.forEach((k, i) => { const old = prev.get(k.slice(0, k.indexOf('\n'))); if (old !== undefined && old !== k) enqueue(i); });
+  },
+);
+// Page motion (add-on): overlays / their masks changed on a page (incl. undo on another page).
+watch(
+  () => project.pages.map((p) => `${p.id}\n${JSON.stringify(p.motion?.overlays ?? null)}`),
   (now, before) => {
     const prev = new Map((before ?? []).map((k) => [k.slice(0, k.indexOf('\n')), k]));
     now.forEach((k, i) => { const old = prev.get(k.slice(0, k.indexOf('\n'))); if (old !== undefined && old !== k) enqueue(i); });
@@ -248,6 +259,11 @@ function addPage() {
           <span v-if="p.type === 'video'" class="absolute left-1 bottom-1 h-[18px] px-1 rounded bg-black/70 text-white text-2xs font-medium inline-flex items-center gap-1 tabular-nums"
                 :title="p.video ? `Video page · plays ${fmtTime(videoOutputLength(p.video))}` : 'Video page — no video yet'" data-video-badge>
             <AppIcon name="film" :size="11" />{{ p.video ? fmtTime(videoOutputLength(p.video)) : '—' }}
+          </span>
+          <!-- Page motion (add-on): overlays / animated stickers / camera move. -->
+          <span v-if="pageUsesMotion(p, project.meta)" class="absolute left-1 bottom-1 h-[18px] w-[18px] rounded bg-black/70 text-white inline-flex items-center justify-center"
+                title="This page moves in Preview (overlays, animated stickers or a camera move)" data-motion-badge>
+            <AppIcon name="motion" :size="12" />
           </span>
           <!-- Warning badge: images assigned to this page but not placed in the layout. -->
           <span v-if="unplacedCount(p) > 0"

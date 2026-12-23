@@ -28,7 +28,6 @@ import PageStrip from '@/components/editor/PageStrip.vue';
 import PropertiesPanel from '@/components/editor/PropertiesPanel.vue';
 import TextPropertiesPanel from '@/components/editor/TextPropertiesPanel.vue';
 import ThemePanel from '@/components/editor/ThemePanel.vue';
-import YouTubeAudioModal from '@/components/editor/YouTubeAudioModal.vue';
 import ImageStrip from '@/components/editor/ImageStrip.vue';
 import PagePanel from '@/components/editor/PagePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -40,12 +39,10 @@ import AppModal from '@/components/ui/AppModal.vue';
 import AiConnectModal from '@/components/editor/AiConnectModal.vue';
 import PhotoSelectionView from '@/components/editor/PhotoSelectionView.vue';
 import CutoutEditor from '@/components/editor/CutoutEditor.vue';
-import { SlideshowPlaylist, recordSlideshow, cancelRecording, slideshowTotalSec, hasPlayableVideo, type RecordProgress, type SceneHandle } from '@/engine/slideshowMedia';
+import { recordSlideshow, cancelRecording, slideshowTotalSec, hasPlayableVideo, type RecordProgress, type SceneHandle } from '@/engine/slideshowMedia';
 import { showSlots, restAt, type ShowSlot } from '@/engine/showClock';
 import { AlbumAudio } from '@/engine/albumAudio';
-import { renderPageStatic } from '@/engine/pageRenderer';
 import { runExport } from '@/engine/exportEngine';
-import type { MusicTrack } from '@shared/ipc.types';
 import { useResizablePanel } from '@/composables/useResizablePanel';
 import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import { useUiPref } from '@/composables/useUiPref';
@@ -61,9 +58,15 @@ import AiSettingsModal from '@/components/ai/AiSettingsModal.vue';
 // ── Video pages (add-on, part A: editor only — panel + timeline swap, canvas rules) ──
 import VideoPanel from '@/components/video/VideoPanel.vue';
 import VideoTimeline from '@/components/video/VideoTimeline.vue';
+import { usePlaylistMigration } from '@/components/video/playlistMigration';
 import AudioTimeline from '@/components/video/AudioTimeline.vue';
 import { isVideoPage } from '@/engine/videoPages';
 import { useVideoPageActions } from '@/components/video/useVideoPageActions';
+// ── Page motion (add-on): Motion tab, editor "Play motion", Preview mute, print first frame ──
+import { motionUi, previewMuted } from '@/components/motion/motionState';
+import { pageHasMotion, renderPageForPrint } from '@/engine/motion/motionCompositor';
+import { pageCamera, isCameraMove } from '@/engine/motion/camera';
+import { printsVideoPages } from '@/engine/exportEngine';
 
 const router = useRouter();
 const project = useProjectStore();
@@ -76,6 +79,8 @@ const agent = useAgentStore();
 const showAiSettings = ref(false);
 /** The agent is editing THIS album's file: no edits here until it finishes. */
 const locked = computed(() => agent.locked);
+// The old looping "Background" playlist → Audio-tab clips, once per album (playlistMigration.ts).
+usePlaylistMigration();
 const LOCK_HINT = 'The AI agent is editing this album — wait for it or press Stop';
 // Show (and, if a run is going, lock) the chat of the album that is open. Also
 // after the first save, when an unsaved album gets its path.
@@ -128,34 +133,13 @@ const turnStyle = computed({
   set: (v) => { if (project.meta && !locked.value) { project.meta.pageTurnStyle = v; project.markDirty(); } },
 });
 
-// Music: the selected playlist lives in meta.slideshowMusic; it plays during
-// autoplay (the ▶ button) and loops back to the first track when it runs out.
-const showMusic = ref(false);
-const musicTracks = ref<MusicTrack[]>([]);
-let playlist: SlideshowPlaylist | null = null;
-const selectedMusic = computed(() => project.meta?.slideshowMusic ?? []);
-async function loadMusicList() {
-  try { musicTracks.value = await window.pebble.listMusic(); } catch { musicTracks.value = []; }
-}
-function toggleTrack(p: string) {
-  if (!project.meta || locked.value) return;
-  const cur = [...(project.meta.slideshowMusic ?? [])];
-  const i = cur.indexOf(p);
-  if (i >= 0) cur.splice(i, 1); else cur.push(p);
-  project.meta.slideshowMusic = cur;
-  project.markDirty();
-}
-/** "From YouTube link…": the user's yt-dlp fetches one video's audio into the library. */
-const showYouTube = ref(false);
-function useYouTubeTrack(t: MusicTrack) {
-  if (!selectedMusic.value.includes(t.path)) toggleTrack(t.path);
-}
-async function addMusicFiles() {
-  try {
-    const added = await window.pebble.addMusic();
-    if (added.length) { await loadMusicList(); app.toast(`Added ${added.length} track(s) to your music library.`, 'success'); }
-  } catch { app.toast('Could not add music.', 'error'); }
-}
+// Music: the album's audio clips (meta.audioClips, the editor's Audio tab) play during autoplay
+// (the ▶ button), placed on the show clock. Preview only mutes / unmutes. (The old looping
+// "Background" playlist, meta.slideshowMusic, is converted into clips when the album opens.)
+/** Preview mute (session): silences the timeline clips and video sound — playback goes on.
+ *  Save video is not affected (it records through its own, silent-on-speakers context). */
+function toggleMute() { previewMuted.value = !previewMuted.value; }
+watch(previewMuted, (m) => { albumAudio?.setMuted(m); });
 // ── The show clock drives autoplay (add-on: src/engine/showClock.ts) ────────────
 // Every page has a slot (turn into it + its dwell; a video page: the length of its cuts).
 // A wall clock runs from the rest time of the page Play was pressed on; when it passes the
@@ -179,27 +163,17 @@ function anchorShow(i: number, extra = 0) {
 }
 async function startMusic(at: number) {
   stopMusic();
-  const paths = selectedMusic.value;
   const clips = project.meta?.audioClips ?? [];
   if (clips.length) {
     const aa = new AlbumAudio();
+    aa.setMuted(previewMuted.value);
     albumAudio = aa;
-    await aa.load(clips);
+    await aa.load(clips, { stretchWaitMs: 0 }); // pitch-kept copies swap in when ready (the show must not wait)
     if (albumAudio !== aa) { aa.dispose(); return; } // stopped while loading
     aa.start(showNow() ?? at);
   }
-  if (!paths.length) return;
-  const pl = new SlideshowPlaylist(true);
-  playlist = pl;
-  const n = await pl.load(paths);
-  if (playlist !== pl) { pl.dispose(); return; } // stopped while loading
-  // Started mid-album: the (looping) playlist starts where it would be at this point of the show
-  // (`at` = where Play was pressed — on page 1 the music starts at its very beginning, as before,
-  // not skipped ahead by the time the tracks took to decode).
-  if (n) { pl.start(at); if (videoPlaying) pl.duck(true, 0.01); } else { pl.dispose(); playlist = null; }
 }
 function stopMusic() {
-  if (playlist) { playlist.stop(0.6); const p = playlist; setTimeout(() => p.dispose(), 800); playlist = null; }
   if (albumAudio) { albumAudio.stop(0.3); const a = albumAudio; setTimeout(() => a.dispose(), 400); albumAudio = null; }
 }
 
@@ -233,18 +207,11 @@ function tickShow() {
     // A one-page album: setPage(0) changes nothing, so a video page would not play again.
     if (editor.activePageIndex === 0 && isVideoPage(project.pages[0])) void turnScene.value?.jumpTo(0);
     else editor.setPage(0);
-    anchorShow(0); // the playlist keeps playing (as before); clips start again at 0
+    anchorShow(0); // clips start again at 0
   } else {
     autoplay.value = false;
   }
 }
-// Video pages in the preview: the album music fades out under the video and back after it.
-let videoPlaying = false;
-function onVideoPlaying(on: boolean) {
-  videoPlaying = on;
-  playlist?.duck(on);
-}
-watch(previewMode, (on) => { if (!on) videoPlaying = false; });
 function startAutoplay() {
   stopAutoplay();
   const i = editor.activePageIndex;
@@ -298,13 +265,14 @@ async function downloadVideo() {
   stopAutoplay();
   recording.value = { page: 1, total: project.pages.length, sec: 0, totalSec: slideshowTotalSec(project.pages as never, project.meta) };
   try {
-    const result = await recordSlideshow(scene, project.pages as never, project.meta, selectedMusic.value, (p) => { recording.value = p; });
+    const result = await recordSlideshow(scene, project.pages as never, project.meta, (p) => { recording.value = p; });
     if (!result) { app.toast('Video export cancelled.', 'info'); return; }
     const buf = await result.blob.arrayBuffer();
     const name = `${(project.meta.name || 'slideshow').replace(/[^a-z0-9_\- ]/gi, '')}_slideshow.${result.ext}`;
     const saved = await window.pebble.saveVideo(buf, name);
     if (saved) {
       app.toast(`Saved ${result.ext.toUpperCase()} video: ${saved}`, 'success', 6000);
+      if (result.pitchShifted) app.toast(`${result.pitchShifted} sped-up / slowed audio clip${result.pitchShifted === 1 ? '' : 's'} could not keep its pitch — the video has it pitch-shifted.`, 'info', 7000);
       if (result.ext === 'webm') app.toast('MP4 not supported by this system encoder — saved WebM instead.', 'info', 6000);
     }
   } catch (e) {
@@ -334,9 +302,10 @@ async function downloadPdf() {
       { format: 'pdf', quality: 95, includeBleedMarks: false, includePageNumbers: false,
         range: 'all', rangeStart: 1, rangeEnd: project.pages.length, outputDir, openAfter: true },
       editor.activePageIndex,
-      (page, scale) => renderPageStatic(page, project.meta!, project.theme!,
+      // "Videos & animations" (Export screen): print first frame → overlays at frame 0 (add-on).
+      (page, scale) => renderPageForPrint(page, project.meta!, project.theme!,
         (f) => window.pebble.readImageBase64(`${project.meta!.sourceFolder}/${f}`),
-        scale),
+        scale, printsVideoPages(project.project!)),
       (pct, step) => { pdfExport.value = { pct, step }; },
     );
     const path = Array.isArray(saved) ? saved[0] : saved;
@@ -386,9 +355,9 @@ function insertText() {
 }
 watch(() => project.videoRevision, () => editor.requestRender());
 /** The page panel's active tab is owned here so the insert bar can open one. */
-const pageTab = ref<'layers' | 'layout' | 'design' | 'proverb' | 'settings'>('layers');
+const pageTab = ref<'layers' | 'layout' | 'design' | 'proverb' | 'motion' | 'settings'>('layers');
 /** Show the page panel on `tab` (leaves any selection panel, like its Back button). */
-function openPageTab(tab: 'design' | 'proverb') {
+function openPageTab(tab: 'design' | 'proverb' | 'motion') {
   editor.cropImageId = null;
   editor.propertiesOpen = false;
   editor.requestRender();
@@ -486,7 +455,7 @@ function removeSelectedToUnused() {
 // In the fullscreen slideshow the control bar, Exit button and page arrows fade
 // out after a few seconds without pointer movement so nothing covers the page,
 // and come back on any move / click / keyboard focus. They stay while the
-// pointer rests on the bar, the music picker is open or a recording is running.
+// pointer rests on the bar or a recording is running.
 const chromeVisible = ref(true);
 let chromeTimer: ReturnType<typeof setTimeout> | null = null;
 let chromeHeld = false;
@@ -494,11 +463,17 @@ function pokeChrome() {
   chromeVisible.value = true;
   if (chromeTimer) clearTimeout(chromeTimer);
   chromeTimer = setTimeout(() => {
-    if (!chromeHeld && !showMusic.value && !recording.value) chromeVisible.value = false;
+    if (!chromeHeld && !recording.value) chromeVisible.value = false;
   }, 3000);
 }
 function holdChrome(on: boolean) { chromeHeld = on; pokeChrome(); }
 watch(previewMode, (on) => { if (on) pokeChrome(); else if (chromeTimer) clearTimeout(chromeTimer); });
+// The editor's motion preview / overlay brush stop under the fullscreen Preview (page motion add-on).
+watch(previewMode, (on) => { if (on) { motionUi.playing = false; motionUi.brush.on = false; } });
+/** Page motion (add-on): this page has motion (insert-bar Play toggle). */
+// The editor's motion Play: overlays / animated stickers / a real camera move ('auto' — the random
+// Ken Burns — plays only in Preview).
+const activeHasMotion = computed(() => pageHasMotion(activePage.value) || isCameraMove(pageCamera(activePage.value, project.meta)));
 
 const rightPanel = useResizablePanel();
 const trayCollapsed = useUiPref<boolean>('albumTrayCollapsed', false);
@@ -695,6 +670,14 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
           <button type="button" class="pa-btn !h-7" :disabled="locked || isVideoActive" :title="isVideoActive ? VIDEO_HINT : 'Add a sticker or pattern — opens the Design tab'" @click="openPageTab('design')">
             <AppIcon name="sticker" :size="15" />Sticker
           </button>
+          <!-- Page motion (add-on): overlays, camera, animated stickers -->
+          <button type="button" class="pa-btn !h-7" :disabled="locked || isVideoActive" data-insert-motion
+                  :title="isVideoActive ? 'A video page plays its video — no overlays or camera moves' : 'Animated overlays (snow, confetti…), camera move, animated stickers — opens the Motion tab'" @click="openPageTab('motion')">
+            <AppIcon name="motion" :size="15" />Motion
+          </button>
+          <AppIconButton v-if="activeHasMotion && !isVideoActive" size="sm" :icon="motionUi.playing ? 'pause' : 'play'" toggle :active="motionUi.playing"
+                         :label="motionUi.playing ? 'Stop motion (show the first frame)' : 'Play motion on the page'" data-insert-play-motion
+                         @click="motionUi.playing = !motionUi.playing; if (motionUi.playing) motionUi.brush.on = false" />
           <div class="flex-1" />
           <AppIconButton size="sm" icon="chevron-left" label="Previous page" shortcut="←" :disabled="editor.activePageIndex <= 0" @click="stepPage(-1)" />
           <span class="text-xs text-pebble-text-dim tabular-nums whitespace-nowrap">{{ pageLabel }}</span>
@@ -754,7 +737,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
         <TextPropertiesPanel v-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'text'" />
         <PropertiesPanel v-else-if="editor.hasSelection && editor.propertiesOpen && editor.selectedType === 'image'" />
         <VideoPanel v-else-if="isVideoActive" /><!-- video page (add-on) -->
-        <PagePanel v-else v-model:tab="pageTab" />
+        <PagePanel v-else v-model:tab="pageTab" motion />
         <div v-if="locked" class="absolute inset-0 z-30 bg-pebble-bg/45 cursor-not-allowed" :title="LOCK_HINT"
              @pointerdown.stop.prevent @contextmenu.stop.prevent />
       </aside>
@@ -767,8 +750,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
     <div v-if="previewMode" class="fixed inset-0 z-[80] bg-black flex flex-col" :class="chromeVisible ? '' : 'cursor-none'"
          @pointermove="pokeChrome" @pointerdown="pokeChrome" @focusin="pokeChrome">
       <PageTurnScene ref="turnScene" class="flex-1 min-h-0" :page-index="editor.activePageIndex"
-                     :ken-burns="kenBurns" @page-changed="editor.setPage($event)"
-                     @video-playing="onVideoPlaying" />
+                     :ken-burns="kenBurns" @page-changed="editor.setPage($event)" />
       <button type="button" :class="chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'" class="transition-opacity duration-300 absolute top-4 right-4 h-8 pl-2 pr-3 inline-flex items-center gap-1.5 rounded-md bg-pebble-surface-2/90 border border-pebble-border-strong/50 text-pebble-text text-xs font-medium hover:bg-pebble-hover"
               title="Exit preview (Esc)" @click="previewMode = false"><AppIcon name="x" :size="15" />Exit preview</button>
       <button type="button" :class="chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'" class="absolute inset-y-0 left-0 flex items-center px-3 text-white/60 hover:text-white transition-[color,opacity] duration-300" title="Previous page (←)" aria-label="Previous page" @click="turnScene?.prev()"><AppIcon name="chevron-left" :size="36" /></button>
@@ -793,12 +775,14 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
             <option v-for="s in TURN_STYLES" :key="s.id" :value="s.id">{{ s.label }}</option>
           </select>
         </label>
-        <button type="button" class="pa-btn !h-7" :class="selectedMusic.length ? '!border-pebble-accent !text-pebble-accent-soft' : ''"
-                :disabled="locked" :title="locked ? LOCK_HINT : 'Slideshow music'" @click="showMusic = true; loadMusicList()">
-          <AppIcon name="music" :size="14" />Music{{ selectedMusic.length ? ` (${selectedMusic.length})` : '' }}
+        <!-- Sound is decided in the editor (Audio tab); Preview only mutes / unmutes (Save video unaffected). -->
+        <button type="button" class="h-7 w-7 grid place-items-center rounded-md hover:bg-pebble-hover" :class="previewMuted ? 'text-pebble-warning' : 'text-pebble-text'"
+                :aria-pressed="previewMuted" :aria-label="previewMuted ? 'Unmute' : 'Mute'" data-preview-mute
+                :title="previewMuted ? 'Unmute (audio clips, video sound)' : 'Mute — the show keeps playing silently (Save video still has sound)'" @click="toggleMute">
+          <AppIcon :name="previewMuted ? 'volume-x' : 'volume'" :size="16" />
         </button>
         <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" v-model="loopShow" /> Loop</label>
-        <label class="flex items-center gap-1.5 cursor-pointer" title="Slow zoom on each page"><input type="checkbox" v-model="kenBurns" /> Ken Burns</label>
+        <label class="flex items-center gap-1.5 cursor-pointer" title="Camera motion on / off — each page's Camera (Motion tab; default None)"><input type="checkbox" v-model="kenBurns" data-preview-kenburns /> Ken Burns</label>
         <div class="w-px h-5 bg-pebble-border" />
         <button type="button" class="pa-btn !h-7" title="Download the slideshow as a video with music"
                 :disabled="!!recording || !!pdfExport" @click="downloadVideo"><AppIcon name="film" :size="14" />Save video</button>
@@ -806,31 +790,6 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.rem
                 :disabled="!!recording || !!pdfExport" @click="downloadPdf"><AppIcon name="download" :size="14" />Save PDF</button>
       </div>
 
-      <!-- Music picker -->
-      <div v-if="showMusic" class="absolute inset-0 z-[85] bg-black/60 flex items-center justify-center" @click.self="showMusic = false">
-        <div class="w-[26rem] max-h-[70vh] flex flex-col rounded-2xl bg-pebble-surface border border-pebble-border shadow-modal">
-          <div class="flex items-center justify-between pl-4 pr-2 h-12 border-b border-pebble-border shrink-0">
-            <div class="flex items-center gap-2 text-base font-semibold"><AppIcon name="music" :size="17" class="text-pebble-text-dim" />Slideshow music</div>
-            <button type="button" class="pa-iconbtn" aria-label="Close" title="Close" @click="showMusic = false"><AppIcon name="x" /></button>
-          </div>
-          <div class="p-4 space-y-2 overflow-auto">
-            <p class="pa-hint">Pick one or more tracks — they play in order and loop back to the first when the show is longer than the music. Plays with Play and in the exported video.</p>
-            <div v-if="!musicTracks.length" class="text-xs text-pebble-text-dim py-2">No tracks found. Add music from your computer or a YouTube link below.</div>
-            <button v-for="t in musicTracks" :key="t.path" type="button" @click="toggleTrack(t.path)" :aria-pressed="selectedMusic.includes(t.path)"
-                    :class="['pa-tile w-full flex items-center gap-2 px-2 h-9 text-left text-sm', selectedMusic.includes(t.path) ? 'is-active' : '']">
-              <span class="w-5 h-5 grid place-items-center rounded text-2xs font-semibold tabular-nums"
-                    :class="selectedMusic.includes(t.path) ? 'bg-pebble-accent text-pebble-on-accent' : 'border border-pebble-border-strong'">{{ selectedMusic.indexOf(t.path) >= 0 ? selectedMusic.indexOf(t.path) + 1 : '' }}</span>
-              <span class="flex-1 truncate">{{ t.name }}</span>
-              <span class="text-2xs text-pebble-text-dim" :title="t.sourceUrl">{{ t.source === 'bundled' ? 'Built-in' : t.origin === 'youtube' ? 'From YouTube' : 'My library' }}</span>
-            </button>
-            <div class="flex gap-2">
-              <AppButton size="md" variant="secondary" icon="plus" class="flex-1 min-w-0" title="Add music from your computer" @click="addMusicFiles">From computer…</AppButton>
-              <AppButton size="md" variant="secondary" icon="link" class="flex-1 min-w-0" title="Add audio from a YouTube link" @click="showYouTube = true">From YouTube link…</AppButton>
-            </div>
-          </div>
-        </div>
-      </div>
-      <YouTubeAudioModal v-model:open="showYouTube" @added="loadMusicList()" @use="useYouTubeTrack" />
 
       <!-- Recording overlay: status on a surface card so it reads over any page -->
       <div v-if="recording" class="absolute inset-0 z-[86] bg-black/75 flex items-center justify-center p-6">

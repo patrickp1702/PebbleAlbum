@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * YouTubeAudioModal — "From YouTube link…" in the slideshow music picker.
+ * YouTubeAudioModal — "From YouTube link…" in the Audio tab's + Audio menu.
  * Paste one video link → the user's own yt-dlp fetches its audio into the music
  * library (electron/ipc/youtubeAudio.ipc.ts does the real work and the real URL
  * check). States: checking → missing (install command) | ready → running
@@ -20,7 +20,7 @@ const emit = defineEmits<{
   (e: 'update:open', v: boolean): void;
   /** A track was added to the library (the picker reloads its list). */
   (e: 'added', t: MusicTrack): void;
-  /** "Use in slideshow": add the new track to this album's playlist. */
+  /** "Use": add the new track to this album (the Audio tab drops it at the playhead). */
   (e: 'use', t: MusicTrack): void;
 }>();
 const app = useAppStore();

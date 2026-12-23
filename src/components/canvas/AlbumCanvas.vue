@@ -41,6 +41,8 @@ import { isVideoPage, videoLook } from '@/engine/videoPages';
 import { useVideoPageActions } from '@/components/video/useVideoPageActions';
 import { useCanvasVideo } from '@/components/video/useCanvasVideo';
 import AppIcon from '@/components/ui/AppIcon.vue';
+// Page motion (add-on): overlays / animated stickers / camera drawn over the page (its own canvas).
+import MotionLayer from '@/components/motion/MotionLayer.vue';
 import { defaultEffects } from '@/engine/collageComposer';
 import { buildShapeObject, shapesOf, shapeParams } from '@/engine/shapeDecorations';
 import { normalizeFade } from '@/engine/photoFade';
@@ -1847,6 +1849,7 @@ watch(() => editor.compareOriginal, (on) => {
        @dragover.prevent @drop="onDrop">
     <div :class="['relative', editor.cropImageId ? '' : 'shadow-2xl shadow-black/50']">
       <canvas ref="el" />
+      <MotionLayer :get-canvas="() => canvas" /><!-- page motion (add-on): slots its canvas into Fabric's wrapper -->
       <!-- Drag aids (grid + smart guides): screen-space overlay, never part of the page. -->
       <svg v-show="guideView" class="pa-drag-guides absolute left-0 top-0 pointer-events-none z-10" data-drag-guides
            :width="guideView?.w ?? 0" :height="guideView?.h ?? 0" aria-hidden="true">

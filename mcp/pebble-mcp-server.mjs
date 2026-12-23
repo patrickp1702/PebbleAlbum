@@ -2004,6 +2004,8 @@ tool('update_page', 'Update page properties. Set backgroundColor (hex), a backgr
     const p = photoPage(proj, page);
     if (durationSec !== undefined) p.durationSec = durationSec === null ? undefined : clamp(durationSec, 1, 60);
     if (backgroundColor !== undefined) p.backgroundColor = backgroundColor;
+    // The page's own background (the app's Page tab → All pages leaves it alone unless "Override").
+    if (backgroundColor !== undefined || backgroundGradient !== undefined || backgroundPattern !== undefined) p.ownBackground = true;
     if (backgroundGradient !== undefined) {
       const g = asConfigOrNull(backgroundGradient, 'backgroundGradient');
       p.backgroundGradient = g ? { from: g.from || '#ffffff', to: g.to || '#dddddd', angle: g.angle ?? 135 } : undefined;
@@ -3078,8 +3080,8 @@ tool('set_theme', 'Change the album theme (affects default colours, fonts, page 
     return [txt(`Theme set to ${themeId}.`)];
   }));
 
-tool('update_album', 'Update album metadata: name, coverTitle, coverSubtitle, coverDate, pageBackgroundColor. Slideshow: slideshowInterval (default seconds per page, 1–60), pageTurnStyle (curl|slide|push|fade|zoom|flip_up|hard), pageTurnSpeed (slow|normal|fast), slideshowMusic (ordered array of music-library paths from list_music; loops when shorter than the show; [] = silent).',
-  schema({ ...projProp, name: S.str, coverTitle: S.str, coverSubtitle: S.str, coverDate: S.str, pageBackgroundColor: S.str, slideshowInterval: S.num, pageTurnStyle: S.str, pageTurnSpeed: S.str, slideshowMusic: { type: 'array', items: { type: 'string' }, description: 'Ordered playlist of music-library paths (see list_music).' } }, ['project']),
+tool('update_album', 'Update album metadata: name, coverTitle, coverSubtitle, coverDate, pageBackgroundColor. Slideshow: slideshowInterval (default seconds per page, 1–60), pageTurnStyle (curl|slide|push|fade|zoom|flip_up|hard), pageTurnSpeed (slow|normal|fast), slideshowMusic (DEPRECATED: an ordered array of music-library paths from list_music; it is no longer played as a playlist — it is converted into Audio-tab clips when the album is next opened in the editor; [] = none).',
+  schema({ ...projProp, name: S.str, coverTitle: S.str, coverSubtitle: S.str, coverDate: S.str, pageBackgroundColor: S.str, slideshowInterval: S.num, pageTurnStyle: S.str, pageTurnSpeed: S.str, slideshowMusic: { type: 'array', items: { type: 'string' }, description: 'DEPRECATED. Ordered music-library paths (see list_music); converted into Audio-tab clips when the album is next opened in the editor.' } }, ['project']),
   async (a) => edit(a.project, (proj) => {
     // Renamed: AI versions and decisions are kept by album name — remember the old one (aiFiles.mjs reviewOf).
     if (typeof a.name === 'string' && a.name !== proj.meta.name && proj.meta.name) {
@@ -3100,7 +3102,7 @@ tool('update_album', 'Update album metadata: name, coverTitle, coverSubtitle, co
     return [txt('Album metadata updated.')];
   }));
 
-tool('list_music', 'List available slideshow music: the app\'s bundled royalty-free tracks + the user\'s ~/PebbleAlbum/music library. Use the returned paths with update_album {slideshowMusic}.',
+tool('list_music', 'List available slideshow music: the app\'s bundled royalty-free tracks + the user\'s ~/PebbleAlbum/music library. Use the returned paths with update_album {slideshowMusic} (deprecated: converted into Audio-tab clips when the album is next opened in the editor).',
   schema({}),
   async () => {
     const dirs = [

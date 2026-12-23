@@ -9,6 +9,8 @@
  * These types are shared between the Electron main process and the Vue renderer.
  */
 import type { VideoPageFields, AlbumAudioFields } from './video.types';
+// Page motion (add-on: overlays, camera, sticker animation — all optional; src/types/motion.types.ts).
+import type { MotionPageFields, MotionDecorationFields, MotionMetaFields } from './motion.types';
 
 /** Sizing buckets parsed from filename labels, mapped to relative slot sizes. */
 export type SlotSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'xxl';
@@ -137,8 +139,9 @@ export type Orientation = 'landscape' | 'portrait' | 'square';
 export type PageTurnStyle = 'curl' | 'slide' | 'fade' | 'hard' | 'push' | 'zoom' | 'flip_up';
 export type PageTurnSpeed = 'slow' | 'normal' | 'fast';
 
-/** (+ AlbumAudioFields: meta.audioClips, the album's audio timeline — add-on, src/types/video.types.ts.) */
-export interface AlbumMeta extends AlbumAudioFields {
+/** (+ AlbumAudioFields: meta.audioClips, the album's audio timeline — add-on, src/types/video.types.ts;
+ *  + MotionMetaFields: meta.motionDefaults, the album's default camera — src/types/motion.types.ts.) */
+export interface AlbumMeta extends AlbumAudioFields, MotionMetaFields {
   name: string;
   /** Earlier names (oldest first) and when each ended: AI versions made / decided under them still count. */
   formerNames?: { name: string; until: string }[];
@@ -168,9 +171,10 @@ export interface AlbumMeta extends AlbumAudioFields {
   /** Default seconds each page stays on screen in the slideshow (pages can
    *  override with `durationSec`). Default 4. */
   slideshowInterval?: number;
-  /** Ordered slideshow playlist: absolute paths into the music libraries
-   *  (bundled defaults or ~/PebbleAlbum/music). Loops when shorter than the
-   *  show; empty/undefined = silent. */
+  /** @deprecated The old looping "Background" playlist (absolute paths into the
+   *  music libraries). No longer played: when the album is opened in the editor
+   *  it is converted ONCE into audio clips (meta.audioClips, the Audio tab —
+   *  engine/playlistClips.ts) and deleted. Still accepted from older albums / MCP. */
   slideshowMusic?: string[];
   autoSave: boolean;
   lastExportPath?: string;
@@ -198,7 +202,7 @@ export interface PageNumberConfig {
 export type PageType = 'cover' | 'back_cover' | 'spread' | 'single' | 'divider' | 'video';
 export type ProverbPosition = 'standalone' | 'overlay' | 'sidebar' | 'footer';
 
-export interface AlbumPage extends VideoPageFields {
+export interface AlbumPage extends VideoPageFields, MotionPageFields {
   id: string;
   index: number;
   type: PageType;
@@ -209,6 +213,10 @@ export interface AlbumPage extends VideoPageFields {
   backgroundGradient?: { from: string; to: string; angle: number };
   /** Optional per-page faint pattern texture (pattern id), painted over the base. */
   backgroundPattern?: string;
+  /** The page's background was set for THIS page (Page tab, "This page"): an "All pages"
+   *  background edit leaves it alone unless "Override" is ticked (which clears the mark).
+   *  Absent (older albums, generated pages) = follows the album-wide edits. */
+  ownBackground?: true;
   images: PageImage[];
   decorations: Decoration[];
   textBlocks: TextBlock[];
@@ -443,7 +451,7 @@ export interface ShadowConfig {
   opacity: number;
 }
 
-export interface Decoration {
+export interface Decoration extends MotionDecorationFields {
   id: string;
   type: 'svg_overlay' | 'canvas_draw' | 'pattern_tile' | 'frame' | 'shape' | 'sticker';
   assetId?: string;

@@ -26,6 +26,15 @@
  * show clock when one is set (setShowClock: Preview autoplay, Save video), so it
  * starts at its slot's rest time. No Ken Burns on video pages.
  * Photo pages take exactly the code paths they always did.
+ *
+ * PAGE MOTION (add-on, src/types/motion.types.ts; components/motion/sceneMotion.ts): a resting
+ * photo page with overlays / animated stickers is composited per frame (like a video page)
+ * into its CanvasTexture; a page with a camera move shows it through its texture's UV matrix
+ * (the frame stays put, nothing past the page edge); only pages set to 'auto' get the random
+ * Ken Burns (the default is none — camera.ts pageCamera) — the "Ken Burns" switch (kenBurns
+ * prop) turns both off. Turns show the leaving page's current
+ * frame / view and the arriving page's first frame / view. Pages without motion: unchanged.
+ * Preview MUTE (motionState.previewMuted): the preview video sound goes through one gain.
  */
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue';
 import * as THREE from 'three';
@@ -37,6 +46,8 @@ import { drawVideoFrame } from '@/engine/videoCompositor';
 import { videoLook, type VideoLook } from '@/engine/videoPages';
 import { showSlots, restAt } from '@/engine/showClock';
 import type { VideoRoute } from '@/engine/slideshowMedia';
+import { SceneMotion } from '@/components/motion/sceneMotion';
+import { previewMuted } from '@/components/motion/motionState';
 
 const props = withDefaults(defineProps<{ pageIndex: number; kenBurns?: boolean }>(), { kenBurns: true });
 const emit = defineEmits<{
@@ -48,6 +59,8 @@ const emit = defineEmits<{
 }>();
 const project = useProjectStore();
 let kbStart = performance.now(); // Ken Burns animation clock, reset per page
+/** Page motion (add-on): live overlays / animated stickers + camera moves. */
+const motion = new SceneMotion(project);
 
 const host = ref<HTMLDivElement | null>(null);
 let renderer: THREE.WebGLRenderer | null = null;
@@ -86,10 +99,10 @@ const CURL_VERT = `
 // <colorspace_fragment> the turning page was drawn in LINEAR values — visibly darker
 // and duller than the same page at rest (MeshBasicMaterial converts back to sRGB).
 const CURL_FRAG = `
-  uniform sampler2D uTex; uniform vec3 uBack;
+  uniform sampler2D uTex; uniform vec3 uBack; uniform mat3 uUv;
   varying vec2 vUv;
   void main() {
-    if (gl_FrontFacing) gl_FragColor = texture2D(uTex, vUv);
+    if (gl_FrontFacing) gl_FragColor = texture2D(uTex, (uUv * vec3(vUv, 1.0)).xy);
     else gl_FragColor = vec4(uBack, 1.0);
     #include <colorspace_fragment>
   }`;
@@ -99,6 +112,8 @@ async function makeTexture(index: number): Promise<THREE.Texture | null> {
   // A video page renders as A's static page (black + poster + texts) — the live
   // frame is swapped in by startLive() once the page is at rest.
   if (!page || !project.meta || !project.theme) return null;
+  // Page motion (add-on): a page with overlays / animated stickers turns as its first frame.
+  if (motion.has(index)) { const ft = await motion.firstFrame(index); if (ft) return ft; }
   // Use the shared ≤1600px thumbnail loader (same as the editor): EXIF-normalised,
   // cached, and small enough that Fabric's WebGL filter backend never truncates it.
   // Reading the full-resolution original here made filtered tall photos (e.g.
@@ -140,12 +155,22 @@ async function buildStatic(index: number) {
   scene.add(over);
   kbStart = performance.now(); // restart Ken Burns drift for the new page
   liveStart = isVideoPage(index) ? startLive(index, over) : Promise.resolve(null);
+  // Page motion (add-on): its camera's first view at once (no jump after the turn), then live.
+  if (motion.camera(index)) motion.applyToTexture(mat.map, motion.view(index, 0, props.kenBurns));
+  if (!isVideoPage(index) && motion.has(index)) void motion.start(index, over, () => alive);
 }
 
 /** Apply a subtle Ken Burns pan/zoom to the resting page (cinematic life). */
 function applyKenBurns(now: number) {
   if (over && !busy && isVideoPage(shownIndex)) { over.scale.setScalar(1); over.position.set(0, 0, 0); return; } // never on video pages
-  if (!over || busy || !props.kenBurns) { if (over && !busy) over.scale.setScalar(1); return; }
+  // Page motion (add-on): a camera move replaces the random Ken Burns on this page.
+  if (over && !busy && motion.camera(shownIndex)) {
+    over.scale.setScalar(1); over.position.set(0, 0, 0);
+    motion.applyToTexture((over.material as THREE.MeshBasicMaterial).map, motion.view(shownIndex, (now - kbStart) / 1000, props.kenBurns));
+    return;
+  }
+  // The random Ken Burns only on pages set to 'auto' (the default is none: a still page).
+  if (!over || busy || !props.kenBurns || !motion.kenBurns(shownIndex)) { if (over && !busy) { over.scale.setScalar(1); over.position.set(0, 0, 0); } return; }
   const e = (now - kbStart) / 1000;
   const z = 1 + 0.05 * (0.5 - 0.5 * Math.cos(e * 0.22)); // 1.00 → 1.05, slow ease
   over.scale.set(z, z, 1);
@@ -202,14 +227,18 @@ async function turn(dir: 1 | -1) {
   // Turning to a video page: start loading its video now, so it plays as the turn ends.
   if (isVideoPage(target)) prepareLive(target);
   // Leaving a live video page: freeze its current frame for the turn, silence it now.
-  const snapIndex = live?.index ?? -1;
-  const snap = snapIndex === shownIndex ? snapshotTexture() : null;
+  const snapIndex = live?.index ?? (motion.isLive(shownIndex) ? shownIndex : -1);
+  const snap = snapIndex === shownIndex ? (live ? snapshotTexture() : motion.snapshot()) : null;
+  // Page motion: the leaving page keeps its current camera view; the arriving one starts at its first.
+  const leaveView = motion.view(shownIndex, (performance.now() - kbStart) / 1000, props.kenBurns);
+  const viewOf = (i: number) => (i === shownIndex ? leaveView : motion.view(i, 0, props.kenBurns));
   stopLive();
   const tex = (i: number) => (snap && i === snapIndex ? Promise.resolve(snap) : makeTexture(i));
   const [overTex, underTex] = await Promise.all([tex(overIndex), tex(underIndex)]);
 
   disposeMesh(over); disposeMesh(under);
   // Under page sits flat, slightly behind.
+  if (motion.camera(underIndex)) motion.applyToTexture(underTex, viewOf(underIndex));
   under = new THREE.Mesh(geometry(false), new THREE.MeshBasicMaterial({ map: underTex ?? undefined, side: THREE.DoubleSide }));
   under.position.z = -0.01;
   scene.add(under);
@@ -218,10 +247,12 @@ async function turn(dir: 1 | -1) {
   const W = planeW();
   if (style() === 'curl') {
     over = new THREE.Mesh(geometry(true), new THREE.ShaderMaterial({
-      uniforms: { uTex: { value: overTex }, uProgress: { value: 0 }, uWidth: { value: W }, uBack: { value: new THREE.Color('#efece4') } },
+      uniforms: { uTex: { value: overTex }, uProgress: { value: 0 }, uWidth: { value: W }, uBack: { value: new THREE.Color('#efece4') },
+        uUv: { value: motion.camera(overIndex) ? motion.matrix(viewOf(overIndex)) : new THREE.Matrix3() } },
       vertexShader: CURL_VERT, fragmentShader: CURL_FRAG, side: THREE.DoubleSide,
     }));
   } else {
+    if (motion.camera(overIndex)) motion.applyToTexture(overTex, viewOf(overIndex));
     const mat = new THREE.MeshBasicMaterial({ map: overTex ?? undefined, side: THREE.DoubleSide });
     over = new THREE.Mesh(geometry(false), mat);
     if (style() === 'hard') { over.geometry.translate(W / 2, 0, 0); over.position.x = -W / 2; }
@@ -252,8 +283,10 @@ async function finish(target: number) {
 }
 
 function render() {
-  applyKenBurns(performance.now());
+  const now = performance.now();
+  applyKenBurns(now);
   drawLive();
+  if (!busy) motion.draw((now - kbStart) / 1000); // page motion (add-on): only on a live motion page
   if (renderer && scene && camera) renderer.render(scene, camera);
   raf = requestAnimationFrame(render);
 }
@@ -340,7 +373,8 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   stopLive();
   dropPrepared();
-  if (previewAudio) { void previewAudio.close().catch(() => {}); previewAudio = null; }
+  motion.dispose();
+  if (previewAudio) { void previewAudio.close().catch(() => {}); previewAudio = null; previewOut = null; }
   window.removeEventListener('resize', onResize);
   disposeMesh(over); disposeMesh(under);
   renderer?.dispose();
@@ -352,6 +386,9 @@ function isVideoPage(i: number): boolean { return project.pages[i]?.type === 'vi
 /** Where a video page's sound goes (VideoRoute, slideshowMedia.ts). null = preview: own context, speakers, autoplay. */
 let route: VideoRoute | null = null;
 let previewAudio: AudioContext | null = null;
+/** Preview's video sound → this gain → speakers (Preview mute; add-on). */
+let previewOut: GainNode | null = null;
+watch(previewMuted, (m) => { if (previewOut && previewAudio) previewOut.gain.setTargetAtTime(m ? 0 : 1, previewAudio.currentTime, 0.02); });
 function setVideoRoute(r: VideoRoute | null) { route = r; }
 /** The show clock (seconds) to line a video page's start up with (Preview autoplay / Save video). */
 let showClock: (() => number) | null = null;
@@ -437,9 +474,14 @@ async function loadVideoEl(index: number): Promise<Loaded | null> {
   if (!page?.video || !meta || !alive) return null; // no video yet: the static page + texts stays up
   let player: PartsPlayer | null = null;
   try {
-    if (!route && !previewAudio) previewAudio = new AudioContext();
+    if (!route && !previewAudio) {
+      previewAudio = new AudioContext();
+      previewOut = previewAudio.createGain();
+      previewOut.gain.value = previewMuted.value ? 0 : 1;
+      previewOut.connect(previewAudio.destination);
+    }
     player = new PartsPlayer(meta.sourceFolder, page.video, {
-      sound: route ? { context: route.context, output: route.output, audible: route.audible } : { context: previewAudio!, audible: true },
+      sound: route ? { context: route.context, output: route.output, audible: route.audible } : { context: previewAudio!, output: previewOut!, audible: false },
     });
     const [ok, text] = await Promise.all([player.ready, textLayer(index, liveSize().w)]);
     if (!ok) throw new Error(player.error || 'video load error');
@@ -533,6 +575,7 @@ function liveOutTime(): number | null { return live ? live.player.outTime : null
 
 /** Stop the live video and its sound NOW (turns, Esc, leaving preview). */
 function stopLive() {
+  motion.stop(); // page motion (add-on): the resting page stops animating too
   liveToken += 1;
   const l = live;
   live = null;

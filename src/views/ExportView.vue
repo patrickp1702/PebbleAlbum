@@ -9,8 +9,9 @@ import { useRouter } from 'vue-router';
 import { useProjectStore } from '@/stores/projectStore';
 import { useAppStore } from '@/stores/appStore';
 import { useEditorStore } from '@/stores/editorStore';
-import { renderPageStatic } from '@/engine/pageRenderer';
 import { runExport, runPrintChecklist, ExportRequest, ExportFormat, videoPagesInRange } from '@/engine/exportEngine';
+// Page motion (add-on): overlays print at their first frame with "Print first frame".
+import { renderPageForPrint, pageOverlays } from '@/engine/motion/motionCompositor';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppDropdown from '@/components/ui/AppDropdown.vue';
 import AppSlider from '@/components/ui/AppSlider.vue';
@@ -31,12 +32,18 @@ const req = reactive<ExportRequest>({
 const busy = ref(false);
 // Video pages (add-on): left out of PDF / JPEG / PNG — say so, and count only printed pages.
 const currentIdx = computed(() => Math.min(editor.activePageIndex, project.pages.length - 1));
+// ONE album-level choice for everything that moves (videos + page motion add-on), stored in
+// meta.videoPagesInPrint as before (old albums keep their choice): 'skip' = leave out (video pages
+// skipped, animated overlays not drawn, animated stickers at rest); 'frame' = print the first frame
+// (video pages' first frame, overlays at frame 0 with their erase masks). Camera moves never print.
 const VIDEO_PRINT_OPTIONS = [
-  { value: 'skip' as const, label: 'Leave out', title: 'Video pages are not printed (they play in Save video)' },
-  { value: 'frame' as const, label: 'Print first frame', title: 'Print each video page as a normal page: the first frame of its first part, with its texts' },
+  { value: 'skip' as const, label: 'Leave out', title: 'Video pages are not printed and animated overlays are left off (animated stickers print as normal stickers)' },
+  { value: 'frame' as const, label: 'Print first frame', title: 'Print video pages as their first frame, and animated overlays (snow, confetti…) as their first frame' },
 ];
 const videoCount = computed(() => project.pages.filter((p) => p.type === 'video').length);
-/** Album-level (meta.videoPagesInPrint): leave video pages out (default) or print their first frame. */
+/** Pages with animated overlays (page motion add-on). */
+const overlayCount = computed(() => project.pages.filter((p) => pageOverlays(p).length > 0).length);
+/** Album-level (meta.videoPagesInPrint): leave videos & animations out (default) or print their first frame. */
 const videoPrint = computed<'skip' | 'frame'>({
   get: () => (project.meta?.videoPagesInPrint === 'frame' ? 'frame' : 'skip'),
   set: (v) => {
@@ -76,9 +83,9 @@ async function doExport() {
   try {
     const result = await runExport(
       project.project, req, Math.min(editor.activePageIndex, project.pages.length - 1), // 'Current page' = the page open in the editor
-      (page, scale) => renderPageStatic(page, project.meta!, project.theme!,
+      (page, scale) => renderPageForPrint(page, project.meta!, project.theme!,
         (f) => window.pebble.readImageBase64(`${project.meta!.sourceFolder}/${f}`),
-        scale),
+        scale, videoPrint.value === 'frame'),
       (pct, step) => { progress.pct = pct; progress.step = step; },
     );
     app.toast('Export complete.', 'success');
@@ -118,9 +125,9 @@ async function doExport() {
               <label class="block"><span class="pa-label">To page</span><input type="number" v-model.number="req.rangeEnd" class="pa-input w-full mt-1 tabular-nums" /></label>
             </div>
 
-            <!-- Video pages (add-on): album-level choice, also used by Preview's Save PDF. -->
-            <div v-if="videoCount" class="flex items-center gap-3" data-export-video-print>
-              <span class="pa-label flex items-center gap-1.5 shrink-0"><AppIcon name="film" :size="14" />Video pages</span>
+            <!-- Videos & animations (add-ons): album-level choice, also used by Preview's Save PDF. -->
+            <div v-if="videoCount || overlayCount" class="flex items-center gap-3" data-export-video-print>
+              <span class="pa-label flex items-center gap-1.5 shrink-0" :title="`${videoCount} video page(s), ${overlayCount} page(s) with animated overlays`"><AppIcon name="film" :size="14" />Videos &amp; animations</span>
               <AppSegmented v-model="videoPrint" :options="VIDEO_PRINT_OPTIONS" />
             </div>
             <p v-if="videoSkipped" class="flex items-start gap-1.5 text-xs text-pebble-text-dim" data-export-video-note>

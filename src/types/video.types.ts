@@ -25,13 +25,14 @@
  *    other pages pair over the printed sequence) or 'frame' (printed as a normal page: the
  *    first frame of the first kept part, with the page look and texts; pairs as usual).
  *  - Preview (slideshow) and "Save video" PLAY it (its parts only): the page stays
- *    up for its length; the album's slideshow music fades out under it and
- *    back in after it; the video's own sound (volume / mute) plays instead.
+ *    up for its length, with the video's own sound (volume / mute); the album
+ *    audio clips below play on as placed.
  *
  * ALBUM AUDIO (works with or without video pages): `meta.audioClips` — up to 3
  * lanes of music-library clips placed on the SHOW CLOCK (src/engine/showClock.ts:
  * every page's slot = its page turn + its dwell, in order). They play exactly where
  * placed in the editor's Audio tab, the Preview and "Save video", never ducked.
+ * Like video parts, a clip can be split, deleted and given a SPEED (0.25–4×, pitch kept).
  *
  * Shared by: src/stores, src/components/video/*, src/engine/videoMix.ts,
  * src/engine/albumAudio.ts, src/engine/showClock.ts, src/engine/videoPartsPlayer.ts,
@@ -131,12 +132,18 @@ export interface AlbumAudioClip {
   lane: number;
   /** Where the clip starts on the SHOW CLOCK (0 = the start of the first page). */
   at: number;
-  /** The region of the SOURCE track that plays: from..to (to > from). */
+  /** The region of the SOURCE track that plays: from..to (to > from), in seconds of the track. */
   from: number;
   to: number;
+  /**
+   * Playback speed 0.25–4 (absent = 1; same range and presets as video parts, videoPages.ts).
+   * The clip lasts (to − from) / speed on the show clock; the sound keeps its pitch (a cached
+   * time-stretched copy made with ffmpeg `atempo`, music.ipc.ts `music:stretch`).
+   */
+  speed?: number;
   /** 0..1 (default 1). */
   volume: number;
-  /** Fade in / fade out lengths (seconds, 0 = none). */
+  /** Fade in / fade out lengths (seconds of SHOW time, 0 = none). */
   fadeIn: number;
   fadeOut: number;
 }

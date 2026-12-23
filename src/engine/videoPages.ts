@@ -13,7 +13,8 @@
  *      at most MAX_LANES lanes; clips in one lane never overlap; a clip never runs past
  *      `limit` (the show length when edited), nor its source region past the end of its
  *      track (when the track length is known); trimming the LEFT edge moves `from` and
- *      `at` together (audio stays aligned).
+ *      `at` together (audio stays aligned). A clip's SPEED (same range as video parts)
+ *      makes it last (to − from) / speed on the show clock; from / to stay SOURCE seconds.
  */
 import type { AlbumPage } from '@shared/pebble.types';
 import type {
@@ -333,8 +334,26 @@ export function firstFrame(v: PageVideo): { file: string; at: number; part: Vide
 // Album audio lanes
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const clipLen = (c: Pick<AlbumAudioClip, 'from' | 'to'>) => Math.max(0, c.to - c.from);
+/** A clip's speed (absent = 1), clamped into SPEED_MIN..SPEED_MAX like a video part's. */
+export function clipSpeed(c: Pick<AlbumAudioClip, 'speed'> | undefined | null): number {
+  return partSpeed(c);
+}
+/** Seconds of SOURCE track a clip plays (to − from). */
+export const clipSrcLen = (c: Pick<AlbumAudioClip, 'from' | 'to'>) => Math.max(0, c.to - c.from);
+/** A clip's length on the SHOW clock: (to − from) / speed. */
+export const clipLen = (c: Pick<AlbumAudioClip, 'from' | 'to' | 'speed'>) => {
+  const sp = clipSpeed(c);
+  return sp === 1 ? clipSrcLen(c) : clipSrcLen(c) / sp;
+};
 export const clipEnd = (c: AlbumAudioClip) => c.at + clipLen(c);
+/** The SOURCE time a clip plays at show time `t` (from + (t − at) × speed; not range-checked). */
+export const clipSrcAt = (c: AlbumAudioClip, t: number) => c.from + (t - c.at) * clipSpeed(c);
+/**
+ * Positions of a clip with a speed ≠ 1 are kept unrounded (to 1e-9): its end (at + (to − from) /
+ * speed) is off the millisecond grid, and rounding `at` / `from` / `to` to ms would make it
+ * overlap its neighbour by a hair after a split or a snug move. 1× clips keep the ms grid.
+ */
+const roundPos = (n: number, sp: number) => (sp === 1 ? round3(n) : Math.round(n * 1e9) / 1e9);
 
 /** The free gaps [start, end) of `lane` (other clips than `excludeId`), within 0..limit. */
 export function laneGaps(clips: AlbumAudioClip[], lane: number, limit: number, excludeId?: string): Array<[number, number]> {
@@ -360,14 +379,17 @@ export function gapAt(clips: AlbumAudioClip[], lane: number, t: number, limit: n
  */
 export function fitInLane(clips: AlbumAudioClip[], lane: number, at: number, len: number, limit: number, excludeId?: string): number | null {
   if (lane < 0 || lane >= MAX_LANES) return null;
-  let best: number | null = null; let bestDist = Infinity;
+  let best: number | null = null; let bestDist = Infinity; let gap: [number, number] = [0, 0];
   for (const [a, b] of laneGaps(clips, lane, limit, excludeId)) {
     if (b - a < len - EPS) continue;
     const pos = Math.min(Math.max(at, a), b - len);
     const d = Math.abs(pos - at);
-    if (d < bestDist) { bestDist = d; best = pos; }
+    if (d < bestDist) { bestDist = d; best = pos; gap = [a, b]; }
   }
-  return best === null ? null : round3(Math.max(0, best));
+  if (best === null) return null;
+  // ms grid when the rounded spot still fits (always for 1× clips); else the exact spot.
+  const r = round3(Math.max(0, best));
+  return r >= gap[0] - EPS && r + len <= gap[1] + EPS ? r : Math.max(0, Math.round(best * 1e9) / 1e9);
 }
 
 /**
@@ -389,14 +411,19 @@ export function placeNewClip(
   return null;
 }
 
-/** Keep fades inside the clip (fade in + fade out ≤ length) and volume in 0..1. */
+/** Keep fades inside the clip (fade in + fade out ≤ its show length), volume in 0..1, speed in range (1 = left out). */
 export function normalizeClip(c: AlbumAudioClip): AlbumAudioClip {
-  const len = clipLen(c);
+  const sp = round2(clipSpeed(c));
+  const { speed: _s, ...rest } = c;
+  const out: AlbumAudioClip = { ...rest };
+  if (Math.abs(sp - 1) > EPS) out.speed = sp;
+  const k1 = clipSpeed(out);
+  const len = clipLen(out);
   let fadeIn = Math.max(0, Math.min(c.fadeIn || 0, len));
   let fadeOut = Math.max(0, Math.min(c.fadeOut || 0, len));
   if (fadeIn + fadeOut > len) { const k = len / (fadeIn + fadeOut); fadeIn *= k; fadeOut *= k; }
   return {
-    ...c, at: round3(c.at), from: round3(c.from), to: round3(c.to),
+    ...out, at: roundPos(c.at, k1), from: roundPos(c.from, k1), to: roundPos(c.to, k1),
     volume: Math.max(0, Math.min(1, Number.isFinite(c.volume) ? c.volume : 1)),
     fadeIn: round3(fadeIn), fadeOut: round3(fadeOut),
   };
@@ -405,7 +432,8 @@ export function normalizeClip(c: AlbumAudioClip): AlbumAudioClip {
 /**
  * Apply a patch to clip `id` under the lane rules. Returns the new clip, or null when it
  * can't go there (other lane full at that spot, too short…). `trackDur` (0 = unknown)
- * caps the source region.
+ * caps the source region. A SPEED change keeps `at`: a slower clip that would run into the
+ * next clip in its lane (or past `limit`) is shortened to end there (its `to` moves).
  */
 export function applyClipPatch(
   clips: AlbumAudioClip[], id: string, patch: Partial<AlbumAudioClip>, limit: number, trackDur = 0,
@@ -413,38 +441,65 @@ export function applyClipPatch(
   const cur = clips.find((c) => c.id === id);
   if (!cur) return null;
   const next: AlbumAudioClip = { ...cur, ...patch, id };
+  if ('speed' in patch) {
+    const sp = Number(patch.speed);
+    if (patch.speed === undefined || !Number.isFinite(sp) || sp <= 0) delete next.speed;
+    else next.speed = Math.max(SPEED_MIN, Math.min(SPEED_MAX, sp));
+  }
+  const sp = clipSpeed(next);
   next.lane = Math.round(next.lane);
   if (next.lane < 0 || next.lane >= MAX_LANES) return null;
   // Source region inside the track.
   next.from = Math.max(0, next.from);
   if (trackDur > 0) next.to = Math.min(next.to, trackDur);
-  if (next.to - next.from < MIN_CLIP - EPS) return null;
+  if (clipLen(next) < MIN_CLIP - EPS) return null;
   const moved = patch.at !== undefined || patch.lane !== undefined;
-  const trimmed = patch.from !== undefined || patch.to !== undefined;
+  const trimmed = patch.from !== undefined || patch.to !== undefined || 'speed' in patch;
   if (moved && !trimmed) {
     // A move keeps the length: find room in the target lane.
     const pos = fitInLane(clips, next.lane, next.at, clipLen(next), limit, id);
     if (pos === null) return null;
     next.at = pos;
   } else if (trimmed) {
-    // A trim stays inside its own gap and the show.
+    // A trim (or a new speed) stays inside its own gap and the show.
     const g = gapAt(clips, next.lane, Math.max(0, Math.min(cur.at, limit - EPS)), limit, id)
       ?? gapAt(clips, next.lane, Math.max(0, next.at), limit, id);
     if (!g) return null;
-    if (next.at < g[0]) { const d = g[0] - next.at; next.at = g[0]; next.from += d; }
-    if (clipEnd(next) > g[1]) next.to = next.from + (g[1] - next.at);
-    if (next.to - next.from < MIN_CLIP - EPS) return null;
+    if (next.at < g[0]) { const d = g[0] - next.at; next.at = g[0]; next.from += d * sp; }
+    if (clipEnd(next) > g[1]) next.to = next.from + (g[1] - next.at) * sp;
+    if (clipLen(next) < MIN_CLIP - EPS) return null;
   }
   return normalizeClip(next);
 }
 
-/** Split `clip` at show time `t` → [left, right] (right gets `newId`), or null if `t` is not inside. */
+/**
+ * Split `clip` at show time `t` → [left, right] (right gets `newId`), or null if `t` is not inside.
+ * The cut is at SOURCE time from + (t − at) × speed; both halves keep the speed.
+ */
 export function splitClip(clip: AlbumAudioClip, t: number, newId: string): [AlbumAudioClip, AlbumAudioClip] | null {
+  const sp = clipSpeed(clip);
   const off = t - clip.at;
   if (off < MIN_CLIP || clipLen(clip) - off < MIN_CLIP) return null;
-  const left = normalizeClip({ ...clip, to: clip.from + off, fadeOut: 0 });
-  const right = normalizeClip({ ...clip, id: newId, at: t, from: clip.from + off, fadeIn: 0 });
+  const src = clip.from + off * sp;
+  const left = normalizeClip({ ...clip, to: src, fadeOut: 0 });
+  const right = normalizeClip({ ...clip, id: newId, at: t, from: src, fadeIn: 0 });
   return [left, right];
+}
+
+/**
+ * The halves of a split that should be selected next: the piece BETWEEN two cuts when one is
+ * (so "split, split, Delete" removes a middle section in either order), else the right half.
+ * A cut = a neighbour in the same lane that touches the clip and continues its source.
+ */
+export function pickAfterSplit(clips: AlbumAudioClip[], leftId: string, rightId: string): string {
+  const touch = (a: AlbumAudioClip, b: AlbumAudioClip) => a.lane === b.lane && a.track === b.track
+    && Math.abs(clipEnd(a) - b.at) < 0.002 && Math.abs(a.to - b.from) < 0.002 * Math.max(1, clipSpeed(a));
+  const L = clips.find((c) => c.id === leftId); const R = clips.find((c) => c.id === rightId);
+  if (!L || !R) return rightId;
+  const cutBefore = (c: AlbumAudioClip) => clips.some((o) => o.id !== c.id && touch(o, c));
+  const cutAfter = (c: AlbumAudioClip) => clips.some((o) => o.id !== c.id && touch(c, o));
+  if (cutBefore(L) && cutAfter(L) && !(cutBefore(R) && cutAfter(R))) return leftId;
+  return rightId;
 }
 
 /** Format seconds as m:ss (or m:ss.d with `tenths`). */
