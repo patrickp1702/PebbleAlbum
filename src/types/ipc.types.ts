@@ -190,6 +190,11 @@ export interface PebbleApi extends AgentApi, VideoApi {
   enhanceJobDismiss: () => Promise<null>;
   /** Live progress of the running job. Returns an unsubscribe function. */
   onEnhanceJob: (cb: (s: EnhanceJobState) => void) => () => void;
+  /** Saved prompts (app-wide, `<Pebble>/saved-prompts.json`). */
+  savedPromptsList: () => Promise<SavedPrompt[]>;
+  savedPromptsSave: (name: string, text: string, overwrite?: boolean) => Promise<SavedPromptResult>;
+  savedPromptsRename: (id: string, name: string, overwrite?: boolean) => Promise<SavedPromptResult>;
+  savedPromptsDelete: (id: string) => Promise<SavedPromptResult>;
   /** Every file in <folder>/ai-generated and <folder>/ai-edited. */
   enhanceResults: (folder: string) => Promise<EnhanceResultFile[]>;
   /** Move a result file to the Trash. */
@@ -383,6 +388,25 @@ export interface AiProviderTestResult {
 
 /** An ImageRecord whose relativePath always uses "/" (for in-memory editor projects). */
 export type ImageRecordLite = import('./pebble.types').ImageRecord;
+
+/** A named AI prompt the user saved (app-wide: `<Pebble>/saved-prompts.json`). Only the text they typed. */
+export interface SavedPrompt {
+  id: string;
+  name: string;
+  text: string;
+  createdAt: string;
+  updatedAt: string;
+}
+/** Result of a saved-prompt change; `prompts` is always the current list. `exists` = the name is
+ *  taken (repeat with overwrite), `invalid` = empty name/text, `missing` = unknown id. */
+export interface SavedPromptResult {
+  ok: boolean;
+  reason?: 'exists' | 'invalid' | 'missing';
+  message?: string;
+  saved?: SavedPrompt;
+  existing?: SavedPrompt;
+  prompts: SavedPrompt[];
+}
 
 /** A file in <folder>/ai-generated or <folder>/ai-edited (mcp/enhance/aiFiles.mjs). */
 export interface EnhanceResultFile {

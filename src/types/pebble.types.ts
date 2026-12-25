@@ -117,6 +117,9 @@ export interface EnhanceConfig {
   /** Studio Generate: append identityText to every prompt (default true). */
   useIdentity?: boolean;
   items: EnhanceItem[];
+  /** Photos unselected in the studio: their item (own prompt, attempt history) kept here so selecting
+   *  them again brings it back. Not part of the queue — the agent ignores it. */
+  parked?: EnhanceItem[];
 }
 
 /** A cluster of near-duplicate photos with the best frame suggested as keeper. */

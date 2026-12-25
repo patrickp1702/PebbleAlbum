@@ -91,6 +91,10 @@ const api: PebbleApi = {
     ipcRenderer.on('enhance:job', h);
     return () => { ipcRenderer.removeListener('enhance:job', h); };
   },
+  savedPromptsList: () => ipcRenderer.invoke('prompts:list'),
+  savedPromptsSave: (name, text, overwrite) => ipcRenderer.invoke('prompts:save', name, text, overwrite),
+  savedPromptsRename: (id, name, overwrite) => ipcRenderer.invoke('prompts:rename', id, name, overwrite),
+  savedPromptsDelete: (id) => ipcRenderer.invoke('prompts:delete', id),
   enhanceResults: (folder) => ipcRenderer.invoke('enhance:results', folder),
   enhanceTrashResult: (folder, abs) => ipcRenderer.invoke('enhance:trashResult', folder, abs),
   enhanceSaveEdited: (folder, sourceRel, dataUrl, meta) => ipcRenderer.invoke('enhance:saveEdited', folder, sourceRel, dataUrl, meta),

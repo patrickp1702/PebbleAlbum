@@ -36,7 +36,7 @@
  * previews. The API key is stored by the main process in <Pebble>/ai-provider.json
  * (mode 0600) and is never put in the .pebble or the MCP config.
  */
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, type ComponentPublicInstance } from 'vue';
+import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount, type ComponentPublicInstance } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAppStore } from '@/stores/appStore';
 import { useProjectStore, createDefaultMeta } from '@/stores/projectStore';
@@ -44,7 +44,9 @@ import { useEditorStore } from '@/stores/editorStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useAgentStore } from '@/stores/agentStore';
 import { generateAlbum, DEFAULT_GENERATOR_CONFIG } from '@/engine/albumGenerator';
-import { isResultPath, isMergedFile, stemOf } from '@/engine/aiVersions';
+import { isResultPath, isMergedFile, versionsByPhoto, aiKindsOf, matchesAiFilter, countAiFilters, resolveStudioPhotos, type AiFilter } from '@/engine/aiVersions';
+import { useUiPref } from '@/composables/useUiPref';
+import { hasWork, mergeParked, takeParked } from '@/engine/enhanceQueue';
 import type { EnhanceConfig, EnhanceItem, EnhanceStatus, ImageRecord, PebbleProject } from '@shared/pebble.types';
 import type {
   AiProviderStatus, McpConnectInfo, EnhanceJobState, EnhanceResultFile,
@@ -57,6 +59,7 @@ import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
 import CollapsibleSection from '@/components/ui/CollapsibleSection.vue';
 import EnhanceCompare from '@/components/enhance/EnhanceCompare.vue';
+import SavedPrompts from '@/components/enhance/SavedPrompts.vue';
 import ImageProviderSettings from '@/components/ai/ImageProviderSettings.vue';
 import { providerLabel } from '@/components/ai/imageProviders';
 
@@ -199,9 +202,41 @@ const enh = computed<EnhanceConfig | null>(() => project.project?.enhance ?? nul
 const itemsByName = computed(() => new Map((enh.value?.items ?? []).map((i) => [i.filename, i])));
 /** Queue candidates: every registry photo except the agent's own outputs. */
 const photos = computed<ImageRecord[]>(() => project.images.filter((r) => !isResultPath(r.relativePath) && !isMergedFile(r.relativePath) && !r.relativePath.startsWith('enhanced/') && !r.relativePath.startsWith('.pebble_work/'))); // + the old agent's finals
+/** Unselected photos' kept items (own prompt, attempt history) — see removeFromQueue. */
+const parkedByName = computed(() => new Map((enh.value?.parked ?? []).map((i) => [i.filename, i])));
+/**
+ * Grid view = tab (All | Selected) × AI filter (any | AI generated | AI edited | Not edited).
+ * The TAB is remembered per album folder (this machine's UI state, never in the album); the
+ * AI filter starts at "any" every time the studio opens.
+ */
+const viewByFolder = useUiPref<Record<string, 'all' | 'queued'>>('enhanceViewByFolder', {});
 const show = ref<'all' | 'queued'>('all');
-const shown = computed(() => (show.value === 'queued' ? photos.value.filter((r) => itemsByName.value.has(r.relativePath)) : photos.value));
+const aiFilter = ref<AiFilter>('any');
+const tabPhotos = computed(() => (show.value === 'queued' ? photos.value.filter((r) => itemsByName.value.has(r.relativePath)) : photos.value));
+const shown = computed(() => (aiFilter.value === 'any' ? tabPhotos.value : tabPhotos.value.filter((r) => matchesAiFilter(versionsBy.value.get(r.relativePath), aiFilter.value))));
+/** Chip counts, within the current tab (= what each chip would show). */
+const filterCounts = computed(() => countAiFilters(tabPhotos.value.map((r) => r.relativePath), versionsBy.value));
 const queuedCount = computed(() => enh.value?.items.length ?? 0);
+const AI_FILTERS: { value: Exclude<AiFilter, 'any'>; label: string; icon: 'sparkles' | 'brush' | 'image'; title: string }[] = [
+  { value: 'generated', label: 'AI generated', icon: 'sparkles', title: 'Photos that have AI-generated versions (ai-generated/, merged pictures count for their photo 1)' },
+  { value: 'edited', label: 'Edited', icon: 'brush', title: 'Photos with individually edited versions (ai-edited/ — Image Editor / Blend Studio)' },
+  { value: 'none', label: 'Not edited', icon: 'image', title: 'Photos with no AI version of either kind' },
+];
+type EmptyIcon = 'images' | 'check-circle' | 'sparkles' | 'brush' | 'image';
+/** What the grid says when the tab + filter show nothing. */
+const emptyState = computed<{ icon: EmptyIcon; title: string; text: string }>(() => {
+  if (!photos.value.length) return { icon: 'images', title: 'No photos in this project', text: 'Add photos to the folder, then reopen it here.' };
+  const sel = show.value === 'queued';
+  const where = sel ? ' among the selected photos' : '';
+  if (aiFilter.value === 'generated') return { icon: 'sparkles', title: `No AI-generated photos${where}`, text: 'Select photos, write a prompt and Generate (or Merge) — photos with AI versions are listed here.' };
+  if (aiFilter.value === 'edited') return { icon: 'brush', title: `No edited photos${where}`, text: 'Click a photo, then Blend Studio or Edit original — what you save lands in ai-edited/ and is listed here.' };
+  if (aiFilter.value === 'none') return { icon: 'image', title: sel ? 'Every selected photo has an AI version' : 'Every photo has an AI version', text: 'Nothing here is untouched — no photo without an AI-generated or edited version.' };
+  return { icon: 'check-circle', title: 'Nothing selected', text: 'Tick photos under All — or select photos in the album and click Enhance.' };
+});
+function setAiFilter(f: AiFilter) { aiFilter.value = aiFilter.value === f ? 'any' : f; }
+const filterName = computed(() => AI_FILTERS.find((f) => f.value === aiFilter.value)?.label ?? '');
+/** Tab + filter as words ("the 12 shown photos — Selected · AI generated"). */
+const viewLabel = computed(() => [show.value === 'queued' ? 'Selected' : '', filterName.value].filter(Boolean).join(' · '));
 const counts = computed(() => {
   const c: Partial<Record<EnhanceStatus, number>> = {};
   for (const i of enh.value?.items ?? []) c[i.status] = (c[i.status] ?? 0) + 1;
@@ -230,6 +265,7 @@ async function enterStudio(): Promise<boolean> {
   ensureEnhance();
   resetLocal();
   phase.value = 'studio';
+  restoreView();
   // A folder opened for the first time starts with every photo selected.
   if (fresh && photos.value.length) addToQueue(photos.value.map((r) => r.relativePath));
   void loadResults();
@@ -242,8 +278,20 @@ async function enterStudio(): Promise<boolean> {
 
 // ── Local edit tracking + merge-save (see header) ───────────────────────────
 type SettingKey = 'scenePrompt' | 'identityText' | 'keepFace' | 'maxAttempts' | 'variations' | 'useIdentity';
-const local = { settings: new Set<SettingKey>(), adds: new Set<string>(), removes: new Set<string>(), prompts: new Map<string, string>() };
-function resetLocal() { local.settings.clear(); local.adds.clear(); local.removes.clear(); local.prompts.clear(); }
+type LocalEdits = { settings: Set<SettingKey>; adds: Set<string>; removes: Set<string>; prompts: Map<string, string>; parked: Map<string, EnhanceItem> };
+const newLocal = (): LocalEdits => ({ settings: new Set(), adds: new Set(), removes: new Set(), prompts: new Map(), parked: new Map() });
+let local: LocalEdits = newLocal();
+/** Forget the local edits (they are in memory and about to be written) — returns them, so a
+ *  failed write can put them back. */
+function resetLocal(): LocalEdits { const was = local; local = newLocal(); return was; }
+/** A write failed: edits made before it count again (later ones win). */
+function restoreLocal(was: LocalEdits) {
+  for (const k of was.settings) local.settings.add(k);
+  for (const n of was.adds) if (!local.removes.has(n)) local.adds.add(n);
+  for (const n of was.removes) if (!local.adds.has(n)) local.removes.add(n);
+  for (const [n, v] of was.prompts) if (!local.prompts.has(n)) local.prompts.set(n, v);
+  for (const [n, v] of was.parked) if (!local.parked.has(n)) local.parked.set(n, v);
+}
 const hasLocalEdits = () => local.settings.size > 0 || local.adds.size > 0 || local.removes.size > 0 || local.prompts.size > 0;
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -277,6 +325,10 @@ function applyDisk(disk: PebbleProject) {
   mem.items = names.map((n) => diskBy.get(n) ?? memBy.get(n)).filter((i): i is EnhanceItem => !!i);
   // Per-photo prompts typed here win over the disk copy.
   for (const [n, pr] of local.prompts) { const it = mem.items.find((i) => i.filename === n); if (it) it.prompt = pr; }
+  // Unselected photos keep their item (prompt, attempts) in `parked`: disk's + the ones unselected here
+  // (the agent's latest record of them when it has one). Anything selected again leaves it.
+  const keep = mergeParked({ diskParked: d.parked, diskItems: diskBy, removes: local.removes, localParked: local.parked, prompts: local.prompts, inQueue: new Set(names) });
+  if (keep.length) mem.parked = keep; else delete mem.parked;
   // Finals are registered by the agent; pages only change if someone else edited them.
   p.imageRegistry = disk.imageRegistry ?? p.imageRegistry;
   if (JSON.stringify(disk.pages ?? []) !== JSON.stringify(p.pages)) { p.pages = disk.pages ?? []; history.clear(); editor.requestRender(); }
@@ -294,12 +346,16 @@ async function persist(force: boolean): Promise<boolean> {
   if (!project.project || !path) return false;
   if (agent.locked) { agentBusyToast(path); return false; } // the agent owns the file right now
   persisting = true; syncing.value = true;
-  const write = force || hasLocalEdits() || project.dirty;
+  let taken: LocalEdits | null = null;
   try {
     let disk: PebbleProject | null = null;
     try { disk = await window.pebble.loadProject(path); } catch { disk = null; } // missing/corrupt ⇒ write memory as-is
+    // ⚠ Decide AFTER the read: an edit made while it was in flight (e.g. Album → Enhance selecting
+    // a photo right after opening) must be written now — deciding before the await and then
+    // clearing the edits lost that selection at the next merge ("sometimes not selected").
     if (disk) applyDisk(disk);
-    resetLocal();
+    const write = force || hasLocalEdits() || project.dirty;
+    taken = resetLocal();
     if (write) {
       project.saveState = 'saving';
       const payload = JSON.parse(JSON.stringify(project.project)) as PebbleProject; // proxy-free copy for IPC
@@ -308,10 +364,12 @@ async function persist(force: boolean): Promise<boolean> {
       project.saveState = 'saved';
       setTimeout(() => { if (project.saveState === 'saved') project.saveState = 'idle'; }, 1500);
     }
-    project.dirty = false;
+    taken = null;
+    project.dirty = hasLocalEdits(); // edits made during the write go out with the next one
     finalNonce.value += 1;
     return true;
   } catch (e) {
+    if (taken) restoreLocal(taken); // not written: keep them for the next try
     project.saveState = 'error';
     if (isAgentRefusal(e)) agentBusyToast(path); // main refused: the agent is editing it
     else app.toast(`Could not save the Enhance queue: ${errText(e)}`, 'error', 5000);
@@ -350,54 +408,106 @@ function newItem(filename: string): EnhanceItem {
 /** The order photos were ticked in (Merge numbers them this way). Saving re-sorts the
  *  queue itself, so the tick order is kept here, apart from it. */
 const tickOrder = ref<string[]>([]);
+/** Select photos. A photo selected before gets its kept item back (own prompt, attempt history). */
 function addToQueue(names: string[]) {
   for (const n of names) if (!tickOrder.value.includes(n)) tickOrder.value.push(n);
   const e = ensureEnhance();
   for (const n of names) {
     if (itemsByName.value.has(n)) continue;
-    e.items.push(newItem(n));
-    local.removes.delete(n); local.adds.add(n);
+    e.items.push(takeParked(e, n) ?? newItem(n));
+    local.removes.delete(n); local.parked.delete(n); local.adds.add(n);
   }
   edited();
 }
+/**
+ * Unselect photos — NON-destructive: the item (own prompt, the agent's attempt history) moves to
+ * `enhance.parked` and comes back when the photo is selected again; AI files are never touched.
+ * (It used to drop the item, so it asked first — and a "No" there left other photos selected.)
+ */
 function removeFromQueue(names: string[]) {
   const e = ensureEnhance();
   const drop = new Set(names);
   tickOrder.value = tickOrder.value.filter((n) => !drop.has(n));
+  const gone = e.items.filter((i) => drop.has(i.filename));
   e.items = e.items.filter((i) => !drop.has(i.filename));
+  // Kept only when there is work in it (own prompt, attempts) — not N untouched default items.
+  const worth = gone.filter((it) => hasWork(it));
+  if (worth.length) {
+    const keep = new Map((e.parked ?? []).map((i) => [i.filename, i]));
+    for (const it of worth) { keep.set(it.filename, it); local.parked.set(it.filename, it); }
+    e.parked = [...keep.values()];
+  }
   for (const n of names) { local.adds.delete(n); local.removes.add(n); }
   edited();
 }
-/** Unqueueing forgets the item's attempts in the queue (files on disk stay) — ask first. */
-function confirmDrop(items: EnhanceItem[]): boolean {
-  const withWork = items.filter((i) => i.attempts.length || i.resultPath).length;
-  // eslint-disable-next-line no-alert
-  return !withWork || window.confirm(`Unselect ${withWork} photo${withWork === 1 ? '' : 's'} that your agent has worked on? Their attempt history is dropped from the project; the files stay on disk.`);
-}
 function toggle(rec: ImageRecord) {
-  const it = itemsByName.value.get(rec.relativePath);
-  if (!it) addToQueue([rec.relativePath]);
-  else if (confirmDrop([it])) removeFromQueue([rec.relativePath]);
+  if (itemsByName.value.has(rec.relativePath)) removeFromQueue([rec.relativePath]);
+  else addToQueue([rec.relativePath]);
 }
-function selectAll() { addToQueue(photos.value.map((r) => r.relativePath)); }
-/**
- * Album → Enhance with one photo selected (no AI version yet): make it the ONLY selected
- * photo (others are unselected — asking first if any of them has AI work), show the
- * Selected filter and focus the prompt, so the next step is just "write, Generate".
- */
+/** Select all / none act on the photos SHOWN (current tab + AI filter). */
+const shownUnselected = computed(() => shown.value.filter((r) => !itemsByName.value.has(r.relativePath)));
+const shownSelected = computed(() => shown.value.filter((r) => itemsByName.value.has(r.relativePath)));
+function selectAll() { if (shownUnselected.value.length) addToQueue(shownUnselected.value.map((r) => r.relativePath)); }
+function selectNone() { if (shownSelected.value.length) removeFromQueue(shownSelected.value.map((r) => r.relativePath)); }
+const selectAllTitle = computed(() => (aiFilter.value === 'any' && show.value === 'all'
+  ? `Select all ${photos.value.length} photos`
+  : `Select the ${shown.value.length} shown photo${shown.value.length === 1 ? '' : 's'} only (${viewLabel.value})`));
+const selectNoneTitle = computed(() => `Unselect the ${shownSelected.value.length} shown photo${shownSelected.value.length === 1 ? '' : 's'}${aiFilter.value === 'any' && show.value === 'all' ? '' : ` only (${viewLabel.value})`} — their own prompts and AI files are kept`);
+/** Exactly these photos selected (in this order: Merge numbers them so), every other one unselected. */
+function selectOnly(rels: string[]) {
+  const want = new Set(rels);
+  const others = (enh.value?.items ?? []).map((i) => i.filename).filter((n) => !want.has(n));
+  if (others.length) removeFromQueue(others);
+  addToQueue(rels);
+  tickOrder.value = [...rels];
+}
+
+// ── Grid view state: the tab is remembered per album folder ─────────────────
+const viewKey = () => (project.meta?.sourceFolder ?? '').replace(/[\\/]+$/, '');
+function restoreView() {
+  const v = viewByFolder.value[viewKey()];
+  show.value = v === 'queued' ? 'queued' : 'all';
+  aiFilter.value = 'any'; // the AI filter starts at "any" every time the studio opens
+}
+watch(show, (v) => {
+  const k = viewKey();
+  if (k && phase.value === 'studio' && viewByFolder.value[k] !== v) viewByFolder.value = { ...viewByFolder.value, [k]: v };
+});
+/** Album → Enhance: the grid's own UI state back to defaults (the tab is kept). */
+function resetGridUi() {
+  aiFilter.value = 'any';
+  closeCompare();
+  showFailures.value = false;
+}
+const gridEl = ref<HTMLElement | null>(null);
+async function scrollToPhoto(rel: string) {
+  await nextTick();
+  const el = [...(gridEl.value?.querySelectorAll<HTMLElement>('[data-photo]') ?? [])].find((x) => x.dataset.photo === rel);
+  el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
 const promptBox = ref<HTMLTextAreaElement | null>(null);
-function focusPhotoForGenerate(rel: string) {
-  if (!photos.value.some((r) => r.relativePath === rel)) return;
-  const others = (enh.value?.items ?? []).filter((i) => i.filename !== rel);
-  if (others.length && confirmDrop(others)) removeFromQueue(others.map((i) => i.filename));
-  addToQueue([rel]);
-  show.value = 'queued';
-  app.toast(`${rel.split('/').pop()} is selected — write the prompt, then Generate.`, 'info', 4500);
-  setTimeout(() => promptBox.value?.focus(), 200);
-}
-function selectNone() {
-  const items = enh.value?.items ?? [];
-  if (items.length && confirmDrop(items)) removeFromQueue(items.map((i) => i.filename));
+/**
+ * Album → Enhance with photo(s) selected in the album: clear the grid's filters, select exactly
+ * those photos (the others are unselected — non-destructively), keep the remembered tab, scroll
+ * to them. One photo that already has versions also gets its compare window; otherwise the
+ * cursor goes to the prompt ("write, Generate").
+ */
+async function arriveFromAlbum(names: string[], showVersion: string | null) {
+  const rels = resolveStudioPhotos(names, photos.value.map((r) => r.relativePath), results.value);
+  resetGridUi();
+  if (!rels.length) {
+    if (names.length) app.toast('The photo selected in the album is not one AI Enhance can work on (an AI version or a file outside the photo folder).', 'info', 5000);
+    return;
+  }
+  selectOnly(rels);
+  const one = rels.length === 1 ? rels[0] : null;
+  const label = one ? (one.split('/').pop() ?? one) : `${rels.length} photos`;
+  if (one && versionsBy.value.get(one)?.length) openCompare(one, showVersion);
+  else {
+    app.toast(`${label} ${one ? 'is' : 'are'} selected — write the prompt, then Generate.`, 'info', 4500);
+    setTimeout(() => promptBox.value?.focus(), 200);
+  }
+  void scrollToPhoto(rels[0]);
 }
 
 // ── Thumbnails (lazy: loaded when a tile scrolls into view) ─────────────────
@@ -453,17 +563,9 @@ const savedIsMcp = computed(() => providerStatus.value?.provider === 'mcp');
 const results = ref<EnhanceResultFile[]>([]);
 const folder = computed(() => project.meta?.sourceFolder ?? '');
 /** Photo relativePath → its versions (sidecar source, else the file-name stem). */
-const versionsBy = computed(() => {
-  const byStem = new Map(photos.value.map((r) => [stemOf(r.relativePath), r.relativePath]));
-  const m = new Map<string, EnhanceResultFile[]>();
-  for (const f of results.value) {
-    const src = f.source && photos.value.some((r) => r.relativePath === f.source) ? f.source : byStem.get(f.stem);
-    if (!src) continue;
-    const list = m.get(src) ?? [];
-    list.push(f); m.set(src, list);
-  }
-  return m;
-});
+const versionsBy = computed(() => versionsByPhoto(photos.value.map((r) => r.relativePath), results.value, true)); // merged: under photo 1
+/** Tile badges: has AI-generated / edited versions. */
+const kindsOf = (rel: string) => aiKindsOf(versionsBy.value.get(rel));
 const versionCount = computed(() => results.value.length);
 let resultsTimer: ReturnType<typeof setTimeout> | null = null;
 let resultsError = '';
@@ -511,9 +613,18 @@ async function attachJob() {
   try { job.value = await window.pebble.enhanceJobState(); } catch { job.value = null; }
 }
 function promptFor(rel: string): string {
-  return (itemsByName.value.get(rel)?.prompt ?? '').trim() || (enh.value?.scenePrompt ?? '').trim();
+  // An unselected photo (Regenerate in its compare window) still uses the prompt it was given.
+  return (itemsByName.value.get(rel)?.prompt ?? parkedByName.value.get(rel)?.prompt ?? '').trim() || (enh.value?.scenePrompt ?? '').trim();
 }
 const queuedReady = computed(() => (enh.value?.items ?? []).filter((i) => promptFor(i.filename)));
+/** Next to the Prompt heading: who the shared prompt is for. */
+const promptScope = computed(() => {
+  const n = queuedCount.value;
+  if (!n) return 'select photos to use it';
+  const own = (enh.value?.items ?? []).filter((i) => i.prompt?.trim()).length;
+  const uses = n - own;
+  return own ? `for ${uses} of ${n} selected · ${own} with their own` : `for the ${n} selected photo${n === 1 ? '' : 's'}`;
+});
 const generateBlocker = computed(() => {
   if (!providerStatus.value?.configured) return 'Save an Image API or MCP tool first (below).';
   if (!queuedReady.value.length) return queuedCount.value ? 'Write a prompt (or give the selected photos their own).' : 'Select the photos to generate.';
@@ -602,6 +713,7 @@ function setPhotoPrompt(rel: string, text: string) {
   const it = itemsByName.value.get(rel) ?? ensureEnhance().items.find((i) => i.filename === rel);
   if (!it) return;
   it.prompt = text;
+  it.updatedAt = new Date().toISOString();
   local.prompts.set(rel, text);
   edited();
 }
@@ -712,14 +824,15 @@ onMounted(async () => {
   offBlend = window.pebble.onBlendSaved((info) => { if (info.folder === folder.value) void loadResults(); });
   if ((route.query.from === 'editor' || route.query.from === 'pixart') && hasRealProject.value) {
     if (!(await enterStudio())) return;
-    const photo = typeof route.query.photo === 'string' ? route.query.photo : '';
-    if (!photo) return;
+    const q = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string' && !!x);
+    const names = [...q(route.query.photos), ...q(route.query.photo)];
+    const showVersion = typeof route.query.show === 'string' && route.query.show ? route.query.show : null;
     await loadResults();
-    // Album → Enhance on a photo with NO AI version yet: the compare window would be empty —
-    // select just that photo for Generate instead and put the cursor in the prompt.
-    if (route.query.from === 'editor' && !(versionsBy.value.get(photo)?.length)) { focusPhotoForGenerate(photo); return; }
-    // Otherwise (it has versions, or back from the Image Editor): its compare window.
-    openCompare(photo, typeof route.query.show === 'string' ? route.query.show : null);
+    // Album → Enhance: exactly the album's selected photo(s) are selected here (see arriveFromAlbum).
+    if (route.query.from === 'editor') { if (names.length) await arriveFromAlbum(names, showVersion); return; }
+    // Back from the Image Editor: that photo's compare window.
+    const photo = resolveStudioPhotos(names, photos.value.map((r) => r.relativePath), results.value)[0];
+    if (photo) openCompare(photo, showVersion);
     return;
   }
   await refreshSaved();
@@ -797,26 +910,47 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="flex-1 flex min-h-0">
-        <!-- Left: photo grid (checkbox = selected for Generate · click = compare) -->
+        <!-- Left: photo grid (check = selected for Generate · click = compare) -->
         <section class="flex-1 flex flex-col min-w-0">
           <div class="h-10 shrink-0 flex items-center gap-2 px-3 bg-pebble-surface border-b border-pebble-border">
-            <span class="pa-section mr-1">Photos</span>
-            <div class="w-48"><AppSegmented v-model="show" :options="[{ value: 'all', label: `All ${photos.length}` }, { value: 'queued', label: `Selected ${queuedCount}` }]" /></div>
-            <button type="button" class="pa-btn !h-7" @click="selectAll">Select all</button>
-            <button type="button" class="pa-btn !h-7" :disabled="!queuedCount" @click="selectNone">None</button>
-            <span class="flex-1 min-w-0 text-right pa-hint truncate" title="Tick = generate · click a photo to compare its versions">{{ versionCount }} AI file{{ versionCount === 1 ? '' : 's' }}</span>
+            <!-- View: tab (remembered per album) + AI filter chips -->
+            <div class="w-44 shrink-0" data-enhance-tab :data-value="show">
+              <AppSegmented v-model="show" :options="[{ value: 'all', label: `All ${photos.length}`, title: 'Every photo of the album folder' }, { value: 'queued', label: `Selected ${queuedCount}`, title: 'Only the photos selected for Generate / Merge' }]" />
+            </div>
+            <div class="flex items-center gap-0.5 rounded-md border border-pebble-border bg-pebble-bg p-0.5" role="group" aria-label="Filter by AI versions" data-enhance-filters :data-value="aiFilter">
+              <button v-for="f in AI_FILTERS" :key="f.value" type="button"
+                      class="h-6 px-1.5 rounded inline-flex items-center gap-1 text-xs font-medium transition-colors"
+                      :class="aiFilter === f.value ? 'bg-pebble-accent text-pebble-on-accent' : 'text-pebble-text-dim hover:text-pebble-text hover:bg-pebble-hover'"
+                      :aria-pressed="aiFilter === f.value" :title="`${f.label}: ${f.title}${aiFilter === f.value ? ' — click again to show every photo' : ''}`"
+                      :data-enhance-filter="f.value" @click="setAiFilter(f.value)">
+                <AppIcon :name="f.icon" :size="13" />
+                <span class="hidden xl:inline">{{ f.label }}</span>
+                <span class="tabular-nums" :class="aiFilter === f.value ? '' : 'text-pebble-text-off'" :data-count="filterCounts[f.value]">{{ filterCounts[f.value] }}</span>
+              </button>
+            </div>
+            <div class="flex-1" />
+            <div class="flex items-center gap-1">
+              <button type="button" class="pa-btn !h-7 !px-2" :disabled="!shownUnselected.length" :title="selectAllTitle" data-enhance-select-all @click="selectAll">
+                <AppIcon name="check-circle" :size="13" />Select all<span v-if="aiFilter !== 'any'" class="tabular-nums text-pebble-text-dim">{{ shownUnselected.length }}</span>
+              </button>
+              <button type="button" class="pa-btn !h-7 !px-2" :disabled="!shownSelected.length" :title="selectNoneTitle" data-enhance-select-none @click="selectNone">None</button>
+            </div>
+            <div class="w-px h-5 bg-pebble-border" />
+            <span class="hidden xl:inline pa-hint tabular-nums" title="Files in ai-generated/ and ai-edited/ · click a photo to compare its versions">{{ versionCount }} AI file{{ versionCount === 1 ? '' : 's' }}</span>
             <AppIconButton icon="folder" size="sm" label="Show the ai-generated folder" :disabled="!versionCount" @click="revealResults" />
             <AppIconButton icon="rotate-cw" size="sm" label="Rescan the result folders" @click="loadResults" />
           </div>
 
-          <div class="flex-1 overflow-auto p-3">
-            <AppEmptyState v-if="!shown.length" :icon="show === 'queued' ? 'check-circle' : 'images'"
-                           :title="show === 'queued' ? 'Nothing selected' : 'No photos in this project'"
-                           :text="show === 'queued' ? 'Switch to All and tick the photos to generate.' : 'Add photos to the folder, then reopen it here.'" />
+          <div ref="gridEl" class="flex-1 overflow-auto p-3">
+            <AppEmptyState v-if="!shown.length" :icon="emptyState.icon" :title="emptyState.title" :text="emptyState.text" data-enhance-empty>
+              <AppButton v-if="aiFilter !== 'any' && photos.length" size="sm" variant="secondary" icon="x" @click="aiFilter = 'any'">Clear the filter</AppButton>
+              <AppButton v-if="show === 'queued' && photos.length" size="sm" variant="ghost" icon="images" @click="show = 'all'">Show all photos</AppButton>
+            </AppEmptyState>
             <div v-else class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(160px, 1fr))">
               <div v-for="rec in shown" :key="rec.relativePath" :ref="(el) => tileRef(el, rec.relativePath)"
-                   class="group relative rounded-lg bg-pebble-surface border overflow-hidden transition-colors"
-                   :class="[itemsByName.has(rec.relativePath) ? 'border-pebble-accent ring-1 ring-pebble-accent' : 'border-pebble-border hover:border-pebble-border-strong',
+                   :data-photo="rec.relativePath" :data-selected="itemsByName.has(rec.relativePath) ? '' : undefined"
+                   class="group relative rounded-lg bg-pebble-surface border overflow-hidden transition-[border-color,box-shadow]"
+                   :class="[itemsByName.has(rec.relativePath) ? 'border-pebble-accent ring-2 ring-pebble-accent/60' : 'border-pebble-border hover:border-pebble-border-strong',
                             compareRel === rec.relativePath ? 'outline outline-2 outline-offset-2 outline-pebble-accent-soft' : '']">
                 <button type="button" class="relative block w-full aspect-square bg-pebble-hover cursor-zoom-in"
                         :title="`${rec.relativePath} — click to compare with its AI versions`" @click="openCompare(rec.relativePath)">
@@ -826,17 +960,26 @@ onBeforeUnmount(() => {
                         :class="tileStatus(rec.relativePath)!.cls">
                     <AppIcon v-if="tileStatus(rec.relativePath)!.spin" name="rotate-cw" :size="11" class="animate-spin" />{{ tileStatus(rec.relativePath)!.label }}
                   </span>
-                  <span v-if="itemsByName.get(rec.relativePath)?.prompt" class="absolute top-1.5 right-1.5 h-5 px-1 rounded bg-black/60 text-white grid place-items-center"
-                        :title="`Own prompt: ${itemsByName.get(rec.relativePath)!.prompt}`"><AppIcon name="pencil" :size="11" /></span>
+                  <!-- Badges: AI generated · edited · own prompt -->
+                  <span class="absolute top-1.5 right-1.5 flex items-center gap-1">
+                    <span v-if="kindsOf(rec.relativePath).generated" class="h-5 w-5 rounded bg-black/60 text-white grid place-items-center" title="Has AI-generated versions" data-badge="generated"><AppIcon name="sparkles" :size="11" /></span>
+                    <span v-if="kindsOf(rec.relativePath).edited" class="h-5 w-5 rounded bg-pebble-success/85 text-white grid place-items-center" title="Has edited versions (ai-edited)" data-badge="edited"><AppIcon name="brush" :size="11" /></span>
+                    <span v-if="itemsByName.get(rec.relativePath)?.prompt" class="h-5 w-5 rounded bg-black/60 text-white grid place-items-center"
+                          :title="`Own prompt: ${itemsByName.get(rec.relativePath)!.prompt}`" data-badge="prompt"><AppIcon name="pencil" :size="11" /></span>
+                    <span v-else-if="parkedByName.get(rec.relativePath)?.prompt" class="h-5 w-5 rounded bg-black/40 text-white/70 grid place-items-center"
+                          :title="`Own prompt (kept — used when selected again): ${parkedByName.get(rec.relativePath)!.prompt}`" data-badge="prompt-kept"><AppIcon name="pencil" :size="11" /></span>
+                  </span>
                 </button>
                 <span v-if="showMergeNumbers && mergeNo.get(rec.relativePath)" class="absolute top-1.5 left-9 h-6 min-w-6 px-1.5 rounded bg-pebble-accent text-white text-xs font-semibold grid place-items-center pointer-events-none"
                       :title="`Photo ${mergeNo.get(rec.relativePath)} for Merge (the order you ticked them)`">{{ mergeNo.get(rec.relativePath) }}</span>
-                <button type="button" class="absolute top-1.5 left-1.5 h-6 w-6 rounded grid place-items-center bg-black/55 hover:bg-black/75"
-                        :title="itemsByName.has(rec.relativePath) ? 'Selected for Generate — click to unselect' : 'Select for Generate'" @click.stop="toggle(rec)">
-                  <input type="checkbox" :checked="itemsByName.has(rec.relativePath)" tabindex="-1" class="pointer-events-none" aria-hidden="true" />
+                <button type="button" class="absolute top-1.5 left-1.5 h-6 w-6 rounded-full grid place-items-center transition-[background-color,opacity]"
+                        :class="itemsByName.has(rec.relativePath) ? 'bg-pebble-accent text-white shadow' : 'bg-black/45 text-transparent ring-1 ring-inset ring-white/80 opacity-75 group-hover:opacity-100 hover:bg-black/70 hover:text-white/70'"
+                        role="checkbox" :aria-checked="itemsByName.has(rec.relativePath)" data-enhance-tile-check
+                        :title="itemsByName.has(rec.relativePath) ? 'Selected for Generate — click to unselect (its prompt is kept)' : 'Select for Generate'" @click.stop="toggle(rec)">
+                  <AppIcon name="check" :size="14" :stroke="2.75" />
                 </button>
                 <div class="px-2 py-1.5 flex items-center gap-1 min-h-[34px]">
-                  <span class="flex-1 min-w-0 text-2xs truncate text-pebble-text-dim" :title="rec.relativePath">{{ rec.filename }}</span>
+                  <span class="flex-1 min-w-0 text-2xs truncate" :class="itemsByName.has(rec.relativePath) ? 'text-pebble-text' : 'text-pebble-text-dim'" :title="rec.relativePath">{{ rec.filename }}</span>
                   <button v-for="f in tileVersions(rec.relativePath)" :key="f.relativePath" type="button"
                           class="h-6 w-6 shrink-0 rounded overflow-hidden border bg-pebble-hover"
                           :class="f.kind === 'edit' ? 'border-pebble-success' : 'border-pebble-border'"
@@ -849,14 +992,18 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- Right: Scene · Identity · Image API · steps -->
+        <!-- Right: Prompt · Generate · Image API · agent hand-off -->
         <aside class="w-[400px] shrink-0 bg-pebble-surface border-l border-pebble-border overflow-y-auto">
-          <div class="p-4 space-y-5">
+          <div class="p-4 space-y-4">
             <!-- (1) Prompt -->
             <section class="space-y-2">
-              <div class="pa-section">Prompt</div>
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="pa-section shrink-0">Prompt</span>
+                <span class="flex-1 min-w-0 truncate pa-hint" :title="promptScope">{{ promptScope }}</span>
+                <SavedPrompts :text="enh.scenePrompt" where="enhance-shared" @pick="(t) => setSetting('scenePrompt', t)" />
+              </div>
               <textarea ref="promptBox" class="pa-input w-full min-h-[84px] resize-y" :value="enh.scenePrompt" title="For every selected photo without its own prompt — click a photo to give it its own"
-                        placeholder="e.g. a studio portrait in a navy suit, soft window light — or: repaint as a watercolour"
+                        placeholder="e.g. a studio portrait in a navy suit, soft window light — or: repaint as a watercolour" data-enhance-prompt
                         @input="setSetting('scenePrompt', ($event.target as HTMLTextAreaElement).value)" />
               <div class="flex items-center gap-3 text-xs">
                 <label class="flex items-center gap-1.5" title="How many AI versions to make of each photo">
@@ -865,18 +1012,21 @@ onBeforeUnmount(() => {
                     <option v-for="n in 4" :key="n" :value="n">{{ n }}</option>
                   </select>
                 </label>
-                <label class="flex items-center gap-1.5 cursor-pointer" title="Append the identity paragraph to every prompt (for photos of people)">
+                <label class="flex items-center gap-1.5 cursor-pointer" title="Append the identity paragraph to every prompt when it is sent (for photos of people). It is never part of the prompt you type or save.">
                   <input type="checkbox" :checked="useIdentity" @change="setSetting('useIdentity', ($event.target as HTMLInputElement).checked)" />Keep identity
                 </label>
-                <button type="button" class="ml-auto flex items-center gap-0.5 text-2xs text-pebble-text-dim hover:text-pebble-text" @click="showIdentity = !showIdentity">
+                <button type="button" class="ml-auto flex items-center gap-0.5 text-2xs text-pebble-text-dim hover:text-pebble-text" :aria-expanded="showIdentity" @click="showIdentity = !showIdentity">
                   <AppIcon :name="showIdentity ? 'chevron-down' : 'chevron-right'" :size="12" />Identity text
                 </button>
               </div>
-              <div v-if="showIdentity" class="space-y-1">
+              <div v-if="showIdentity" class="space-y-1 rounded-md border border-pebble-border bg-pebble-bg/40 p-2">
                 <textarea class="pa-input w-full min-h-[110px] resize-y text-xs leading-relaxed" :value="enh.identityText" :disabled="!useIdentity"
                           @input="setSetting('identityText', ($event.target as HTMLTextAreaElement).value)" />
-                <button type="button" class="text-2xs text-pebble-accent-soft hover:underline disabled:opacity-40 disabled:no-underline"
-                        :disabled="identityIsDefault" @click="setSetting('identityText', DEFAULT_IDENTITY_TEXT)">Reset to default</button>
+                <div class="flex items-center gap-2">
+                  <span class="pa-hint flex-1">Added after your prompt when it is sent.</span>
+                  <button type="button" class="text-2xs text-pebble-accent-soft hover:underline disabled:opacity-40 disabled:no-underline"
+                          :disabled="identityIsDefault" @click="setSetting('identityText', DEFAULT_IDENTITY_TEXT)">Reset to default</button>
+                </div>
               </div>
             </section>
 
@@ -991,7 +1141,7 @@ onBeforeUnmount(() => {
     <!-- Compare window (floating) + its minimized chip -->
     <EnhanceCompare v-if="comparePhoto && !compareMin" :key="comparePhoto.relativePath" :photo="comparePhoto"
                     :versions="versionsBy.get(comparePhoto.relativePath) ?? []" :initial="compareInitial"
-                    :prompt="itemsByName.get(comparePhoto.relativePath)?.prompt ?? ''" :shared-prompt="enh?.scenePrompt ?? ''"
+                    :prompt="itemsByName.get(comparePhoto.relativePath)?.prompt ?? parkedByName.get(comparePhoto.relativePath)?.prompt ?? ''" :shared-prompt="enh?.scenePrompt ?? ''"
                     :busy="compareBusy" :job-running="jobActive"
                     @close="closeCompare" @minimize="compareMin = true"
                     @set-prompt="(t) => setPhotoPrompt(comparePhoto!.relativePath, t)"

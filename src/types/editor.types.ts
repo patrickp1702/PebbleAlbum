@@ -44,4 +44,6 @@ export interface Toast {
   kind: ToastKind;
   message: string;
   timeout?: number;
+  /** Optional one-click action shown in the toast (e.g. Undo); clicking it also dismisses the toast. */
+  action?: { label: string; run: () => void };
 }

@@ -26,6 +26,8 @@ const tone: Record<string, { icon: IconName; cls: string }> = {
            class="bg-pebble-surface-2 border border-pebble-border-strong/50 rounded-lg shadow-pop pl-3 pr-1.5 py-2.5 text-sm flex items-start gap-2.5">
         <AppIcon :name="(tone[t.kind] ?? tone.info).icon" :size="17" :class="['mt-px', (tone[t.kind] ?? tone.info).cls]" />
         <span class="flex-1 min-w-0 break-words text-pebble-text">{{ t.message }}</span>
+        <button v-if="t.action" type="button" class="shrink-0 -my-0.5 px-2 h-6 rounded text-xs font-semibold text-pebble-accent-soft hover:bg-pebble-hover" data-toast-action
+                @click="t.action.run(); app.dismissToast(t.id)">{{ t.action.label }}</button>
         <button type="button" class="pa-iconbtn !h-6 !w-6 -mt-0.5" aria-label="Dismiss" @click="app.dismissToast(t.id)">
           <AppIcon name="x" :size="13" />
         </button>

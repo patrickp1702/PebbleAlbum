@@ -28,10 +28,12 @@ export const useAppStore = defineStore('app', () => {
     try { appVersion.value = await window.pebble.getAppVersion(); } catch { /* dev */ }
   }
 
-  function toast(message: string, kind: ToastKind = 'info', timeout = 3000): void {
-    const t: Toast = { id: uuid(), kind, message, timeout };
+  /** Show a toast; returns its id (for dismissToast). */
+  function toast(message: string, kind: ToastKind = 'info', timeout = 3000, action?: Toast['action']): string {
+    const t: Toast = { id: uuid(), kind, message, timeout, ...(action ? { action } : {}) };
     toasts.value.push(t);
     if (timeout) setTimeout(() => dismissToast(t.id), timeout);
+    return t.id;
   }
 
   function dismissToast(id: string): void {

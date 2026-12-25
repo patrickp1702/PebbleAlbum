@@ -16,6 +16,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import SavedPrompts from '@/components/enhance/SavedPrompts.vue';
 import PanelResizeHandle from '@/components/editor/PanelResizeHandle.vue';
 import AgentEntryRow from '@/components/agent/AgentEntryRow.vue';
 import { buildRows } from '@/components/agent/agentRows';
@@ -185,6 +186,7 @@ async function clearNow() { confirmClear.value = false; await agent.clearHistory
                     class="pa-input flex-1 min-w-0 resize-none overflow-hidden leading-snug max-h-40 !py-1.5"
                     :placeholder="lastAskId ? 'Answer the question…' : 'Ask the agent…'" title="Enter sends · Shift+Enter adds a line"
                     :disabled="!hasAlbum" @keydown="onKey" />
+          <SavedPrompts v-if="hasAlbum" class="mb-0.5" :text="text" where="agent-chat" placement="top" @pick="quick" />
           <AppButton v-if="agent.running" variant="secondary" size="md" icon="stop" :disabled="agent.runState === 'stopping'" title="Stop the agent after the current step" @click="agent.stop()">Stop</AppButton>
           <AppButton v-else size="md" icon="send" :disabled="!text.trim() || agent.sending || !hasAlbum || sendBlocked"
                      :title="agent.unavailableReason && project.savePath ? agent.unavailableReason : agent.busyAlbum ? `The AI agent is busy on ${agent.busyAlbum}` : 'Send (Enter)'" @click="send">Send</AppButton>

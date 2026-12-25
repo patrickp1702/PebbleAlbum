@@ -78,6 +78,23 @@ export function ensureEnhance(proj) {
 }
 
 
+/** = hasWork() / takeParked() in src/engine/enhanceQueue.ts. `enhance.parked` holds the items of photos
+ *  unselected in the studio (own prompt, attempt history); selecting the photo again restores it. */
+function hasWork(it) { return !!it && (!!String(it.prompt || '').trim() || (Array.isArray(it.attempts) && it.attempts.length > 0) || !!it.resultPath); }
+export function takeParked(e, filename) {
+  const i = Array.isArray(e.parked) ? e.parked.findIndex((x) => x && x.filename === filename) : -1;
+  if (i < 0) return null;
+  const [it] = e.parked.splice(i, 1);
+  if (!e.parked.length) delete e.parked;
+  if (!Array.isArray(it.attempts)) it.attempts = [];
+  if (!it.status) it.status = 'pending';
+  return it;
+}
+function park(e, it) {
+  if (!hasWork(it)) return;
+  e.parked = [...(Array.isArray(e.parked) ? e.parked : []).filter((x) => x && x.filename !== it.filename), it];
+}
+
 /** Resolve + create an output folder strictly inside <sourceFolder>/ai-generated|ai-edited/. */
 /** Output roots (ENHANCED_DIR = legacy: earlier attempts may still live there). */
 const OUT_ROOTS = [GEN_DIR, EDIT_DIR, ENHANCED_DIR];
@@ -247,13 +264,14 @@ export function registerEnhanceTools(ctx) {
         const rel = rec.relativePath || rec.filename;
         ctx.safeImagePath(proj, rel);
         if (e.items.some((i) => i.filename === rel)) { already.push(rel); continue; }
-        e.items.push({ filename: rel, status: 'pending', attempts: [], updatedAt: nowIso() });
+        e.items.push(takeParked(e, rel) ?? { filename: rel, status: 'pending', attempts: [], updatedAt: nowIso() });
         added.push(rel);
       }
       for (const f of toList(remove)) {
         const it = findItem(proj, f);
         if (!it) { missing.push(f); continue; }
         e.items = e.items.filter((i) => i !== it); removed.push(it.filename);
+        park(e, it); // its prompt / attempts come back if it is queued again
       }
       return [txt({ added, alreadyQueued: already, removed, notQueued: missing, queued: e.items.length })];
     }));
@@ -332,7 +350,7 @@ export function registerEnhanceTools(ctx) {
       const fresh = await loadProject(project);
       ensureEnhance(fresh.proj);
       let it = findItem(fresh.proj, item.filename);
-      if (!it) { it = { filename: item.filename, status: 'pending', attempts: [], updatedAt: nowIso() }; fresh.proj.enhance.items.push(it); }
+      if (!it) { it = takeParked(fresh.proj.enhance, item.filename) ?? { filename: item.filename, status: 'pending', attempts: [], updatedAt: nowIso() }; fresh.proj.enhance.items.push(it); }
       const attempt = {
         n, path: relOut, prompt: fullPrompt, provider: cfg.provider, model: gen.model || cfg.model, createdAt: nowIso(),
         width: meta.width || 0, height: meta.height || 0, verdict: 'pending', metrics,

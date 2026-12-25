@@ -19,6 +19,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import AppIconButton from '@/components/ui/AppIconButton.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppSegmented from '@/components/ui/AppSegmented.vue';
+import SavedPrompts from '@/components/enhance/SavedPrompts.vue';
 
 const props = defineProps<{
   photo: ImageRecord;
@@ -133,6 +134,8 @@ const promptOpen = ref(false);
 const promptDraft = ref(props.prompt);
 watch(() => props.prompt, (p) => { if (!promptOpen.value) promptDraft.value = p; });
 function commitPrompt() { if (promptDraft.value.trim() !== props.prompt.trim()) emit('set-prompt', promptDraft.value.trim()); }
+/** A saved prompt picked (or its Undo): it becomes this photo's own prompt at once. */
+function usePrompt(t: string) { promptDraft.value = t; commitPrompt(); }
 const variations = ref(1);
 const labelOf = (v: EnhanceResultFile) => `${v.merged?.length ? 'Merged ' : ''}${v.kind === 'ai' ? 'AI' : 'Edit'} ${String(v.n).padStart(2, '0')}`;
 const aiCount = computed(() => props.versions.filter((v) => v.kind === 'ai').length);
@@ -243,9 +246,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <AppIconButton icon="trash" size="sm" label="Move this version to the Trash" :disabled="!current" @click="current && emit('trash', current)" />
         </div>
         <div v-if="promptOpen" class="px-3 pb-3 space-y-1">
-          <textarea v-model="promptDraft" class="pa-input w-full min-h-[64px] resize-y text-xs" :placeholder="sharedPrompt ? `Shared prompt: ${sharedPrompt}` : 'Describe what this photo should become'"
+          <textarea v-model="promptDraft" data-compare-prompt class="pa-input w-full min-h-[64px] resize-y text-xs" :placeholder="sharedPrompt ? `Shared prompt: ${sharedPrompt}` : 'Describe what this photo should become'"
                     @blur="commitPrompt" />
           <div class="flex items-center gap-2">
+            <SavedPrompts :text="promptDraft" where="enhance-photo" align="left" placement="top" @pick="usePrompt" />
             <span class="pa-hint flex-1">{{ promptDraft.trim() ? 'This photo uses its own prompt.' : 'Empty = the shared prompt from the side panel.' }}</span>
             <button v-if="current?.prompt" type="button" class="text-2xs text-pebble-accent-soft hover:underline" @click="promptDraft = current!.prompt!; commitPrompt()">Use {{ labelOf(current!) }}'s prompt</button>
             <button v-if="promptDraft" type="button" class="text-2xs text-pebble-text-dim hover:text-pebble-text" @click="promptDraft = ''; commitPrompt()">Clear</button>

@@ -561,23 +561,34 @@ function onKey(e: KeyboardEvent) {
 }
 
 /**
- * Top-bar Enhance: with a photo selected, AI Enhance opens on THAT photo (its compare
- * window — generate / regenerate, then Blend Studio); with nothing selected, the studio.
+ * Top-bar Enhance: the photo(s) selected in the album (one, or a multi-selection) open in AI
+ * Enhance as exactly the selected photos there (one with versions also gets its compare window);
+ * with nothing selected, the studio as it was.
  */
-const selectedPhoto = computed(() => (editor.selectedObjectId ? project.findImage(editor.selectedObjectId)?.image ?? null : null));
-const enhanceTitle = computed(() => (selectedPhoto.value
-  ? `AI Enhance this photo (${selectedPhoto.value.filename.split('/').pop()}) — new versions, compare, then Blend Studio for the real faces`
-  : 'AI Enhance — re-imagine scene and wardrobe with your agent, keeping the real faces (select a photo first to open it directly)'));
+const selectedPhotos = computed(() => {
+  const ids = [...new Set([editor.selectedObjectId, ...editor.selectedIds].filter((x): x is string => !!x))];
+  return ids.map((id) => project.findImage(id)?.image ?? null).filter((pi): pi is NonNullable<typeof pi> => !!pi);
+});
+const selectedPhoto = computed(() => selectedPhotos.value[0] ?? null);
+const enhanceTitle = computed(() => (selectedPhotos.value.length > 1
+  ? `AI Enhance these ${selectedPhotos.value.length} photos — they open selected, ready for a prompt`
+  : selectedPhoto.value
+    ? `AI Enhance this photo (${selectedPhoto.value.filename.split('/').pop()}) — new versions, compare, then Blend Studio for the real faces`
+    : 'AI Enhance — re-imagine scene and wardrobe with your agent, keeping the real faces (select photos first to open them directly)'));
+/** A placed photo → the file AI Enhance knows it by: a merged picture (merged-…) is a version of its photo 1. */
+function enhanceName(pi: { filename: string }): string {
+  if (!isMergedFile(pi.filename)) return pi.filename;
+  const f = project.aiResults.find((r) => r.relativePath === pi.filename);
+  return f?.merged?.[0] ?? f?.source ?? pi.filename; // unknown: AI Enhance resolves it from its own scan
+}
 function openEnhance() {
-  const pi = selectedPhoto.value;
-  // A merged picture (merged-…): in AI Enhance it is a version of its photo 1 → that photo's
-  // compare window, showing this picture (Blend Studio from there).
-  if (pi && isMergedFile(pi.filename)) {
-    const f = project.aiResults.find((r) => r.relativePath === pi.filename);
-    const photo1 = f?.merged?.[0] ?? f?.source;
-    if (photo1) { void router.push({ path: '/enhance', query: { from: 'editor', photo: photo1, show: pi.filename } }); return; }
-  }
-  void router.push({ path: '/enhance', query: pi ? { from: 'editor', photo: pi.filename, show: pi.version ?? '' } : { from: 'editor' } });
+  const list = selectedPhotos.value;
+  if (!list.length) { void router.push({ path: '/enhance', query: { from: 'editor' } }); return; }
+  const names = [...new Set(list.map(enhanceName))];
+  if (names.length > 1) { void router.push({ path: '/enhance', query: { from: 'editor', photos: names } }); return; }
+  const pi = list[0];
+  // One photo: its compare window opens on the version the album shows (a merged picture: itself).
+  void router.push({ path: '/enhance', query: { from: 'editor', photos: names, show: isMergedFile(pi.filename) ? pi.filename : (pi.version ?? '') } });
 }
 
 /** AI Enhance versions: show each photo's chosen version in place (rescanned when the

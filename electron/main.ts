@@ -21,6 +21,7 @@ import { registerYouTubeAudioIpc } from './ipc/youtubeAudio.ipc';
 import { registerFolderDupIpc } from './ipc/folderdup.ipc';
 import { registerEnhanceIpc } from './ipc/enhance.ipc';
 import { registerEnhanceJobIpc } from './ipc/enhanceJobs';
+import { registerPromptsIpc } from './ipc/prompts.ipc';
 import { registerBlendIpc } from './ipc/blend.ipc';
 import { registerSvgStudioIpc } from './ipc/svgStudio.ipc';
 import { registerAgentIpc } from './ipc/agent.ipc';
@@ -172,6 +173,7 @@ app.whenReady().then(() => {
   registerFolderDupIpc();
   registerEnhanceIpc();
   registerEnhanceJobIpc();
+  registerPromptsIpc();
   registerBlendIpc();
   registerSvgStudioIpc();
   registerAgentIpc();

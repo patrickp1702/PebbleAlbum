@@ -168,3 +168,60 @@ export function syncAiVersions(p: PebbleProject, results: readonly EnhanceResult
   changed += before - p.imageRegistry.length;
   return changed;
 }
+
+// ── AI Enhance grid filters ──────────────────────────────────────────────────
+/** The studio grid's AI filter: every photo, or only those with / without AI versions. */
+export type AiFilter = 'any' | 'generated' | 'edited' | 'none';
+
+/** What a photo has: AI-generated versions (`ai-generated/`, merged pictures under their photo 1)
+ *  and/or individually edited ones (`ai-edited/`, Image Editor / Blend Studio / agent composites).
+ *  A photo can be both. */
+export function aiKindsOf(list: readonly Pick<EnhanceResultFile, 'kind'>[] | undefined): { generated: boolean; edited: boolean } {
+  let generated = false; let edited = false;
+  for (const f of list ?? []) { if (f.kind === 'edit') edited = true; else generated = true; }
+  return { generated, edited };
+}
+
+/** Does a photo (its versions) pass the filter? 'none' = no AI version of either kind. */
+export function matchesAiFilter(list: readonly Pick<EnhanceResultFile, 'kind'>[] | undefined, filter: AiFilter): boolean {
+  if (filter === 'any') return true;
+  const k = aiKindsOf(list);
+  if (filter === 'generated') return k.generated;
+  if (filter === 'edited') return k.edited;
+  return !k.generated && !k.edited;
+}
+
+/** How many of `rels` each filter shows (the counts on the filter chips). */
+export function countAiFilters(rels: readonly string[], by: ReadonlyMap<string, readonly Pick<EnhanceResultFile, 'kind'>[]>): Record<AiFilter, number> {
+  const c: Record<AiFilter, number> = { any: rels.length, generated: 0, edited: 0, none: 0 };
+  for (const r of rels) {
+    const k = aiKindsOf(by.get(r));
+    if (k.generated) c.generated += 1;
+    if (k.edited) c.edited += 1;
+    if (!k.generated && !k.edited) c.none += 1;
+  }
+  return c;
+}
+
+/**
+ * Album → AI Enhance: the album's selected file names → the studio's photos. A merged picture
+ * (`merged-…`) or a version file stands for its ORIGINAL photo (merged: photo 1). Unknown names
+ * are dropped; order kept, duplicates removed.
+ */
+export function resolveStudioPhotos(names: readonly string[], originals: readonly string[], results: readonly EnhanceResultFile[]): string[] {
+  const known = new Set(originals);
+  const byRel = new Map(results.map((f) => [f.relativePath, f]));
+  const byStem = new Map<string, string>();
+  for (const rel of originals) if (!byStem.has(stemOf(rel))) byStem.set(stemOf(rel), rel);
+  const out: string[] = [];
+  for (const n of names) {
+    let rel: string | undefined = known.has(n) ? n : undefined;
+    if (!rel) {
+      const f = byRel.get(n);
+      const cand = f ? (f.merged?.[0] ?? f.source) : undefined;
+      rel = cand && known.has(cand) ? cand : f ? byStem.get(f.stem) : undefined;
+    }
+    if (rel && !out.includes(rel)) out.push(rel);
+  }
+  return out;
+}

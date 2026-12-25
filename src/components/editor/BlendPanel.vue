@@ -30,6 +30,7 @@ import { defaultEffects } from '@/engine/collageComposer';
 import AppSlider from '@/components/ui/AppSlider.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import SavedPrompts from '@/components/enhance/SavedPrompts.vue';
 import type { AlbumPage, ImageBlendMode, ImageRecord, PageImage } from '@shared/pebble.types';
 
 /** 'look' = blend mode / opacity (Style tab, every editor); 'tools' = faces, paint, AI edit (photo editors). */
@@ -567,8 +568,11 @@ async function aiEdit() {
     </section>
 
     <section class="space-y-2">
-      <div class="pa-section">AI edit</div>
-      <textarea v-model="aiPrompt" class="pa-input w-full min-h-[60px] resize-y text-xs" placeholder="e.g. make the sky a dramatic sunset" />
+      <div class="flex items-center justify-between gap-2">
+        <span class="pa-section">AI edit</span>
+        <SavedPrompts :text="aiPrompt" where="blend-ai-edit" @pick="(t) => (aiPrompt = t)" />
+      </div>
+      <textarea v-model="aiPrompt" data-blend-ai-prompt class="pa-input w-full min-h-[60px] resize-y text-xs" placeholder="e.g. make the sky a dramatic sunset" />
       <AppButton class="w-full" variant="secondary" icon="sparkles" :disabled="aiBusy || !aiPrompt.trim()"
                  title="Uses the Image API / MCP tool saved in AI Enhance; the result lands on top as a new layer" @click="aiEdit">{{ aiBusy ? 'Editing… (up to a minute)' : 'AI edit → new layer' }}</AppButton>
     </section>
