@@ -9,9 +9,14 @@
  *     THE USER:" when the last run ended with a question);
  *   • after each batch of tool calls, a "TOOL RESULTS (round N)" message (text, with
  *     images attached by the transport), ending with the reply-format reminder.
- * The model answers with ONE JSON object (AgentReply in src/types/agent.types.ts).
- * `parseAgentReply` digs it out of whatever came back (Gemini through TabBridge returns
- * a ```json block as `JSON\n{…}`: the fence label leaks in, the backticks do not).
+ * The model answers with ONE JSON object (AgentReply in src/types/agent.types.ts), in a
+ * ```text code block — NOT ```json: since ~Dec 19 2026 the Gemini web app shows a json
+ * block as a collapsible "Tree | Code" viewer, and the text TabBridge reads from the page is
+ * that tree: unquoted keys, no closing braces, nested objects collapsed to "{ … }\n1 key".
+ * The arguments are simply not there. A ```text block comes back intact as
+ * `Plaintext\n{…}` (the fence label leaks in, the backticks do not).
+ * `parseAgentReply` digs the object out of whatever came back; a tree is recognised and
+ * answered with a specific correction (or, when it is flat — done / ask — read as is).
  *
  * Pure functions only (no IO) so they are unit-tested in protocol.test.mjs.
  */
@@ -19,12 +24,14 @@
 /**
  * Version of the FIRST message (rules + tool catalogue). A chat started with another one knows
  * other tools and rules, so the runner starts a new chat. Raise it when either changes.
- * 2 = AI pictures (enhance_photo / enhance_decide) + root skill; 1 / absent = before that.
+ * 3 = replies in a ```text block (Gemini's json viewer loses the arguments); 2 = AI pictures
+ * (enhance_photo / enhance_decide) + root skill; 1 / absent = before that.
+ * (3 also drops the old chats on purpose: their many ```json replies pull Gemini back to json.)
  */
 // Video pages (app add-on) did NOT raise it: the tools are the same (they refuse a video page with
 // a clear error) and every message names the album's video pages (videoPagesLine) — so existing
 // chats, e.g. on photo-only albums, are not reset by that add-on.
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /**
  * Tools the agent never gets: other albums, the whole disk, and the low-level AI Enhance
@@ -143,9 +150,16 @@ export function describeTools(tools, names) {
 
 // ── Messages ────────────────────────────────────────────────────────────────
 
+/**
+ * The code block the reply goes in. `text`, never `json`: the chat app renders a json block as a
+ * collapsed tree and the page text then lacks the arguments (see the header).
+ */
+export const REPLY_FENCE = '```text';
+const FENCE_RULE = `in a ${REPLY_FENCE} code block (the label must be text, NOT json: a json block is shown as a collapsed tree and Pebble cannot read it)`;
+
 /** Reminder appended to every results / correction message. */
 export function replySuffix(maxCalls) {
-  return `Reply with exactly ONE JSON object in a \`\`\`json code block and nothing else: {"calls":[{"id":"c1","tool":"…","args":{…}}],"note":"…"} (at most ${maxCalls} calls), {"done":true,"summary":"…"} or {"ask":"…"}.`;
+  return `Reply with exactly ONE JSON object ${FENCE_RULE} and nothing else: {"calls":[{"id":"c1","tool":"…","args":{…}}],"note":"…"} (at most ${maxCalls} calls), {"done":true,"summary":"…"} or {"ask":"…"}.`;
 }
 
 /** 0-based index → "page N (index N-1)" as the user sees it in the app. */
@@ -185,7 +199,7 @@ export function buildFirstMessage({ album, catalogue, text, maxCalls, isAnswer =
   return [
     'You are the Pebble album agent. You edit ONE photo album in PebbleAlbum (a desktop photo-album app) for the user, by calling the app\'s tools. You cannot call tools yourself: you write the calls as JSON, the app runs them and sends you the results in this chat.',
     '',
-    'OUTPUT RULE: reply with exactly ONE JSON object in a ```json code block, and nothing else (no prose before or after). It has one of three shapes:',
+    `OUTPUT RULE: reply with exactly ONE JSON object ${FENCE_RULE}, and nothing else (no prose before or after). Plain JSON with quoted keys, as below. It has one of three shapes:`,
     '1. Tool calls: {"calls":[{"id":"c1","tool":"tool_name","args":{…}}],"note":"one short line for the user about what you are doing"}',
     '2. Finished:   {"done":true,"summary":"what you changed, in a few sentences for the user"}',
     '3. Question:   {"ask":"a question for the user"} (only when you really cannot go on without an answer)',
@@ -225,7 +239,7 @@ const INTERRUPTED = { stopped: 'stopped by the user', limit: 'the round limit wa
 export function buildFollowUpMessage({ album, text, maxCalls, isAnswer = false, interrupted = '', undone = false }) {
   const page = Number.isInteger(album.activePage) ? `, the user is looking at ${pageForUser(album.activePage)}` : '';
   const lines = [
-    `(Pebble album agent — album "${album.name}", ${album.pageCount} pages${page}. Same protocol as before: reply with one JSON object in a \`\`\`json code block — calls (max ${maxCalls}), done or ask.)`,
+    `(Pebble album agent — album "${album.name}", ${album.pageCount} pages${page}. Same protocol as before: reply with one JSON object in a ${REPLY_FENCE} code block, never \`\`\`json — calls (max ${maxCalls}), done or ask.)`,
     `(${PAGE_RULE})`,
     '(If this is a different kind of task, check pebble_guide for the skill to read.)',
     ...(videoPagesLine(album) ? [`(${videoPagesLine(album)})`] : []), // video pages may have been added since the chat began
@@ -321,6 +335,78 @@ export function extractReplyObject(text) {
   return null;
 }
 
+// ── The chat app's JSON tree viewer ───────────────────────────────────────
+// What TabBridge reads from Gemini's page when the reply was a ```json block (Dec 2026), e.g.
+//   JSON\n{\ncalls:\n[\n0:\n{\nid:\n"c1"\ntool:\n"read_skill"\nargs:\n{ … }\n1 key\n1:\n…\nnote:\n"…"
+// One token per line, keys unquoted, no closing brackets, nested objects folded to "{ … }" + "N keys".
+
+const TREE_KEY = /^([A-Za-z_][\w-]*):$/;
+const REPLY_KEYS = new Set(['calls', 'done', 'ask']);
+
+/** Lines of `text` (trimmed, non-breaking spaces as spaces) and the index of the tree's opening `{`, or -1. */
+function treeStart(text) {
+  const lines = String(text || '').replace(/\u00a0/g, ' ').split(/\r?\n/).map((l) => l.trim());
+  // Trailing blank lines, and a fold footer ("2 keys") after the last value, are not part of the tree.
+  while (lines.length && (lines[lines.length - 1] === '' || /^\d+ (keys?|items?)$/.test(lines[lines.length - 1]))) lines.pop();
+  for (let i = 0; i + 1 < lines.length; i += 1) {
+    const k = TREE_KEY.exec(lines[i + 1]);
+    if (lines[i] === '{' && k && (REPLY_KEYS.has(k[1]) || k[1] === 'note' || k[1] === 'summary')) {
+      // The reply keys must be keys of THIS object (on their own line), not words in a string.
+      if (lines.slice(i + 1).some((l) => REPLY_KEYS.has(TREE_KEY.exec(l)?.[1]))) return { lines, start: i };
+    }
+  }
+  return { lines, start: -1 };
+}
+
+/** True when `text` is the json tree viewer's text, not JSON (see above). */
+export function looksLikeJsonTree(text) {
+  return treeStart(text).start >= 0;
+}
+
+/**
+ * A FLAT tree (every value a string / number / bool / null, as in {"done":…} or {"ask":…}) read
+ * back into its object; null for anything nested (calls): those trees have lost their arguments.
+ */
+export function fromFlatTree(text) {
+  const { lines, start } = treeStart(text);
+  if (start < 0) return null;
+  const o = {};
+  let i = start + 1;
+  while (i < lines.length) {
+    if (lines[i] === '}') break;
+    const k = TREE_KEY.exec(lines[i]);
+    if (!k || i + 1 >= lines.length) return null;
+    let v;
+    let end = i + 1;
+    // A string may run over several lines: join until it parses (at most 200 lines).
+    for (; end < lines.length && end < i + 201; end += 1) {
+      const cand = lines.slice(i + 1, end + 1).join('\\n');
+      const smart = /^[“”]/.test(cand); // smart quotes only when the string itself opens with one
+      try { v = JSON.parse(smart ? straighten(cand) : cand); break; } catch { /* next line */ }
+      if (!cand.startsWith('"') && !smart) return null; // not a string: no joining
+    }
+    if (v === undefined || (v !== null && typeof v === 'object')) return null; // nested (or "{ … }"): lossy
+    o[k[1]] = v;
+    i = end + 1;
+  }
+  return isReplyShape(o) && !('calls' in o) ? o : null;
+}
+
+/** The correction for a tree reply (the model must change the code block, not the JSON). */
+export const TREE_PROBLEM = 'it reached Pebble as a collapsed JSON tree (the chat shows a ```json block as a tree viewer, which hides the arguments), so its tool calls could not be read. Put the JSON in a ```text code block instead — never ```json.';
+
+/**
+ * A model reply cut down for the chat panel / history (diagnosing a format failure): the start and
+ * the end, with what was left out counted. Text only; a model reply holds no secrets of Pebble's.
+ */
+export function replyExcerpt(text, max = 4000) {
+  const s = String(text ?? '');
+  if (s.length <= max) return s;
+  const tail = Math.min(400, Math.floor(max / 4));
+  const head = max - tail;
+  return `${s.slice(0, head)}\n…[${s.length - head - tail} more characters]…\n${s.slice(-tail)}`;
+}
+
 /**
  * Parse + validate a model reply.
  * → { ok:true, reply } with reply = {calls:[{id,tool,args}],note?} | {done:true,summary} | {ask}
@@ -329,8 +415,11 @@ export function extractReplyObject(text) {
  * which get a per-call error instead of rejecting the whole reply).
  */
 export function parseAgentReply(text, { maxCalls = 12, knownTools } = {}) {
-  const o = extractReplyObject(text);
-  if (!o) return { ok: false, problem: String(text || '').trim() ? 'it did not contain a JSON object with "calls", "done" or "ask".' : 'it was empty.' };
+  const o = extractReplyObject(text) || fromFlatTree(text);
+  if (!o) {
+    if (looksLikeJsonTree(text)) return { ok: false, problem: TREE_PROBLEM, tree: true };
+    return { ok: false, problem: String(text || '').trim() ? 'it did not contain a JSON object with "calls", "done" or "ask".' : 'it was empty.' };
+  }
   // Calls win over done/ask when a confused reply has both: run them, the model finishes next round.
   const hasCalls = Array.isArray(o.calls) && o.calls.length > 0;
   if (!hasCalls && (o.done === true || o.done === 'true')) return { ok: true, reply: { done: true, summary: String(o.summary ?? o.note ?? '').trim() || 'Done.' } };

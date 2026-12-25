@@ -4,10 +4,11 @@
  *   user    right-aligned bubble          note   small muted line
  *   tool    ONE compact line per call (✓/✗ tool · what), click to expand args + result
  *   done    highlighted summary           ask    highlighted, "your next message answers"
- *   error   red                           info   centred, muted
+ *   error   red; after unusable replies, "What Pebble received" (excerpt) + Copy raw reply
+ *                                         info   centred, muted
  * Image results show as small thumbnails; clicking one asks the panel to preview it.
  */
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import type { AgentRow } from '@/components/agent/agentRows';
 
@@ -25,6 +26,19 @@ const argsText = computed(() => {
 });
 const images = computed(() => (props.row.type === 'tool' ? props.row.result?.images ?? [] : props.row.entry.images ?? []));
 const ok = computed(() => (props.row.type === 'tool' ? props.row.result?.ok : undefined));
+/** Error after unusable model replies: the raw text Pebble got (to diagnose a format failure). */
+const raw = computed(() => (props.row.type === 'entry' && props.row.entry.kind === 'error' ? props.row.entry.raw ?? '' : ''));
+const rawShort = computed(() => (raw.value.length > 600 ? `${raw.value.slice(0, 600)}…` : raw.value));
+const rawOpen = ref(false);
+const copied = ref(false);
+async function copyRaw() {
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(raw.value);
+    else throw new Error('no clipboard');
+    copied.value = true;
+    setTimeout(() => { copied.value = false; }, 1800);
+  } catch { rawOpen.value = true; /* the full text is selectable below */ }
+}
 const time = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '');
 </script>
 
@@ -81,8 +95,21 @@ const time = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString(undefined
   </div>
 
   <!-- Error -->
-  <div v-else-if="row.entry.kind === 'error'" class="flex items-start gap-1.5 rounded-md bg-pebble-danger/10 border border-pebble-danger/30 px-2 py-1.5 text-xs text-pebble-danger select-text">
-    <AppIcon name="alert" :size="13" class="mt-px shrink-0" /><span class="break-words min-w-0 whitespace-pre-wrap">{{ row.entry.text }}</span>
+  <div v-else-if="row.entry.kind === 'error'" class="rounded-md bg-pebble-danger/10 border border-pebble-danger/30 px-2 py-1.5 text-xs text-pebble-danger select-text">
+    <div class="flex items-start gap-1.5">
+      <AppIcon name="alert" :size="13" class="mt-px shrink-0" /><span class="break-words min-w-0 whitespace-pre-wrap">{{ row.entry.text }}</span>
+    </div>
+    <div v-if="raw" class="mt-1.5 pl-5">
+      <div class="flex items-center gap-2 text-2xs">
+        <button type="button" :aria-expanded="rawOpen" class="flex items-center gap-1 text-pebble-text-dim hover:text-pebble-text" @click="rawOpen = !rawOpen">
+          <AppIcon name="chevron-right" :size="11" :class="['transition-transform', rawOpen ? 'rotate-90' : '']" />What Pebble received
+        </button>
+        <button type="button" class="ml-auto flex items-center gap-1 text-pebble-text-dim hover:text-pebble-text" title="Copy the model's last reply exactly as Pebble got it" @click="copyRaw">
+          <AppIcon :name="copied ? 'check' : 'copy'" :size="11" />{{ copied ? 'Copied' : 'Copy raw reply' }}
+        </button>
+      </div>
+      <pre class="mt-1 max-h-48 overflow-auto rounded border border-pebble-border bg-pebble-bg p-1.5 font-mono text-2xs leading-snug text-pebble-text-dim whitespace-pre-wrap break-words">{{ rawOpen ? raw : rawShort }}</pre>
+    </div>
   </div>
 
   <!-- Info -->

@@ -12,6 +12,7 @@ export function typeOf(p: unknown): string;
 export function toolSignature(tool: McpToolInfo): string;
 export function compactCatalogue(tools: McpToolInfo[], hide?: string[]): string;
 export function describeTools(tools: McpToolInfo[], names: unknown): { ok: boolean; text: string };
+export const REPLY_FENCE: string;
 export function replySuffix(maxCalls: number): string;
 export function buildFirstMessage(o: { album: AgentAlbumContext; catalogue: string; text: string; maxCalls: number; isAnswer?: boolean; maxPictures?: number }): string;
 export const PROTOCOL_VERSION: number;
@@ -21,8 +22,12 @@ export function buildResultsMessage(round: number, results: AgentCallResult[], o
 export function buildCorrectionMessage(problem: string, maxCalls: number): string;
 export function jsonCandidates(text: string): string[];
 export function extractReplyObject(text: string): Record<string, unknown> | null;
+export function looksLikeJsonTree(text: string): boolean;
+export function fromFlatTree(text: string): Record<string, unknown> | null;
+export const TREE_PROBLEM: string;
+export function replyExcerpt(text: string, max?: number): string;
 export function parseAgentReply(text: string, o?: { maxCalls?: number; knownTools?: Set<string> }):
   | { ok: true; reply: AgentReply & { calls?: Array<AgentToolCall & { args: Record<string, unknown> }> } }
-  | { ok: false; problem: string };
+  | { ok: false; problem: string; tree?: boolean };
 export function forceProjectArg(tool: McpToolInfo | undefined, args: Record<string, unknown> | undefined, projectPath: string): Record<string, unknown>;
 export function summariseArgs(tool: string, args: Record<string, unknown> | undefined, max?: number): string;

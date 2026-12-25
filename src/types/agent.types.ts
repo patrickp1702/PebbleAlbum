@@ -103,6 +103,9 @@ export interface AgentEntry {
   ok?: boolean;
   images?: string[];        // data URLs, ≤ ~320px wide, for the panel only
   round?: number;
+  /** 'error' after unusable replies: what the model actually sent (excerpt, about 8000 chars) — shown
+   *  under the error with a "Copy raw reply" button, so a format failure can be diagnosed. */
+  raw?: string;
 }
 
 export type AgentRunState = 'idle' | 'thinking' | 'running_tool' | 'stopping';
@@ -132,6 +135,8 @@ export interface AgentHistory {
   undoAvailable?: boolean;
   /** When the last run ended (ISO), for the "Undo last AI run" tooltip. */
   lastRunAt?: string;
+  /** The last (≤ 3) replies Pebble could not use: when, why, and an excerpt of the raw text. */
+  badReplies?: { at: string; round: number; problem: string; length: number; text: string }[];
 }
 
 export interface AgentTestResult { ok: boolean; message: string; elapsedMs?: number; chatUrl?: string }

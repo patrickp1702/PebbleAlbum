@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   extractReplyObject, parseAgentReply, summariseArgs, PAGE_RULE, jsonCandidates, compactCatalogue, toolSignature, firstSentence, typeOf,
   describeTools, buildResultsMessage, buildFirstMessage, buildFollowUpMessage, forceProjectArg, isDeniedTool, isReadOnlyTool, LIMITS, PROTOCOL_VERSION,
+  looksLikeJsonTree, fromFlatTree, TREE_PROBLEM, replyExcerpt, replySuffix, buildCorrectionMessage, REPLY_FENCE,
 } from './protocol.mjs';
 import { normaliseSettings, toView, saveAgentSettings, getAgentSettings, agentPresets, keyHint, transportKey, settingsForTest } from './settings.mjs';
 
@@ -45,6 +46,60 @@ t('a fenced EXAMPLE first, the real reply after → the real reply wins', () => 
 });
 t('smart quotes fallback', () => {
   assert.deepEqual(extractReplyObject('{“done”:true,“summary”:“ok”}'), { done: true, summary: 'ok' });
+});
+// ── Gemini's JSON tree viewer (Dec 2026) — REAL strings TabBridge returned ──
+// The Shawn album's failing run (history `lastReply`, 2026-12-25): a ```json reply read from the page.
+const TREE_SHAWN = 'JSON\n{\ncalls:\n[\n0:\n{\nid:\n"c1"\ntool:\n"read_skill"\nargs:\n{ … }\n1 key\n1:\n{\nid:\n"c2"\ntool:\n"get_project"\nargs:\n{}\nnote:\n"Reading the design guide and checking the album structure."';
+// Reproduced in a fresh chat (Gemini__chat, same prompt shape as the agent's): ```json block …
+const TREE_REPRO = 'JSON\n{\ncalls:\n[\n0:\n{\nid:\n"c1"\ntool:\n"read_skill"\nargs:\n{ … }\n1 key\n1:\n{\nid:\n"c2"\ntool:\n"get_project"\nargs:\n{}\n2:\n{\nid:\n"c3"\ntool:\n"render_album"\nargs:\n{ … }\n5 keys\nnote:\n"Reading the guide."';
+// … and the same object asked for in a ```text block: intact.
+const TEXT_REPRO = 'Plaintext\n{"calls":[{"id":"c1","tool":"read_skill","args":{"name":"frames"}},{"id":"c2","tool":"get_project","args":{}},{"id":"c3","tool":"render_album","args":{"from":0,"to":5,"width":640,"cols":3,"label":true}}],"note":"Reading the guide."}';
+t('REAL tree replies (```json → Gemini tree viewer): recognised, specific correction, never half-run', () => {
+  for (const txt of [TREE_SHAWN, TREE_REPRO]) {
+    assert.equal(extractReplyObject(txt), null);
+    assert.equal(looksLikeJsonTree(txt), true);
+    assert.equal(fromFlatTree(txt), null, 'nested (calls) trees have lost their args: not guessed');
+    const r = parseAgentReply(txt);
+    assert.equal(r.ok, false);
+    assert.equal(r.tree, true);
+    assert.equal(r.problem, TREE_PROBLEM);
+  }
+  assert.match(buildCorrectionMessage(TREE_PROBLEM, 8), /collapsed JSON tree.*```text code block instead — never ```json\.\nNo tools were run\. Reply with exactly ONE JSON object in a ```text code block/s);
+});
+t('REAL ```text reply ("Plaintext\\n{…}") parses in full', () => {
+  const r = parseAgentReply(TEXT_REPRO, { knownTools: new Set(['read_skill', 'get_project', 'render_album']) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.reply.calls[2], { id: 'c3', tool: 'render_album', args: { from: 0, to: 5, width: 640, cols: 3, label: true } });
+  assert.equal(r.reply.note, 'Reading the guide.');
+  assert.equal(REPLY_FENCE, '```text');
+  // Gemini's answer to the REAL new first message (buildFirstMessage, protocol 3), fresh chat, Dec 25 2026.
+  const FIRST = 'Plaintext\n{"calls":[{"id":"c1","tool":"pebble_guide","args":{}},{"id":"c2","tool":"get_project","args":{}},{"id":"c3","tool":"render_album","args":{"label":true}},{"id":"c4","tool":"describe_tools","args":{"names":["set_image_border"]}}],"note":"Inspecting the album, reading the Pebble guide, and checking border tool options."}';
+  const f = parseAgentReply(FIRST);
+  assert.deepEqual(f.reply.calls.map((c) => c.tool), ['pebble_guide', 'get_project', 'render_album', 'describe_tools']);
+  assert.deepEqual(f.reply.calls[3].args, { names: ['set_image_border'] });
+  assert.match(replySuffix(4), /in a ```text code block \(the label must be text, NOT json/);
+});
+t('flat trees (done / ask) are read back; prose and odd shapes are not trees', () => {
+  assert.deepEqual(parseAgentReply('JSON\n{\ndone:\ntrue\nsummary:\n"Framed pages 2–5."').reply, { done: true, summary: 'Framed pages 2–5.' });
+  assert.deepEqual(parseAgentReply('JSON\n{\nask:\n"Which page?"\n}').reply, { ask: 'Which page?' });
+  assert.deepEqual(fromFlatTree('JSON\n{\nsummary:\n"two\nlines"\ndone:\ntrue'), { summary: 'two\nlines', done: true });
+  assert.deepEqual(fromFlatTree('JSON\n{\u00a0\nask:\n“ok?”'), { ask: 'ok?' });
+  assert.equal(fromFlatTree('JSON\n{\ndone:\ntrue\nextra:\n{ … }\n2 keys'), null);
+  // Trailing blank lines / a fold footer are not values (review finding).
+  assert.deepEqual(fromFlatTree('JSON\n{\ndone:\ntrue\nsummary:\n"ok"\n\n'), { done: true, summary: 'ok' });
+  assert.deepEqual(fromFlatTree('JSON\n{\nask:\n"ok?"\n1 key\n'), { ask: 'ok?' });
+  // A smart quote INSIDE a straight-quoted multi-line string does not end it early (review finding).
+  assert.deepEqual(fromFlatTree('JSON\n{\ndone:\ntrue\nsummary:\n"Title is “\nnew” now"'), { done: true, summary: 'Title is “\nnew” now' });
+  assert.equal(looksLikeJsonTree('I will make these calls:\nget_page'), false);
+  assert.equal(looksLikeJsonTree('{\nfoo:\n1'), false);
+  assert.match(parseAgentReply('I will make these calls: get_page').problem, /did not contain a JSON object/);
+});
+t('replyExcerpt: short text whole; long text = start + end with the cut counted', () => {
+  assert.equal(replyExcerpt('abc', 10), 'abc');
+  const long = `${'a'.repeat(5000)}${'z'.repeat(1000)}`;
+  const e = replyExcerpt(long, 4000);
+  assert.ok(e.startsWith('a'.repeat(3000)) && e.endsWith('z'.repeat(400)));
+  assert.match(e, /…\[2000 more characters\]…/);
 });
 t('bad replies', () => {
   assert.equal(parseAgentReply('no json here').ok, false);
@@ -134,12 +189,13 @@ t('video pages are named in the album lines, briefly (users count from 1)', () =
   // Follow-ups too (a video page may have been added since the chat began); photo-only albums: unchanged.
   assert.doesNotMatch(buildFollowUpMessage({ album, text: 'x', maxCalls: 4 }), /video page/i);
   assert.match(buildFollowUpMessage({ album: { ...album, videoPages: [2] }, text: 'x', maxCalls: 4 }), /^\(Page 3 is a video page: not editable, leave it alone\.\)$/m);
-  assert.equal(PROTOCOL_VERSION, 2, 'video pages do not reset existing chats');
+  assert.equal(PROTOCOL_VERSION, 3, 'video pages did not raise it; the ```text reply rule (3) did');
 });
 t('first + follow-up messages', () => {
   const m = buildFirstMessage({ album, catalogue: 'X', text: 'do it', maxCalls: 12 });
   assert.match(m, /^You are the Pebble album agent/);
-  assert.match(m, /exactly ONE JSON object in a ```json code block/);
+  assert.match(m, /exactly ONE JSON object in a ```text code block \(the label must be text, NOT json/);
+  assert.doesNotMatch(m, /in a ```json code block/);
   assert.match(m, /Up to 12 calls per reply/);
   assert.match(m, /may call describe_tools any time you are unsure/);
   assert.match(m, /call pebble_guide first\. It is the ROOT SKILL/);

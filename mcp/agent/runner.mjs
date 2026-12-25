@@ -29,7 +29,7 @@ import sharp from 'sharp';
 import { StdioMcpClient } from '../enhance/mcpClient.mjs';
 import {
   PROTOCOL_VERSION, DESCRIBE_TOOLS, LIMITS, compactCatalogue, describeTools, isDeniedTool, isReadOnlyTool, forceProjectArg,
-  buildFirstMessage, buildFollowUpMessage, buildResultsMessage, buildCorrectionMessage, parseAgentReply, summariseArgs,
+  buildFirstMessage, buildFollowUpMessage, buildResultsMessage, buildCorrectionMessage, parseAgentReply, summariseArgs, replyExcerpt,
 } from './protocol.mjs';
 import { AGENT_DEFAULTS, transportKey } from './settings.mjs';
 import { readProviderConfig } from '../enhance/providerConfig.mjs';
@@ -42,6 +42,9 @@ const IMAGE_ENTRIES = 30;
 /** transport 'api': first exchange (protocol + catalogue) + the newest messages. */
 const MAX_API_MESSAGES = 42;
 const MAX_BAD_REPLIES = 3;
+/** What is kept of an unusable reply: on the error line (panel: excerpt + "Copy raw reply") and in `badReplies`. */
+const RAW_REPLY_CHARS = 8000;
+const KEEP_BAD_REPLIES = 3;
 const TOOL_TIMEOUT_MS = 180_000;
 /** enhance_photo = the image provider's own limit + this, for finding and restoring the faces
  *  (a group photo takes about a minute on the CPU). */
@@ -412,7 +415,7 @@ class Run {
     // A chat that was told other rules / tools (an older Pebble) can't use the new ones.
     if ((h.protocol || 1) !== PROTOCOL_VERSION && (h.chatId || h.apiMessages?.length)) {
       forgetChat(h);
-      h.entries.push(makeEntry('info', 'New chat started (the agent has new tools).'));
+      h.entries.push(makeEntry('info', 'New chat started (the agent has new tools or reply rules).'));
     }
     h.protocol = PROTOCOL_VERSION;
     h.seenVersions = Array.isArray(h.seenVersions) ? h.seenVersions : [];
@@ -483,13 +486,14 @@ class Run {
     let images = [];
     let showing = []; // AI versions whose picture is attached to the message being sent
     let bad = 0;
+    let retryNote = ''; // shown in the panel status while Pebble asks again after an unusable reply
 
     for (;;) {
       if (this.stopped) { this.add('info', 'Stopped by you.'); return 'stopped'; }
       if (this.round >= this.maxRounds) { this.add('error', `Stopped after ${this.maxRounds} model replies (the round limit in Settings).`); return 'limit'; }
       this.round += 1;
       const round = this.round;
-      this.state('thinking', round);
+      this.state('thinking', round, retryNote || undefined);
 
       // ── model call ──
       this.inModelCall = true;
@@ -502,7 +506,7 @@ class Run {
       try {
         r = await this.transport.send(
           { text: message, images, chatId: this.h.chatId, lastReply, apiMessages: this.h.apiMessages },
-          (detail) => this.state('thinking', round, detail),
+          (detail) => this.state('thinking', round, retryNote ? `${retryNote} · ${detail}` : detail),
         );
       } finally { this.inModelCall = false; }
       if (this.stopped) { this.add('info', 'Stopped by you.'); return 'stopped'; }
@@ -523,15 +527,22 @@ class Run {
       const parsed = parseAgentReply(r.text, { maxCalls: this.maxCalls, knownTools: known });
       if (!parsed.ok) {
         bad += 1;
+        // Keep what actually came back, so a format failure can be diagnosed (by the user or an agent)
+        // from the panel ("What Pebble received") or the history file, without guessing.
+        const raw = replyExcerpt(r.text, RAW_REPLY_CHARS);
+        const prev = Array.isArray(this.h.badReplies) ? this.h.badReplies : [];
+        this.h.badReplies = [...prev, { at: new Date().toISOString(), round, problem: parsed.problem, length: String(r.text || '').length, text: raw }].slice(-KEEP_BAD_REPLIES);
         if (bad >= MAX_BAD_REPLIES) {
-          this.add('error', `The model did not answer in the expected format ${MAX_BAD_REPLIES} times in a row (${parsed.problem}) — try again or start a new chat.`, { round });
+          this.add('error', `The model did not answer in the expected format ${MAX_BAD_REPLIES} times in a row (${parsed.problem}) — try again or start a new chat.`, { round, raw });
           return 'error';
         }
+        retryNote = `last reply not readable — asking again (${bad}/${MAX_BAD_REPLIES - 1})`;
         message = buildCorrectionMessage(parsed.problem, this.maxCalls);
         images = [];
         continue;
       }
       bad = 0;
+      retryNote = '';
       const reply = parsed.reply;
       if (reply.done) { this.add('done', reply.summary, { round }); return 'done'; }
       if (reply.ask) { this.add('ask', reply.ask, { round }); return 'ask'; }

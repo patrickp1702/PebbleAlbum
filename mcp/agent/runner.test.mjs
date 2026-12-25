@@ -163,6 +163,27 @@ const t6b = fakeTransport((msg) => { assert.match(msg, /Your previous turn was i
 assert.equal(await (await startRun({ home, projectPath: album, text: 'retry', settings, pebbleServer, transport: t6b })).done, 'done');
 console.log('ok - round limit → limit; 3 bad replies → error; next message says the turn was interrupted');
 
+// ── 4a. Gemini's JSON tree viewer (real text): specific correction; the raw reply is kept + shown ──
+{
+  const TREE = 'JSON\n{\ncalls:\n[\n0:\n{\nid:\n"c1"\ntool:\n"read_skill"\nargs:\n{ … }\n1 key\n1:\n{\nid:\n"c2"\ntool:\n"get_project"\nargs:\n{}\nnote:\n"Reading the design guide and checking the album structure."';
+  const t7 = fakeTransport(() => TREE);
+  const c7 = collect();
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'frames', settings, emit: c7.emit, pebbleServer, transport: t7 })).done, 'error');
+  assert.equal(t7.sent.length, 3);
+  assert.match(t7.sent[1].text, /collapsed JSON tree.*```text code block instead/s);
+  const err = c7.ev.find((e) => e.type === 'entry' && e.entry.kind === 'error')?.entry;
+  assert.ok(err && /3 times in a row \(it reached Pebble as a collapsed JSON tree/.test(err.text));
+  assert.equal(err.raw, TREE, 'the error line carries what Pebble actually got');
+  const h7 = await readHistory(home, album);
+  assert.equal(h7.badReplies.length, 3);
+  assert.equal(h7.badReplies[2].text, TREE);
+  assert.equal(h7.entries.at(-1).raw, TREE);
+  // A flat tree (done) is read back instead of failing.
+  const t8 = fakeTransport(() => 'JSON\n{\ndone:\ntrue\nsummary:\n"ok"');
+  assert.equal(await (await startRun({ home, projectPath: album, text: 'finish', settings, pebbleServer, transport: t8 })).done, 'done');
+  console.log('ok - tree reply → specific correction ×2 → error with the raw reply kept (panel + badReplies); a flat tree is read');
+}
+
 // ── 4b. one run per chat model across albums; live running flag; Stop kills a slow tool call ──
 const SLOW_SERVER = `
 const rl = require('readline').createInterface({ input: process.stdin });
@@ -216,7 +237,7 @@ console.log(`ok - one run per chat model across albums, live running flag, Stop 
   assert.equal(await (await startRun({ home, projectPath: album, text: 'hi', settings, pebbleServer, transport: fresh })).done, 'done');
   assert.equal(fresh.sent[0].chatId, '');
   const infos = (await readHistory(home, album)).entries.filter((e) => e.kind === 'info').map((e) => e.text);
-  assert.equal(infos.at(-1), 'New chat started (the agent has new tools).');
+  assert.equal(infos.at(-1), 'New chat started (the agent has new tools or reply rules).');
   const same = fakeTransport((msg) => { assert.match(msg, /^\(Pebble album agent/); return '{"done":true,"summary":"ok"}'; });
   assert.equal(await (await startRun({ home, projectPath: album, text: 'hi', settings, pebbleServer, transport: same })).done, 'done');
   console.log('ok - undo is told once; an older protocol version starts a new chat, the same one continues');

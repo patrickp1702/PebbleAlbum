@@ -95,7 +95,8 @@ export const useAgentStore = defineStore('agent', () => {
     const r = round.value ? ` · round ${round.value}` : '';
     if (runState.value === 'running_tool') return `Running ${detail.value || 'a tool'}…${r}`;
     if (runState.value === 'stopping') return 'Stopping…';
-    return `${modelName.value} is thinking…${r}`;
+    // detail while thinking: "waiting for the reply (40 s)", "last reply not readable — asking again (1/2)".
+    return `${modelName.value} is thinking…${r}${detail.value ? ` · ${detail.value}` : ''}`;
   });
 
   // ── Setup ─────────────────────────────────────────────────────────────────
